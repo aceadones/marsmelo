@@ -29,3 +29,7 @@ Pair from a private chat with the bot; groups cannot be paired. To cut a chat of
 ## Development
 
 `crates/mm-telegram` talks to the Bot API through a configurable base URL, and its tests run against a local mock server (pairing, strangers, a task with summary, the confirm buttons, `/stop`). No real network is used.
+
+## Remote runs
+
+Tasks that start from Telegram run with origin `telegram`: no coding-agent delegation, no connector tools (unless Settings > "Let remote tasks use connectors" is on), and every risky step waits for a tap. The origin is stored on the run row.

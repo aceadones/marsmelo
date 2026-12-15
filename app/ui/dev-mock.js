@@ -8,7 +8,7 @@ const mm=p=>emit('mm',p);
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 
 const db={
-  settings:{provider:'openrouter',base_url:'https://api.example.com/v1',brain_model:'google/gemini-2.5-flash',checker_model:'',grounder_model:'',locator_model:'',fast_mode:true,mouse_speed:'normal',move_pointer:true,confirm_seconds:4,always_ask:false,takeover:true,practice:false,learn:true,max_rounds:30,custom_instructions:'Keep replies short. Prefer Safari.',delegate_writes:false,hotkey:'Alt+Space',voice_locale:'',voice_auto_send:true,push_to_talk_hotkey:'Alt+Shift+Space',theme:'system',remote_enabled:false,relay_url:'http://127.0.0.1:8787',relay_embedded:true,onboarded:!/onboard/.test(location.search)?true:false},
+  settings:{provider:'openrouter',base_url:'https://api.example.com/v1',brain_model:'google/gemini-2.5-flash',checker_model:'',grounder_model:'',locator_model:'',fast_mode:true,mouse_speed:'normal',move_pointer:true,confirm_seconds:4,always_ask:false,remote_can_use_connectors:false,takeover:true,practice:false,learn:true,max_rounds:30,custom_instructions:'Keep replies short. Prefer Safari.',delegate_writes:false,hotkey:'Alt+Space',voice_locale:'',voice_auto_send:true,push_to_talk_hotkey:'Alt+Shift+Space',theme:'system',remote_enabled:false,relay_url:'http://127.0.0.1:8787',relay_embedded:true,onboarded:!/onboard/.test(location.search)?true:false},
   has_key:true,
   perms:{accessibility:true,screen_recording:false},
   running:false,

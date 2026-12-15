@@ -369,7 +369,7 @@ impl Bridge {
         });
         let (rt, task, me) = (self.rt.clone(), text.to_string(), self.clone());
         let runner = tokio::spawn(async move {
-            if let Err(e) = rt.run_reserved(slot, &task, Some(chat), emit, Some(settings)).await
+            if let Err(e) = rt.run_reserved_from(mm_core::RunOrigin::Telegram, slot, &task, Some(chat), emit, Some(settings)).await
                 && me.run_is(key)
             {
                 me.say(chat_id, &format!("Could not run that: {e:#}")).await;

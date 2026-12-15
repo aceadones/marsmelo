@@ -115,3 +115,7 @@ The relay fetches Google's public keys (`https://www.googleapis.com/oauth2/v3/ce
 - Try the phone page without the Mac app: `cargo run -p mm-remote --example dev_mac` prints a pairing link for a demo Mac (practice desktop, offline brain). Try "click New Message, then click Send".
 - `cargo test -p mm-relay -p mm-remote -p mm-core` and `node crates/mm-relay/web/test-crypto.mjs` (the phone's encryption against the Rust test vector).
 - Pages that are not a secure context (plain `http` on your LAN) have no WebCrypto, so the phone page falls back to a small built-in AES-GCM. It is checked against the same vector.
+
+## Remote runs
+
+Tasks started from the phone run with origin `phone`: no coding-agent delegation, no connector tools (unless Settings > "Let remote tasks use connectors" is on), and every risky step waits for approval instead of counting down. The origin is stored on the run row.

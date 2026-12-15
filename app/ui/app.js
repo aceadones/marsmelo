@@ -509,11 +509,13 @@ async function pSettings(){
     <div class="row" id="rm-warn" hidden><div class="lbl"><b style="color:var(--bad)">This address is plain http</b><small>Messages stay end-to-end encrypted, but anyone on the same network can alter the phone page while it loads, and that page holds your pairing. Use https instead: a Cloudflare Tunnel or <span class="mono">tailscale serve</span>, then paste its https address as the relay. Plain http is fine only on a network you trust.</small></div></div>
     ${row('Relay','The address your phone opens. Leave it for your home Wi-Fi.',`<input class="input mono" data-s="relay_url" value="${esc(s.relay_url)}" style="width:230px" spellcheck="false" autocomplete="off">`)}
     ${row('Run the relay in Marsmelo','Turn off to use a relay you host yourself.',sw('relay_embedded',s.relay_embedded))}
+    ${row('Let remote tasks use connectors','Off by default. On lets text from your phone or Telegram reach your connected services. Coding agents stay off for remote tasks either way.',sw('remote_can_use_connectors',!!s.remote_can_use_connectors))}
     <div class="row col" style="align-items:center;text-align:center"><div class="qr" id="rm-qr" hidden></div><div class="hint" style="color:var(--text-3);font-size:12.5px">Scan with your phone’s camera.</div>
       <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:center"><button class="btn sm" data-act="rm-copy">Copy link</button><button class="btn sm danger" data-act="rm-reset">New pairing (disconnects phones)</button></div></div>
     <div class="row"><div class="lbl"><small>Away from home Wi-Fi? Use a Cloudflare Tunnel (<span class="mono">cloudflared tunnel --url http://127.0.0.1:8787</span>) or Tailscale, then paste its https address as the relay.</small></div></div>`:''}
   </div>
   <h2>Telegram</h2><div class="card rows" id="tg">${tgHtml(S.tg)}</div>
+  <div class="card rows" id="tg-conn">${row('Let remote tasks use connectors','Off by default. On lets text from your phone or Telegram reach your connected services. Coding agents stay off for remote tasks either way.',sw('remote_can_use_connectors',!!s.remote_can_use_connectors))}</div>
   <h2>Agents</h2><div class="card rows">${agents}${row('Let delegated agents edit files','Off means they can only read and report back.',sw('delegate_writes',s.delegate_writes))}</div>
   <h2>Permissions</h2><div class="card rows" id="perms">
     ${perm(p.accessibility,'Accessibility','Lets Marsmelo click and type for you.','a','accessibility')}

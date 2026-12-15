@@ -54,6 +54,11 @@ pub fn builtin_tools(can_delegate: bool) -> Vec<ToolSpec> {
     t
 }
 
+/// May this run see connector (mcp_*) tools? Practice never; remote runs only if allowed.
+pub fn connectors_allowed(origin: crate::RunOrigin, s: &crate::Settings) -> bool {
+    !s.practice && (!origin.is_remote() || s.remote_can_use_connectors)
+}
+
 const RISKY_WORDS: &[&str] = &[
     "send", "delete", "remove", "erase", "trash", "buy", "purchase", "pay", "checkout", "check out", "order",
     "post", "publish", "tweet", "submit", "transfer", "confirm", "sign out", "log out", "unsubscribe",

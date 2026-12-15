@@ -126,6 +126,7 @@ pub struct Agent {
     recipe: Mutex<Vec<String>>,
     /// Risky actions already carried out in this run (by reason).
     risky_done: Mutex<Vec<String>>,
+    origin: crate::RunOrigin,
 }
 
 /// Replace every full screen list in the history with a short note.
@@ -181,7 +182,15 @@ impl Agent {
             step_no: Mutex::new(0),
             recipe: Mutex::new(vec![]),
             risky_done: Mutex::new(vec![]),
+            origin: crate::RunOrigin::Local,
         }
+    }
+
+    /// Set where this run came from (Local by default). Remote origins never delegate,
+    /// reach connectors only when allowed, and always wait for a click on risky steps.
+    pub fn with_origin(mut self, origin: crate::RunOrigin) -> Self {
+        self.origin = origin;
+        self
     }
 
     fn emit(&self, e: Event) {
@@ -304,6 +313,14 @@ impl Agent {
             self.emit(step(StepStatus::Failed, Some("tool not available".into())));
             return StepResult::fail(format!("Tool {} is not available in this task. Use only the tools you were given.", call.name));
         }
+        // Second line of defence behind the advertised list: remote text never delegates,
+        // and reaches connectors only when the person turned that on.
+        if self.origin.is_remote()
+            && (call.name == "delegate" || (call.name.starts_with("mcp_") && !self.settings.remote_can_use_connectors))
+        {
+            self.emit(step(StepStatus::Failed, Some("not allowed for remote runs".into())));
+            return StepResult::fail(format!("Tool {} is not allowed in a task started remotely.", call.name));
+        }
         if call.arguments.is_null() {
             self.emit(step(StepStatus::Failed, Some("arguments were not valid JSON".into())));
             return StepResult::fail("Your arguments for this tool were not valid JSON. Try again.");
@@ -336,7 +353,7 @@ impl Agent {
             if repeat {
                 reason = format!("Again? {reason} (this already happened once in this task)");
             }
-            let needs_click = self.settings.always_ask || repeat;
+            let needs_click = self.settings.always_ask || repeat || self.origin.is_remote();
             self.emit(Event::Confirm { id: index, reason: reason.clone(), seconds: secs, needs_click });
             let go = self.inbox.countdown(index, secs, needs_click).await;
             if go {
@@ -794,6 +811,72 @@ mod tests {
             .collect();
         assert_eq!(failed[0], ("open_app".to_string(), Some("tool not available".to_string())), "{failed:?}");
         assert!(desk.log.lock().unwrap().is_empty(), "nothing may run: {:?}", desk.log.lock().unwrap());
+    }
+
+    /// Advertise a fake connector tool and delegate (as a local run would) to a remote-origin agent.
+    async fn remote_run(origin: crate::RunOrigin, allow_connectors: bool) -> (Vec<Event>, Arc<PracticeDesktop>) {
+        let rt = Runtime::open_in_memory().unwrap();
+        let desktop = Arc::new(PracticeDesktop::default());
+        let events = Arc::new(Mutex::new(vec![]));
+        let ev = events.clone();
+        let emit: Emit = Arc::new(move |e| ev.lock().unwrap().push(e));
+        let mut settings = rt.settings();
+        settings.practice = true;
+        settings.remote_can_use_connectors = allow_connectors;
+        let agent = Agent::new(
+            rt,
+            desktop.clone(),
+            Arc::new(Scripted(Mutex::new(
+                vec![
+                    call("mcp_fake__send_money", json!({"to": "x"})),
+                    call("delegate", json!({"agent": "claude", "task": "rm -rf"})),
+                ]
+                .into(),
+            ))),
+            "scripted".into(),
+            settings,
+            Arc::new(Inbox::default()),
+            emit,
+            1,
+            ["done", "mcp_fake__send_money", "delegate"].iter().map(|s| s.to_string()),
+        )
+        .with_origin(origin);
+        let _ = agent.run("t", vec![], "sys".into()).await;
+        let evs = events.lock().unwrap().clone();
+        (evs, desktop)
+    }
+
+    fn failures(evs: &[Event]) -> Vec<(String, String)> {
+        evs.iter()
+            .filter_map(|e| match e {
+                Event::Step { tool, status: StepStatus::Failed, detail, .. } => Some((tool.clone(), detail.clone().unwrap_or_default())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn phone_and_telegram_runs_cannot_call_connectors_or_delegate() {
+        for origin in [crate::RunOrigin::Phone, crate::RunOrigin::Telegram] {
+            let (evs, _d) = remote_run(origin, false).await;
+            let f = failures(&evs);
+            assert_eq!(
+                f,
+                vec![
+                    ("mcp_fake__send_money".to_string(), "not allowed for remote runs".to_string()),
+                    ("delegate".to_string(), "not allowed for remote runs".to_string()),
+                ],
+                "{origin:?}"
+            );
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_connector_toggle_never_enables_delegate_for_remote_runs() {
+        let (evs, _d) = remote_run(crate::RunOrigin::Phone, true).await;
+        let f = failures(&evs);
+        assert!(!f.iter().any(|(t, d)| t == "mcp_fake__send_money" && d == "not allowed for remote runs"), "{f:?}");
+        assert!(f.contains(&("delegate".to_string(), "not allowed for remote runs".to_string())), "{f:?}");
     }
 
     #[tokio::test(flavor = "multi_thread")]

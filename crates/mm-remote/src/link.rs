@@ -467,7 +467,7 @@ fn handle_at(sh: &Arc<Shared>, msg: Value, out: &mpsc::UnboundedSender<Value>, n
                     Ok(chat_id) => {
                         let (rt2, emit, out2, psid2) = (rt.clone(), sh.emit.clone(), out.clone(), psid.to_string());
                         tokio::spawn(async move {
-                            if let Err(e) = rt2.run_task(&task, Some(chat_id), emit).await {
+                            if let Err(e) = rt2.run_task_from(mm_core::RunOrigin::Phone, &task, Some(chat_id), emit, None).await {
                                 let _ = out2.send(to(err("failed", &format!("{e:#}")), &psid2));
                             }
                         });
