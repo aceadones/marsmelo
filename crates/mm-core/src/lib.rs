@@ -56,6 +56,11 @@ pub struct Settings {
     /// "system" | "light" | "dark"
     pub theme: String,
     pub onboarded: bool,
+    /// Control Marsmelo from a phone (see the mm-remote crate).
+    pub remote_enabled: bool,
+    pub relay_url: String,
+    /// Run the relay inside this app (otherwise `relay_url` is an external relay).
+    pub relay_embedded: bool,
 }
 
 impl Default for Settings {
@@ -81,6 +86,9 @@ impl Default for Settings {
             hotkey: "Alt+Space".into(),
             theme: "system".into(),
             onboarded: false,
+            remote_enabled: false,
+            relay_url: "http://127.0.0.1:8787".into(),
+            relay_embedded: true,
         }
     }
 }
@@ -100,6 +108,9 @@ pub struct Runtime {
     practice_desktop: Arc<PracticeDesktop>,
     mac_desktop: Arc<MacDesktop>,
     env_key: Option<String>,
+    /// Every event of every run, for listeners besides the one that started it
+    /// (the phone link). See `subscribe`.
+    events: tokio::sync::broadcast::Sender<Event>,
 }
 
 /// ~/Library/Application Support/Marsmelo
@@ -121,6 +132,7 @@ impl Runtime {
             practice_desktop: Arc::new(PracticeDesktop::default()),
             mac_desktop: Arc::new(MacDesktop::default()),
             env_key: std::env::var("OPENROUTER_API_KEY").ok().filter(|k| !k.trim().is_empty()),
+            events: tokio::sync::broadcast::channel(512).0,
         }))
     }
 
@@ -134,7 +146,14 @@ impl Runtime {
             practice_desktop: Arc::new(PracticeDesktop::default()),
             mac_desktop: Arc::new(MacDesktop::default()),
             env_key: None,
+            events: tokio::sync::broadcast::channel(512).0,
         }))
+    }
+
+    /// A live feed of every event emitted by any run, whoever started it.
+    /// Slow listeners may miss events (`RecvError::Lagged`); runs never wait.
+    pub fn subscribe(&self) -> tokio::sync::broadcast::Receiver<Event> {
+        self.events.subscribe()
     }
 
     pub fn settings(&self) -> Settings {
@@ -241,6 +260,12 @@ impl Runtime {
 
     /// Run a task to the end (the caller decides whether to spawn it).
     pub async fn run_task(self: &Arc<Self>, task: &str, chat_id: Option<i64>, emit: Emit) -> Result<agent::Outcome> {
+        // Everything the run emits also goes to `subscribe()` listeners.
+        let events = self.events.clone();
+        let emit: Emit = Arc::new(move |e: Event| {
+            let _ = events.send(e.clone());
+            emit(e);
+        });
         let task = task.trim();
         if task.is_empty() {
             bail!("empty task");
@@ -431,6 +456,37 @@ mod tests {
         assert!(log.iter().any(|l| l == "press New Message"));
         assert!(!log.iter().any(|l| l == "press Send"), "send must not run: {log:?}");
         assert!(matches!(out.status, RunStatus::Done | RunStatus::Answered | RunStatus::GaveUp));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn subscribers_see_every_event_of_a_run() {
+        let rt = Runtime::open_in_memory().unwrap();
+        let mut s = rt.settings();
+        s.practice = true;
+        s.provider = "demo".into();
+        s.mouse_speed = "instant".into();
+        rt.save_settings(&s).unwrap();
+        let mut rx = rt.subscribe();
+        let own = Arc::new(Mutex::new(0usize));
+        let own2 = own.clone();
+        let emit: Emit = Arc::new(move |_| *own2.lock().unwrap() += 1);
+        rt.run_task("click New Message", None, emit).await.unwrap();
+        let mut seen = Vec::new();
+        while let Ok(e) = rx.try_recv() {
+            seen.push(e);
+        }
+        // The starter's own emitter still gets everything, and so does the feed.
+        assert_eq!(seen.len(), *own.lock().unwrap());
+        assert!(matches!(seen.first(), Some(Event::RunStarted { .. })));
+        assert!(matches!(seen.last(), Some(Event::Finished { .. })));
+        assert!(seen.iter().any(|e| matches!(e, Event::Step { .. })));
+    }
+
+    #[test]
+    fn old_settings_json_gets_remote_defaults() {
+        let s: Settings = serde_json::from_str(r#"{"provider":"demo"}"#).unwrap();
+        assert!(!s.remote_enabled && s.relay_embedded);
+        assert_eq!(s.relay_url, "http://127.0.0.1:8787");
     }
 
     #[tokio::test(flavor = "multi_thread")]
