@@ -247,6 +247,7 @@ kbd{font:11px var(--font);color:var(--text-3);letter-spacing:.04em}
 .toasts{position:fixed;bottom:22px;left:50%;transform:translateX(-50%);display:flex;flex-direction:column;gap:8px;align-items:center;z-index:100;pointer-events:none}
 .toast{background:var(--glass);-webkit-backdrop-filter:blur(20px) saturate(1.6);backdrop-filter:blur(20px) saturate(1.6);border:1px solid var(--glass-border);box-shadow:var(--shadow-m);padding:8px 16px;border-radius:99px;font-size:13px;animation:toast .2s ease;max-width:520px;display:flex;gap:8px;align-items:center}
 .toast.err{color:var(--bad)}
+.toast.act{pointer-events:auto}
 .toast.out{opacity:0;transform:translateY(6px);transition:.25s}
 @keyframes toast{from{opacity:0;transform:translateY(8px) scale(.97)}}
 .scrim{position:fixed;inset:0;background:light-dark(rgba(0,0,0,.28),rgba(0,0,0,.5));-webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px);z-index:50;display:flex;align-items:center;justify-content:center;padding:24px;animation:fade .15s}

@@ -435,6 +435,27 @@ impl Store {
         Ok(())
     }
 
+    /// Manual "Run now": record the time and outcome together, leaving next_run alone.
+    pub fn mark_schedule_manual_run(&self, id: i64, now: DateTime<Local>, status: &str) -> Result<()> {
+        self.lock().execute(
+            "UPDATE schedules SET last_run=?2,last_status=?3 WHERE id=?1",
+            params![id, now.timestamp(), status],
+        )?;
+        Ok(())
+    }
+
+    /// Schedules still marked "running" long after they were claimed belong to a
+    /// ticker or app that was killed: show them as "interrupted". A one-shot
+    /// stays disabled (its occurrence is not silently re-run: the outside effect
+    /// is unknown), but now says what happened.
+    pub fn interrupt_stale_schedules(&self, older_than_secs: i64) -> Result<usize> {
+        let cutoff = chrono::Local::now().timestamp() - older_than_secs;
+        Ok(self.lock().execute(
+            "UPDATE schedules SET last_status='interrupted' WHERE last_status='running' AND (last_run IS NULL OR last_run < ?1)",
+            [cutoff],
+        )?)
+    }
+
     /// Runs left "running" by a crash are marked interrupted.
     pub fn close_stale_runs(&self, older_than_secs: i64) -> Result<usize> {
         let cutoff = chrono::Local::now().timestamp() - older_than_secs;
@@ -695,6 +716,30 @@ mod tests {
         assert!(s.messages(a.id).unwrap().is_empty());
         assert_eq!(s.list_chats(10).unwrap().len(), 1);
         assert!(s.add_message(a.id, "user", "x", None).is_err());
+    }
+
+    #[test]
+    fn manual_run_keeps_next_run_and_stale_claims_become_interrupted() {
+        let s = store();
+        let sc = s.add_schedule("r", "open Mail", "every 2h").unwrap();
+        let now = Local::now();
+        s.mark_schedule_manual_run(sc.id, now, "running").unwrap();
+        let a = s.list_schedules().unwrap().remove(0);
+        assert_eq!((a.last_run, a.last_status.as_deref(), a.next_run), (Some(now.timestamp()), Some("running"), sc.next_run));
+        // Fresh claims are left alone; old ones are interrupted.
+        assert_eq!(s.interrupt_stale_schedules(7200).unwrap(), 0);
+        s.mark_schedule_manual_run(sc.id, now - Duration::hours(3), "running").unwrap();
+        assert_eq!(s.interrupt_stale_schedules(7200).unwrap(), 1);
+        assert_eq!(s.list_schedules().unwrap()[0].last_status.as_deref(), Some("interrupted"));
+
+        // A one-shot whose ticker died stays disabled but says so.
+        let one = s.add_schedule("once", "open Mail", "every 2h").unwrap();
+        s.claim_schedule(one.id, now - Duration::hours(3), one.next_run.unwrap()).unwrap();
+        s.lock().execute("UPDATE schedules SET next_run=NULL, enabled=0 WHERE id=?1", [one.id]).unwrap();
+        s.interrupt_stale_schedules(7200).unwrap();
+        let o = s.list_schedules().unwrap().into_iter().find(|x| x.id == one.id).unwrap();
+        assert!(!o.enabled && o.next_run.is_none());
+        assert_eq!(o.last_status.as_deref(), Some("interrupted"));
     }
 
     #[test]

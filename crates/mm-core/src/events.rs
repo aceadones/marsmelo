@@ -21,7 +21,7 @@ pub enum Event {
     AskUser { question: String },
     Paused { reason: String },
     Resumed,
-    Remembered { kind: String, content: String },
+    Remembered { kind: String, content: String, id: Option<i64> },
     Learned { skill: String },
     Delegate { agent: String, text: String },
     Usage { tokens_in: u64, tokens_out: u64, cost_usd: f64 },

@@ -6,9 +6,14 @@ const MIC='<svg class="i" viewBox="0 0 16 16"><rect x="5.9" y="1.8" width="4.2" 
 const N=9;
 const BARS=`<span class="vbars" aria-hidden="true">${'<i></i>'.repeat(N)}</span>`;
 
-/* opts: target ('main'|'bar'), getText(), setText(t), onFinal(text), onError(msg), onState(state), canStart() */
+/* opts: target ('main'|'bar'), getText(), setText(t), onFinal(text), onError(msg), onState(state), canStart(),
+   getContext() -> opaque token of where dictation started (e.g. the chat),
+   sameContext(token) -> still the same place?, stash(token, text) -> keep text as the draft of that place. */
 function create(opts){
-  let state='idle',base='',seq=0,guard=0;
+  let state='idle',base='',guard=0;
+  let sid=null,hi=0;           // current session id; highest session id ever seen (stale events are older)
+  let starting=false,buffer=[],cancelAsked=false;
+  let ctx=null,lastSet=null;   // where we started; the last text we wrote into the composer
   const hist=new Array(N).fill(0);
   const setState=s=>{if(state===s)return;state=s;document.documentElement.classList.toggle('listening',s!=='idle');opts.onState&&opts.onState(s);paintMics();};
   function paintMics(){
@@ -31,60 +36,98 @@ function create(opts){
     paintBars();
   }
   const join=(a,b)=>a&&b?(/\s$/.test(a)?a:a+' ')+b:(a||b);
-  function arm(){clearTimeout(guard);guard=setTimeout(()=>{if(state==='finishing'){setState('idle');opts.setText&&opts.setText(base);opts.onError&&opts.onError('Voice input did not answer. Try again.');}},12000);}
+  const here=()=>!opts.sameContext||opts.sameContext(ctx);
+  // The composer still shows only what we wrote (or what was there at the start).
+  const untouched=()=>here()&&opts.getText&&opts.getText()===(lastSet===null?base:lastSet);
+  const write=t=>{lastSet=t;opts.setText&&opts.setText(t);};
+  // Put the composer back as it was, but never over something the person typed.
+  function restore(){if(lastSet!==null&&untouched())write(base);lastSet=null;}
+  function endSession(){sid=null;starting=false;cancelAsked=false;buffer=[];clearTimeout(guard);}
+  function arm(){clearTimeout(guard);guard=setTimeout(()=>{if(state==='finishing'){const id=sid;endSession();setState('idle');restore();opts.onError&&opts.onError('Voice input did not answer. Try again.');if(id!=null)invoke('voice_cancel',{session:id}).catch(()=>{});}},12000);}
   async function start(){
     if(state!=='idle')return;
     if(opts.canStart&&!opts.canStart())return;
-    base=opts.getText?opts.getText():'';
-    setState('starting');seq++;
-    try{await invoke('voice_start',{target:opts.target});}
-    catch(e){setState('idle');opts.onError&&opts.onError(typeof e==='string'?e:(e&&e.message)||String(e));}
+    base=opts.getText?opts.getText():'';ctx=opts.getContext?opts.getContext():null;lastSet=null;
+    setState('starting');starting=true;buffer=[];cancelAsked=false;sid=null;
+    try{
+      const id=await invoke('voice_start',{target:opts.target});
+      hi=Math.max(hi,id);sid=id;starting=false;
+      const queued=buffer;buffer=[];
+      if(cancelAsked){invoke('voice_cancel',{session:id}).catch(()=>{});endSession();return;}
+      queued.filter(p=>p.session===id).forEach(handle);
+    }catch(e){endSession();setState('idle');opts.onError&&opts.onError(typeof e==='string'?e:(e&&e.message)||String(e));}
   }
   function stop(){
-    if(state==='idle')return;
-    if(state==='finishing')return;
+    if(state==='idle'||state==='finishing')return;
     setState('finishing');arm();
-    invoke('voice_stop').catch(()=>{});
+    if(sid!=null)invoke('voice_stop',{session:sid}).catch(()=>{});
   }
   function cancel(){
     if(state==='idle')return;
     clearTimeout(guard);
-    invoke('voice_cancel').catch(()=>{});
+    if(sid!=null)invoke('voice_cancel',{session:sid}).catch(()=>{});
+    else if(starting)cancelAsked=true;
+    sid=null;
     setState('idle');
-    opts.setText&&opts.setText(base);
+    restore();
   }
   const toggle=()=>{if(state==='idle')start();else if(state==='starting')cancel();else stop();};
 
-  listen('voice',e=>{
-    const p=e.payload||{};
+  function handle(p){
     switch(p.type){
       case 'ready':
-        // Push-to-talk starts from Rust, so the page learns about the session here.
-        if(state==='idle'){base='';}
-        setState('listening');break;
-      case 'status':if(state==='idle'){base='';setState('starting');}break;
+        // Only a session still starting may become "listening" (a late ready never undoes finishing).
+        if(state==='idle'){base=opts.getText?opts.getText():'';ctx=opts.getContext?opts.getContext():null;lastSet=null;setState('starting');}
+        if(state==='starting')setState('listening');
+        break;
+      case 'status':if(state==='idle'){base=opts.getText?opts.getText():'';ctx=opts.getContext?opts.getContext():null;lastSet=null;setState('starting');}break;
       case 'level':if(state==='idle')break;level(p.rms);break;
       case 'partial':
         if(state==='idle')break;
         if(state==='starting')setState('listening');
-        opts.setText&&opts.setText(join(base,p.text||''));break;
+        if(untouched())write(join(base,p.text||''));
+        break;
       case 'final':{
         clearTimeout(guard);
         const text=(p.text||'').trim();
-        const was=state;setState('idle');
+        const was=state;const mine=untouched();const same=here();
+        setState('idle');endSession();
         if(was==='idle')break;
-        if(!text){opts.setText&&opts.setText(base);opts.onError&&opts.onError('I did not catch anything. Try again.');break;}
+        if(!text){restore();opts.onError&&opts.onError('I did not catch anything. Try again.');break;}
         const full=join(base,text);
-        opts.setText&&opts.setText(full);
-        opts.onFinal&&opts.onFinal(full,text);
+        if(mine){write(full);lastSet=null;opts.onFinal&&opts.onFinal(full,text);break;}
+        // The composer or chat changed while we listened: keep the words, never auto-send.
+        if(!same){
+          lastSet=null;
+          opts.stash&&opts.stash(ctx,full);
+          opts.onError&&opts.onError('Dictation saved as a draft in the chat you started it in.');
+        }else{
+          const cur=opts.getText?opts.getText():'';
+          write(join(cur,text));lastSet=null;
+          opts.onError&&opts.onError('Added your dictation to the text you typed. Not sent.');
+        }
         break;}
       case 'error':
-        clearTimeout(guard);setState('idle');opts.setText&&opts.setText(base);
+        endSession();setState('idle');restore();
         opts.onError&&opts.onError(p.message||'Voice input failed.');break;
       case 'end':
-        if(state!=='idle'){clearTimeout(guard);setState('idle');opts.setText&&opts.setText(base);}
+        if(state!=='idle'){endSession();setState('idle');restore();}else endSession();
         break;
     }
+  }
+  listen('voice',e=>{
+    const p=e.payload||{};
+    const s=p.session;
+    if(s===0&&p.type==='error'){opts.onError&&opts.onError(p.message||'Voice input failed.');return;} // could not even start
+    if(typeof s!=='number')return;
+    if(sid===null){
+      if(starting){buffer.push(p);return;}          // our own start(): wait for its id
+      // Push-to-talk starts in Rust: adopt a session newer than anything we have seen.
+      if(s>hi&&(p.type==='ready'||p.type==='status')){hi=s;sid=s;handle(p);}
+      return;
+    }
+    if(s!==sid)return;                                 // another session's event
+    handle(p);
   });
   // Esc cancels the recording before anything else sees it.
   document.addEventListener('keydown',e=>{

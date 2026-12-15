@@ -5,6 +5,7 @@ use anyhow::{Result, bail};
 use mm_core::events::Event;
 use mm_core::mm_store::MemoryKind;
 use mm_core::{Runtime, default_data_dir};
+use std::io::IsTerminal;
 use std::sync::Arc;
 
 const HELP: &str = "marsmelo — operate your Mac by typing what you want
@@ -66,7 +67,17 @@ fn print_event(e: &Event) {
                 println!("  {icon} {index}. {label}{}", detail.as_ref().map(|d| format!(" — {d}")).unwrap_or_default());
             }
         }
-        Event::Confirm { reason, seconds, .. } => println!("  ⏳ {reason} — going ahead in {seconds}s (Ctrl+C to stop)"),
+        Event::Confirm { reason, seconds, needs_click, .. } => {
+            if *needs_click {
+                if std::io::stdin().is_terminal() {
+                    println!("  ⏳ {reason} — waiting for your OK (type y to approve, n to cancel, Ctrl+C to stop)");
+                } else {
+                    println!("  ⏳ {reason} — waiting for your OK (Ctrl+C to stop)");
+                }
+            } else {
+                println!("  ⏳ {reason} — going ahead in {seconds}s (Ctrl+C to stop)");
+            }
+        }
         Event::Say { text } => println!("  💬 {text}"),
         Event::Text { text } => print!("{text}"),
         Event::AskUser { question } => println!("  ❓ {question}"),
@@ -107,7 +118,39 @@ async fn main() -> Result<()> {
                 s.brain_model = m;
             }
             // Per-run overrides live in memory only.
-            let emit: mm_core::agent::Emit = Arc::new(|e| print_event(&e));
+            let confirm_id = Arc::new(std::sync::Mutex::new(None::<u32>));
+            let pending = confirm_id.clone();
+            let emit: mm_core::agent::Emit = Arc::new(move |e| {
+                match &e {
+                    Event::Confirm { id, .. } => *pending.lock().unwrap() = Some(*id),
+                    Event::ConfirmResolved { .. } => *pending.lock().unwrap() = None,
+                    _ => {}
+                }
+                print_event(&e)
+            });
+            if std::io::stdin().is_terminal() {
+                // y / n on a terminal answers a prompt that waits for an OK.
+                let rt3 = rt.clone();
+                let pending = confirm_id.clone();
+                std::thread::spawn(move || {
+                    let mut line = String::new();
+                    while std::io::stdin().read_line(&mut line).is_ok_and(|n| n > 0) {
+                        let id = *pending.lock().unwrap();
+                        if let Some(id) = id {
+                            match line.trim().to_lowercase().as_str() {
+                                "y" | "yes" => {
+                                    rt3.control(mm_core::events::Control::Approve { id });
+                                }
+                                "n" | "no" => {
+                                    rt3.control(mm_core::events::Control::Cancel { id });
+                                }
+                                _ => {}
+                            }
+                        }
+                        line.clear();
+                    }
+                });
+            }
             let rt2 = rt.clone();
             tokio::spawn(async move {
                 let _ = tokio::signal::ctrl_c().await;

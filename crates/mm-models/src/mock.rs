@@ -10,12 +10,42 @@ use serde_json::json;
 #[derive(Default, Clone)]
 pub struct MockBrain;
 
+/// Split a task into steps at ", then ", ";", ". " or a line break, but never
+/// inside double quotes (so typed text keeps its semicolons and newlines).
 fn split_steps(task: &str) -> Vec<String> {
-    let mut s = task.to_string();
-    for sep in [", then ", " and then ", " then ", "; ", ". "] {
-        s = s.replace(sep, "\u{1}");
+    const SEPS: [&str; 6] = [", then ", " and then ", " then ", "; ", ". ", "\n"];
+    let mut steps = vec![];
+    let mut cur = String::new();
+    let mut in_quote = false;
+    let mut i = 0;
+    while i < task.len() {
+        let rest = &task[i..];
+        let c = rest.chars().next().unwrap();
+        if c == '"' {
+            in_quote = !in_quote;
+        }
+        if !in_quote
+            && let Some(sep) = SEPS.iter().find(|s| rest.to_lowercase().starts_with(*s))
+        {
+            steps.push(std::mem::take(&mut cur));
+            i += sep.len();
+            continue;
+        }
+        cur.push(c);
+        i += c.len_utf8();
     }
-    s.split('\u{1}').map(|p| p.trim().trim_end_matches('.').to_string()).filter(|p| !p.is_empty()).collect()
+    steps.push(cur);
+    steps.into_iter().map(|p| p.trim().trim_end_matches('.').trim().to_string()).filter(|p| !p.is_empty()).collect()
+}
+
+/// The user's task out of the first user message ("Task: ...\n\nScreen:...").
+fn extract_task(first_user: &str) -> String {
+    let t = first_user.strip_prefix("Task: ").unwrap_or(first_user);
+    let end = ["\n\nScreen:", "\n\n(older screen omitted)"].iter().filter_map(|m| t.find(m)).min();
+    match end {
+        Some(e) => t[..e].to_string(),
+        None => t.trim_end().to_string(),
+    }
 }
 
 fn strip_prefix_ci<'a>(s: &'a str, prefixes: &[&str]) -> Option<&'a str> {
@@ -107,13 +137,25 @@ impl Brain for MockBrain {
             .find(|m| m.role == Role::User)
             .map(|m| m.text())
             .unwrap_or_default();
-        let task = task.lines().find_map(|l| l.strip_prefix("Task: ")).unwrap_or(&task).to_string();
+        let task = extract_task(&task);
         let snapshot = req.messages.iter().rev().find(|m| m.role == Role::User).map(|m| m.text()).unwrap_or_default();
         // One step per round, so every step sees a fresh screen.
         let round = req.messages.iter().filter(|m| m.role == Role::Assistant).count();
         let mut out = ChatResponse { model: "mock".into(), usage: Usage::default(), ..Default::default() };
         let steps = split_steps(&task);
-        let planned: Vec<&String> = steps.iter().filter(|s| plan_step(s, "", 0).is_some() || is_click(s)).collect();
+        let can_plan = |s: &String| plan_step(s, "", 0).is_some() || is_click(s);
+        if round == 0
+            && let Some(bad) = steps.iter().find(|s| !can_plan(s))
+        {
+            let t = format!(
+                "I couldn't plan the step \"{bad}\". The offline demo brain only understands simple steps like \"open Safari\", \
+                 \"go to example.com\", \"click New Message\" or \"type hello\". Add an OpenRouter key in Settings → Models for real tasks."
+            );
+            on_event(StreamEvent::Text(t.clone()));
+            out.text = t;
+            return Ok(out);
+        }
+        let planned: Vec<&String> = steps.iter().filter(|s| can_plan(s)).collect();
         if round > 0 && round >= planned.len() {
             let call = ToolCall { id: "mock_done".into(), name: "done".into(), arguments: json!({"summary": format!("Done: {task} (offline demo brain).")}) };
             on_event(StreamEvent::ToolCall(call.clone()));
@@ -144,7 +186,7 @@ mod tests {
     fn req(task: &str, snap: &str) -> ChatRequest {
         ChatRequest {
             model: "mock".into(),
-            messages: vec![Message::system("s"), Message::user(format!("Task: {task}\n\n{snap}"))],
+            messages: vec![Message::system("s"), Message::user(format!("Task: {task}\n\nScreen:\n{snap}"))],
             tools: vec![],
             max_tokens: 100,
             temperature: 0.0,
@@ -184,7 +226,34 @@ mod tests {
 
     #[tokio::test]
     async fn explains_when_unknown() {
-        let r = MockBrain.chat(req("write my thesis", ""), &|_| {}).await.unwrap();
-        assert!(r.tool_calls.len() == 1 && r.tool_calls[0].name == "type_text" || !r.text.is_empty());
+        let r = MockBrain.chat(req("solve world hunger", ""), &|_| {}).await.unwrap();
+        assert!(r.tool_calls.is_empty() && r.text.contains("couldn't plan"), "{r:?}");
+    }
+
+    #[tokio::test]
+    async fn unplannable_step_is_not_reported_done() {
+        let r = MockBrain.chat(req("open Mail then solve world hunger", ""), &|_| {}).await.unwrap();
+        assert!(r.tool_calls.is_empty() && r.text.contains("solve world hunger"), "{r:?}");
+    }
+
+    #[test]
+    fn splits_only_outside_quotes() {
+        assert_eq!(split_steps("type \"A; B\""), vec!["type \"A; B\""]);
+        assert_eq!(split_steps("type \"A\nB\""), vec!["type \"A\nB\""]);
+        assert_eq!(split_steps("open Mail, then type \"x, then y\"\nclick Send"), vec!["open Mail", "type \"x, then y\"", "click Send"]);
+    }
+
+    #[tokio::test]
+    async fn typed_text_keeps_semicolons_and_newlines() {
+        for (task, want) in [("type \"A; B\"", "A; B"), ("type \"A\nB\"", "A\nB")] {
+            let r = MockBrain.chat(req(task, ""), &|_| {}).await.unwrap();
+            assert_eq!(r.tool_calls[0].arguments["text"], want);
+        }
+    }
+
+    #[test]
+    fn task_survives_newlines_and_omitted_screens() {
+        assert_eq!(extract_task("Task: a\nb\n\nScreen:\nx"), "a\nb");
+        assert_eq!(extract_task("Task: a\nb\n\n(older screen omitted)"), "a\nb");
     }
 }
