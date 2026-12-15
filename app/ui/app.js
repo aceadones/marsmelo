@@ -352,6 +352,7 @@ function onMM(p){
         toast('Remembered: '+tclip(p.content),null,{label:'Undo',run:()=>undoMemory(p.id)});
       }else toast('Remembered: '+tclip(p.content));
       break;}
+    case 'dreamed':toast('Tidied memory: '+p.merged+' merged, '+p.deleted+' forgotten');if(S.page==='memory')renderMain();break;
     case 'learned':toast('Learned a routine: '+((p.skill&&p.skill.name)||p.skill||''));break;
     case 'delegate':{const d=R.delegates[p.agent]||(R.delegates[p.agent]={text:'',open:true});d.text+=(d.text?'\n':'')+p.text;break;}
     case 'usage':R.cost=p.cost_usd||0;break;
@@ -404,10 +405,11 @@ function previewSpec(){
 
 /* ---------- memory ---------- */
 async function pMemory(){
-  const [mem,sk,sf]=await Promise.all([inv('memories'),inv('skills'),inv('list_skill_files')]);if(mem===ERR||sk===ERR||sf===ERR)return '';
+  const [mem,sk,sf,dr]=await Promise.all([inv('memories'),inv('skills'),inv('list_skill_files'),inv('dream_status')]);if(mem===ERR||sk===ERR||sf===ERR||dr===ERR)return '';
   const sect=(kind,title,ph)=>{const l=mem.filter(m=>m.kind===kind);return `<h2>${title}</h2><div class="card">${l.length?l.map(m=>`<div class="item" data-mid="${m.id}"><div class="body"><div class="tt mc">${esc(m.content)}</div><div class="ss">${m.uses?`Used ${m.uses}×`:'Not used yet'}${m.source?` · from ${esc(m.source)}`:''}</div></div><div class="acts"><button class="icon-btn" data-act="mem-edit" data-id="${m.id}" title="Edit">${ic('edit')}</button><button class="icon-btn" data-act="mem-del" data-id="${m.id}" title="Delete">${ic('trash')}</button></div></div>`).join(''):`<div class="empty" style="padding:22px"><b>Nothing here yet</b></div>`}
     <div class="addrow"><input class="input" data-addk="${kind}" placeholder="${ph}"><button class="btn" data-act="mem-add" data-k="${kind}">${ic('plus')}Add</button></div></div>`;};
   return `<div class="page"><h1>Memory</h1><p class="sub">What Marsmelo knows about you. It also learns by itself from finished tasks: facts you mention and routines that worked are saved here, and you can edit or delete anything.</p>
+  <div class="card pad" style="display:flex;align-items:center;gap:12px;margin-bottom:6px"><div style="flex:1"><b style="font-weight:500">${dr.last?'Last tidied: '+esc(ago(dr.last.at))+', '+dr.last.merged+' merged'+(dr.last.deleted?', '+dr.last.deleted+' forgotten':''):'Not tidied yet'}</b><div class="ss">${dr.enabled?'When Marsmelo has been idle for a while it merges repeats and drops stale notes it wrote itself. Anything you wrote is left alone.':'Automatic tidying is off (Settings).'}</div>${dr.last&&dr.last.changes.length?`<div class="chips">${dr.last.changes.slice(0,4).map(c=>`<span class="chip">${esc(c)}</span>`).join('')}</div>`:''}</div><button class="btn" data-act="dream-now">${ic('spark')}Tidy now</button></div>
   ${sect('user','About you','e.g. I prefer short replies')}${sect('note','Notes','e.g. Sam’s email is sam@example.com')}
   <h2>Skills</h2><p class="sub" style="margin:-2px 2px 10px">Instruction files (SKILL.md) Marsmelo reads when a task fits. The two most relevant are used for each task.</p><div class="card">${sf.length?sf.map(k=>`<div class="item"><div class="body"><div class="tt">${esc(k.name)}</div><div class="ss">${esc(k.description)}</div>${(k.apps.length||k.triggers.length)?`<div class="chips">${k.apps.map(a=>`<span class="chip">${esc(a)}</span>`).join('')}${k.triggers.map(a=>`<span class="chip">${esc(a)}</span>`).join('')}</div>`:''}</div><div class="acts"><button class="icon-btn" data-act="skf-edit" data-n="${esc(k.name)}" title="Edit">${ic('edit')}</button><button class="icon-btn" data-act="skf-del" data-n="${esc(k.name)}" title="Delete">${ic('trash')}</button></div></div>`).join(''):`<div class="empty">${ic('layers')}<b>No skill files</b>Create one or import a folder with a SKILL.md.</div>`}
     <div class="addrow"><button class="btn" data-act="skf-new">${ic('plus')}New</button><button class="btn" data-act="skf-import">Import…</button><button class="btn ghost" data-act="skf-reveal">Show folder</button></div></div>
@@ -495,6 +497,7 @@ async function pSettings(){
     ${row('Pause when I move the mouse','Take-over protection: your hand always wins.',sw('takeover',s.takeover))}
     ${row('Practice mode','Work in a safe practice desktop instead of your Mac.',sw('practice',s.practice))}
     ${row('Notify when done','A macOS notification when a task finishes or needs you while Marsmelo is in the background.',sw('notify',s.notify!==false))}
+    ${row('Tidy memory when idle','Merge repeats and drop stale notes Marsmelo wrote, at most every 6 hours.',sw('dream',s.dream!==false))}
     ${row('Learn from tasks','Remember facts and routines after tasks finish.',sw('learn',s.learn))}
     ${row('Max rounds','Upper limit of think-and-act cycles per task.',`<input class="input" type="number" min="1" max="200" data-s="max_rounds" data-num="1" value="${s.max_rounds}" style="width:84px">`)}
   </div>
@@ -631,6 +634,7 @@ document.addEventListener('click',async e=>{
     case 'mem-edit':{const it=el.closest('.item');const tt=$('.mc',it);inlineEdit(tt,tt.textContent,async v=>{if(v){const r=await inv('update_memory',{id,content:v});if(r!==ERR)toast('Saved');}renderMain();});break;}
     case 'mem-undo':undoMemory(id);break;
     case 'mem-del':{const r=await inv('delete_memory',{id});if(r!==ERR)renderMain();break;}
+    case 'dream-now':{el.disabled=true;el.textContent='Tidying…';const r=await inv('dream_now');if(r!==ERR)toast(r.changes.length?'Tidied: '+r.merged+' merged, '+r.deleted+' forgotten':'Nothing to tidy');renderMain();break;}
     case 'skf-new':skillEditor('','---\nname: \ndescription: \napps: []\ntriggers: []\n---\n# Title\n\n1. First step\n2. Second step\n');break;
     case 'skf-edit':{const l=await inv('list_skill_files');const k=l!==ERR&&l.find(x=>x.name===el.dataset.n);if(k)skillEditor(k.name,k.content);break;}
     case 'skf-save':{const name=$('#skf-name').value.trim()||(($('#skf-text').value.match(/^name:\s*(.+)$/m)||[])[1]||'').trim();const r=await inv('save_skill_file',{name,content:$('#skf-text').value});if(r!==ERR){closeModal();toast('Skill saved');renderMain();}break;}

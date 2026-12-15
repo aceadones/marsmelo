@@ -4,6 +4,7 @@
 pub mod agent;
 pub mod connectors;
 pub mod desktop;
+pub mod dream;
 pub mod events;
 pub mod locate;
 pub mod mcp_server;
@@ -70,6 +71,8 @@ pub struct Settings {
     pub relay_embedded: bool,
     /// Native notification when a task finishes or needs you while the window is in the background.
     pub notify: bool,
+    /// Tidy memory (merge repeats, drop stale notes) when idle.
+    pub dream: bool,
 }
 
 impl Default for Settings {
@@ -102,6 +105,7 @@ impl Default for Settings {
             relay_url: "http://127.0.0.1:8787".into(),
             relay_embedded: true,
             notify: true,
+            dream: true,
         }
     }
 }
@@ -123,6 +127,7 @@ pub struct Reservation {
 impl Drop for Reservation {
     fn drop(&mut self) {
         *self.rt.active.lock().unwrap() = None;
+        *self.rt.last_activity.lock().unwrap() = std::time::Instant::now();
     }
 }
 
@@ -138,6 +143,8 @@ pub struct Runtime {
     /// Every event of every run, for listeners besides the one that started it
     /// (the phone link). See `subscribe`.
     events: tokio::sync::broadcast::Sender<Event>,
+    /// When the last run ended (or the app opened): memory tidying waits for quiet.
+    last_activity: Mutex<std::time::Instant>,
 }
 
 /// ~/Library/Application Support/Marsmelo
@@ -165,6 +172,7 @@ impl Runtime {
             mac_desktop: Arc::new(MacDesktop::default()),
             env_key: std::env::var("OPENROUTER_API_KEY").ok().filter(|k| !k.trim().is_empty()),
             events: tokio::sync::broadcast::channel(512).0,
+            last_activity: Mutex::new(std::time::Instant::now()),
         }))
     }
 
@@ -179,6 +187,7 @@ impl Runtime {
             mac_desktop: Arc::new(MacDesktop::default()),
             env_key: None,
             events: tokio::sync::broadcast::channel(512).0,
+            last_activity: Mutex::new(std::time::Instant::now()),
         }))
     }
 
@@ -186,6 +195,11 @@ impl Runtime {
     /// Slow listeners may miss events (`RecvError::Lagged`); runs never wait.
     pub fn subscribe(&self) -> tokio::sync::broadcast::Receiver<Event> {
         self.events.subscribe()
+    }
+
+    /// How long since a run last ended (or since the app opened).
+    pub fn idle_for(&self) -> std::time::Duration {
+        self.last_activity.lock().unwrap().elapsed()
     }
 
     pub fn settings(&self) -> Settings {

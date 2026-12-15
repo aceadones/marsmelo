@@ -536,6 +536,18 @@ fn delete_skill(st: State<'_, AppState>, id: i64) -> R<()> {
     st.rt.store.delete_skill(id).map_err(aerr)
 }
 
+#[tauri::command]
+fn dream_status(st: State<'_, AppState>) -> Value {
+    let log = mm_core::dream::log(&st.rt.store);
+    json!({"enabled": st.rt.settings().dream, "last": log.first(), "log": log})
+}
+
+#[tauri::command]
+async fn dream_now(st: State<'_, AppState>, app: AppHandle) -> R<Value> {
+    let log = st.rt.dream_now(emitter(&app, true)).await.map_err(aerr)?;
+    Ok(json!(log))
+}
+
 // Skill files: <data_dir>/skills/<name>/SKILL.md
 
 fn skills_dir(st: &AppState) -> std::path::PathBuf {
@@ -830,7 +842,8 @@ fn main() {
                 rt2.sync_connectors().await;
                 loop {
                     let emit = emitter(&h2, true);
-                    let _ = rt2.tick_schedules(emit).await;
+                    let _ = rt2.tick_schedules(emit.clone()).await;
+                    let _ = rt2.maybe_dream(emit, mm_core::dream::IDLE_SECS, mm_core::dream::EVERY_SECS).await;
                     tokio::time::sleep(Duration::from_secs(20)).await;
                 }
             });
@@ -866,6 +879,8 @@ fn main() {
             delete_memory,
             skills,
             delete_skill,
+            dream_status,
+            dream_now,
             list_skill_files,
             save_skill_file,
             delete_skill_file,
