@@ -37,4 +37,13 @@ for (const n of [0, 1, 15, 16, 17, 100, 5000]) {
 for (const s of ['', 'abc', 'x'.repeat(1000)]) {
   assert.equal(C.hex(C._pure.sha256(new TextEncoder().encode(s))), createHash('sha256').update(s).digest('hex'));
 }
+// Relay join proofs (same vectors as crates/mm-remote/src/crypto.rs; Python cross-checked).
+const ROOM = 'abcdefghijklmnopqrstuvwxyz012345';
+const JOIN_MAC = 'vdXUxV_aC3o6YvgbTwH1p10WrNRVgGaxlMHi_8Xj39Y', JOIN_PHONE = 'B5CM4kcPRvrmDArWqtb_ztwsMS-83aP53A8-77BCOdE';
+for (const pure of [false, true]) {
+  assert.equal(await C.joinProof(secret, ROOM, 'mac', pure), JOIN_MAC, `join mac (${pure ? 'pure' : 'subtle'})`);
+  assert.equal(await C.joinProof(secret, ROOM, 'phone', pure), JOIN_PHONE, `join phone (${pure ? 'pure' : 'subtle'})`);
+}
+assert.notEqual(await C.joinProof(secret, ROOM + 'x', 'mac'), JOIN_MAC);
+assert.notEqual(await C.joinProof(new Uint8Array(32), ROOM, 'mac'), JOIN_MAC);
 console.log('crypto ok');

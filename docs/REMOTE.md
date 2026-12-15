@@ -13,9 +13,30 @@ The **relay** is a dumb forwarder (`crates/mm-relay`, binary `marsmelo-relay`). 
 - On first use the Mac makes a pairing secret: a random 32-character room id and 32 random bytes. It lives in the macOS Keychain (service `Marsmelo`, account `remote-pairing`).
 - The pairing link is `<relay address>/#r=<room>&k=<secret>`. Everything after `#` stays in the browser and is never sent to a server. The phone keeps it in local storage and removes it from the address bar.
 - Every message is AES-256-GCM encrypted with a key derived from the secret (HKDF-SHA256, info `marsmelo-remote-v1`). The relay only sees ciphertext, sizes and timing.
-- The Mac ignores messages it cannot decrypt, messages older than 5 minutes, and any message id it has already seen.
+- The Mac ignores messages it cannot decrypt, messages older than 5 minutes (either side of its clock), any message id it has already seen within that window, and any message whose sequence number does not go up. See "Protocol" below.
 - Anyone who holds the pairing link can control your Mac. Treat it like a password. **Settings, Phone, New pairing** makes a new secret and cuts off every phone.
-- The relay limits: 4 phones per room, 256 KB per message, 60 messages a second per connection, idle connections dropped after 90 seconds.
+- The relay limits: 1 Mac and 4 phones per room, 256 KB per message, 60 messages a second per connection, idle connections dropped after 90 seconds, 10 seconds to take a frame, 5 seconds to say who you are after connecting. Across the whole relay: 256 rooms, 512 sockets and 16 sockets per client address (`MAX_ROOMS`, `MAX_SOCKETS`, `MAX_PER_IP`; behind a proxy on the same machine the relay uses `CF-Connecting-IP` / `X-Forwarded-For`).
+- The phone page is served with a Content-Security-Policy that forbids framing (`frame-ancestors 'none'`) and lets the page open sockets only back to the host it came from (plus Google's sign-in endpoints, only when Google sign-in is switched on).
+
+## Protocol
+
+Everything inside the encrypted frames is JSON. Key and frame format are unchanged (AES-256-GCM, `p2m` / `m2p`); what changed is how sockets join and what messages carry.
+
+**Joining the relay.** The WebSocket URL is just `<relay>/ws` (no room in the URL, so it never reaches access logs). The first frame must be:
+
+```json
+{"relay":"join","room":"<room>","role":"mac"|"phone","proof":"<proof>","register":{"phone":"<phone proof>"}}
+```
+
+`proof = base64url(HMAC-SHA256(HKDF-SHA256(secret, info "marsmelo-join-v1"), room || 0x00 || role))`. `register` is sent by the Mac only. The first Mac to join a new room registers both proofs; the relay keeps only their SHA-256 for as long as the room lives and never sees a key. After that a socket is admitted only with the matching proof, a room allows one Mac, and a phone cannot join a room that no Mac registered. The relay answers `{"relay":"denied","reason":"proof"|"no_mac"|"full"|"busy"|"register"}` and closes. Presence notes (`{"relay":"peers",...}`) come only from the relay: a client frame starting with `{` closes that client.
+
+**Phone to Mac.** Every message has `id` (unique), `ts` (ms), `psid` (random id of this page session) and `seq` (1, 2, 3, ... per `psid`, in send order). The Mac refuses `|now - ts| > 5 min`, repeats of an `id` (remembered until the id is too old to pass the clock check, nothing is evicted early), and a `seq` that does not exceed the last one seen for that `psid`. Everything except `hello` must carry `msid`, the Mac session id; a stale one gets `stale_session` plus a fresh `state`, so a command captured before a Mac restart does nothing. A `control` (`stop`, `approve`, `cancel`, `answer`, `steer`) must carry `run_id`, and is refused with `stale_run` unless that is the run in progress, so a late approval can never land on the next task.
+
+**Mac to phone.** Every message has `ts`, `msid` (random per Mac link) and `mseq` (increasing across everything the Mac sends). Replies to one phone (`state`, `chats`, `messages`, errors, the catch-up replay on `hello`) carry `to: <psid>`; other phones ignore them. A phone adopts a new `msid` only from a `state` addressed to it right after it spoke, drops frames with an old `ts`, a different `msid` or a non-increasing `mseq`, and sends `hello` again when the Mac says `resync` (it missed events). Replay state is never written to disk.
+
+**Size.** The Mac never sends a plaintext message over 150,000 bytes (a bigger one becomes a `too_big` error), and chat history replies are cut by bytes, newest kept.
+
+**Settings.** Turning the phone link on, off or changing the relay is applied by one task that always takes the newest settings; reading the status never starts or stops anything. Switching it off disconnects the link at once; a task a phone already started keeps running on the Mac until it finishes or you press Stop.
 
 ## Pair a phone
 
@@ -24,6 +45,8 @@ The **relay** is a dumb forwarder (`crates/mm-relay`, binary `marsmelo-relay`). 
 3. The page opens paired. On Android Chrome use the menu, **Add to Home screen** (this needs an https address, see below).
 
 By default Marsmelo runs the relay itself on port 8787 and the QR code points at your Mac's Wi-Fi address, so it works when the phone and Mac are on the same network. Plain `http` on a home network works, but a browser only allows installing the page as an app over `https`.
+
+**Prefer https.** With plain http, anyone on the network path can change the phone page while it loads, and that page holds your pairing secret. Marsmelo therefore shows a warning in Settings, Phone whenever the address phones open is `http` and not this Mac itself, and the phone page shows the same warning. Use a Cloudflare Tunnel or `tailscale serve` (below) to get https. If the embedded relay cannot take its port (something else is using it), the phone link stays off and Settings says so; Marsmelo never connects to a service it did not start. It retries every 15 seconds.
 
 ## Reach it away from home
 
@@ -65,7 +88,7 @@ Without Docker: `cargo run --release -p mm-relay`. Environment: `PORT` (default 
 
 With this on, the relay accepts a Google sign-in and hands back a room and key derived from your Google account, so devices signed into the same account can find each other without a QR scan. Because the relay derives that key, **the relay operator can read the traffic in this mode**, so use it only on a relay you run yourself. QR pairing keeps the key off the relay entirely.
 
-Status in this build: the relay endpoint (`/auth/google`) and the phone's "Sign in with Google" button are done and tested. The Mac app does not yet sign in with Google, so a Mac cannot join a Google-derived room yet.
+Note: the relay now requires a join proof, which only a Mac that registered the room can set up, so this mode cannot work until the Mac signs in too. Status in this build: the relay endpoint (`/auth/google`) and the phone's "Sign in with Google" button are done and tested. The Mac app does not yet sign in with Google, so a Mac cannot join a Google-derived room yet.
 
 What you need to do once, in the Google Cloud console:
 

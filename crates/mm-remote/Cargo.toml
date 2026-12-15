@@ -12,6 +12,7 @@ anyhow = "1.0.105"
 base64 = "0.22"
 futures-util = { version = "0.3.34", default-features = false, features = ["sink"] }
 hkdf = "0.12"
+hmac = "0.12"
 mm-core = { version = "0.1.0", path = "../mm-core" }
 mm-relay = { version = "0.1.0", path = "../mm-relay" }
 qrcode = { version = "0.15", default-features = false, features = ["svg"] }

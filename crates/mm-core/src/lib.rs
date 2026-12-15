@@ -272,6 +272,18 @@ impl Runtime {
         }
     }
 
+    /// Like `control`, but only if `run_id` is the run in progress: a control issued for a
+    /// finished run (a stale approval, a late Stop) never lands on the next one.
+    pub fn control_for_run(&self, run_id: i64, c: Control) -> bool {
+        match self.active.lock().unwrap().as_ref() {
+            Some(a) if a.run_id == run_id => {
+                a.inbox.push(c);
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// Run a task to the end (the caller decides whether to spawn it).
     pub async fn run_task(self: &Arc<Self>, task: &str, chat_id: Option<i64>, emit: Emit) -> Result<agent::Outcome> {
         self.run_task_with(task, chat_id, emit, None).await

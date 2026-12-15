@@ -18,7 +18,13 @@ const ic = n => `<svg class="i" viewBox="0 0 16 16">${P[n] || ''}</svg>`;
 /* ---------- state ---------- */
 const S = { conn: 'connecting', macOnline: false, chats: [], practice: false, alwaysAsk: false,
   view: 'home', chatId: null, chatTitle: '', msgs: [], run: null, google: false, install: null, pairError: '' };
-let pair = null, key = null, ws = null, tries = 0, rxQ = Promise.resolve(), pendingKey = '';
+let pair = null, key = null, ws = null, tries = 0, rxQ = Promise.resolve(), pendingKey = '', joinProof = '';
+// Replay protection (see docs/REMOTE.md): this page's session id and counter going out;
+// the Mac's session id and counter coming in.
+const psid = 'p' + C.hex(C.randomBytes(12));
+let txSeq = 0, txQ = Promise.resolve(), lastSend = 0;
+const rx = { msid: '', seq: 0 };
+const SLACK = 5 * 60 * 1000;
 
 /* ---------- helpers ---------- */
 function toast(t, err) {
@@ -63,22 +69,29 @@ function loadPair() {
 }
 function forget() { localStorage.removeItem(LS); location.reload(); }
 
+const insecure = () => {
+  const u = (pair && pair.u) || location.href;
+  return /^http:/i.test(u) && !/^http:\/\/(localhost|127\.0\.0\.1|\[::1\])(:|\/|$)/i.test(u);
+};
+
 /* ---------- connection ---------- */
 async function connect() {
   clearTimeout(connect.t);
   const base = pair.u ? pair.u.replace(/^http/, 'ws') : (location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host;
-  const url = base + '/ws?room=' + encodeURIComponent(pair.r) + '&role=phone';
+  const url = base + '/ws'; // room and proof go in the first frame, never in the URL
   S.conn = 'connecting'; paintTop();
   let sock;
   try { sock = new WebSocket(url); } catch (e) { return retry(); }
   ws = sock;
   let opened = false;
-  sock.onopen = () => { opened = true; tries = 0; S.conn = 'online'; paintTop(); };
-  sock.onmessage = e => { rxQ = rxQ.then(() => receive(e.data)).catch(() => {}); };
+  sock.onopen = () => { opened = true; tries = 0; sock.send(JSON.stringify({ relay: 'join', room: pair.r, role: 'phone', proof: joinProof })); };
+  sock.onmessage = e => { rxQ = rxQ.then(() => receive(e.data, sock)).catch(() => {}); };
   sock.onclose = () => {
     if (ws !== sock) return;
-    S.macOnline = false; S.conn = 'connecting';
-    if (!opened && tries >= 3) S.pairError = 'Could not reach the relay. If this pairing already has 4 phones, use “New pairing” on your Mac.';
+    S.macOnline = false; if (!sock.denied) S.conn = 'connecting';
+    if (sock.denied === 'proof') S.pairError = 'This pairing is not valid any more. Use “Forget this Mac” in the menu, then scan the new code.';
+    else if (sock.denied === 'full') S.pairError = 'This pairing already has 4 phones. Use “New pairing” on your Mac.';
+    else if (!opened && tries >= 3) S.pairError = 'Could not reach the relay. If this pairing already has 4 phones, use “New pairing” on your Mac.';
     paintTop(); render(); retry();
   };
   sock.onerror = () => {};
@@ -90,20 +103,51 @@ document.addEventListener('visibilitychange', () => {
   if (!ws || ws.readyState > 1) { tries = 0; connect(); } else if (ws.readyState === 1 && S.macOnline) send({ type: 'hello' });
 });
 
-async function send(obj) {
-  if (!ws || ws.readyState !== 1) { toast('Not connected to your Mac', true); return false; }
-  const m = Object.assign({}, obj, { id: C.hex(C.randomBytes(9)), ts: Date.now() });
-  ws.send(await C.seal(key, 'p2m', JSON.stringify(m)));
-  return true;
+// One message at a time, so sequence numbers reach the wire in order.
+function send(obj) {
+  const p = txQ.then(async () => {
+    if (!ws || ws.readyState !== 1) { toast('Not connected to your Mac', true); return false; }
+    const m = Object.assign({}, obj, { id: C.hex(C.randomBytes(9)), ts: Date.now(), psid, seq: ++txSeq });
+    if (obj.type !== 'hello' && rx.msid) m.msid = rx.msid; // only valid for the Mac session we know
+    lastSend = Date.now();
+    ws.send(await C.seal(key, 'p2m', JSON.stringify(m)));
+    return true;
+  });
+  txQ = p.catch(() => {});
+  return p;
+}
+// A control only ever applies to the task it was issued for.
+function ctl(c) {
+  const R = S.run;
+  if (!R || !R.runId) { toast('Marsmelo is still starting that task. Try again in a moment.', true); return Promise.resolve(false); }
+  return send({ type: 'control', run_id: R.runId, c });
 }
 
-async function receive(t) {
+async function receive(t, sock) {
   if (typeof t !== 'string') return;
-  if (t[0] === '{') { let v; try { v = JSON.parse(t); } catch (e) { return; } if (v.relay === 'peers') onPeers(v); return; }
+  if (t[0] === '{') {
+    let v; try { v = JSON.parse(t); } catch (e) { return; }
+    if (v.relay === 'peers') onPeers(v); else if (v.relay === 'denied') onDenied(v, sock);
+    return;
+  }
   let m; try { m = JSON.parse(await C.open(key, 'm2p', t)); } catch (e) { return; }
+  if (!m || typeof m !== 'object' || typeof m.ts !== 'number' || Math.abs(Date.now() - m.ts) > SLACK) return; // old or stale
+  if (m.to !== undefined && m.to !== psid) return; // meant for another phone
+  if (!Number.isSafeInteger(m.mseq) || typeof m.msid !== 'string') return;
+  if (m.type === 'state') {
+    // A new Mac session is only adopted from a state we just asked for.
+    if (m.to !== psid) return;
+    if (m.msid === rx.msid ? m.mseq <= rx.seq : Date.now() - lastSend > 10000) return;
+  } else if (m.msid !== rx.msid || m.mseq <= rx.seq) return; // wrong session, or replayed / reordered
+  rx.msid = m.msid; rx.seq = m.mseq;
   onMsg(m);
 }
+function onDenied(v, sock) {
+  sock.denied = String(v.reason || 'denied');
+  if (sock.denied === 'no_mac') { S.conn = 'online'; S.macOnline = false; paintTop(); render(); }
+}
 function onPeers(v) {
+  S.conn = 'online';
   const was = S.macOnline; S.macOnline = !!v.mac; if (S.macOnline) S.pairError = '';
   paintTop();
   if (S.macOnline && !was) send({ type: 'hello' }); else if (!S.macOnline && was) render();
@@ -121,9 +165,11 @@ function onMsg(m) {
       } else if (S.run && !S.run.fin) { S.run = null; if (S.view === 'run') S.view = 'home'; }
       break;
     case 'chats': S.chats = m.chats || []; break;
+    case 'resync': send({ type: 'hello' }); return; // the Mac missed some events: ask for a fresh picture
     case 'messages': if (m.chat_id === S.chatId) S.msgs = m.messages || []; break;
     case 'started': S.chatId = m.chat_id; if (S.run) S.run.chatId = m.chat_id; break;
     case 'error':
+      if (m.code === 'stale_session') return; // the Mac restarted; its fresh state follows
       toast(m.message || 'Something went wrong', true);
       if (S.run && S.run.starting) { S.run = null; S.view = S.chatId ? 'chat' : 'home'; }
       break;
@@ -170,11 +216,12 @@ function viewHome() {
     : '';
   const offline = S.conn === 'online' && !S.macOnline
     ? `<div class="card" style="padding:14px 18px;margin-bottom:18px;color:var(--text-2)">Your Mac is not connected. Open Marsmelo on it and check Settings, then Phone.</div>` : '';
+  const warn = insecure() ? `<div class="card" style="padding:14px 18px;margin-bottom:18px;color:var(--bad)">This connection is not HTTPS. Anyone on this network could tamper with the page. Ask for an https address (Cloudflare Tunnel or Tailscale) in Settings, Phone, on your Mac.</div>` : '';
   const err = S.pairError ? `<div class="card" style="padding:14px 18px;margin-bottom:18px;color:var(--bad)">${esc(S.pairError)}</div>` : '';
   const chips = ['Open Safari and go to apple.com', 'Write a new email to sam@example.com saying hi', 'Remember that I prefer short replies']
     .map(c => `<button class="chip" data-chip="${esc(c)}">${esc(c)}</button>`).join('');
   return `<div class="home"><div class="greet">${greet()}<small>What should I do?</small></div>
-    <p class="lede">I work on your Mac while you are away from it.</p>${offline}${err}
+    <p class="lede">I work on your Mac while you are away from it.</p>${warn}${offline}${err}
     <div class="chips">${chips}</div>${chats}</div>`;
 }
 function msgHTML(m) {
@@ -276,8 +323,8 @@ setInterval(() => {
 async function submitComposer() {
   const ta = $('#cin'), text = ta.value.trim();
   if (hasRun()) {
-    if (!text) { send({ type: 'control', c: { type: 'stop' } }); return; }
-    if (await send({ type: 'control', c: { type: 'steer', text } })) { S.run.lines.push({ k: 'you', text }); ta.value = ''; grow(); render(); }
+    if (!text) { ctl({ type: 'stop' }); return; }
+    if (await ctl({ type: 'steer', text })) { S.run.lines.push({ k: 'you', text }); ta.value = ''; grow(); render(); }
     return;
   }
   if (!text) return;
@@ -301,9 +348,9 @@ document.addEventListener('click', e => {
   const id = +el.dataset.id;
   switch (el.dataset.act) {
     case 'home': if (S.run && S.run.fin) S.run = null; S.view = 'home'; render(); send({ type: 'chats' }); break;
-    case 'stop': send({ type: 'control', c: { type: 'stop' } }); break;
-    case 'approve': send({ type: 'control', c: { type: 'approve', id } }); break;
-    case 'cancel': send({ type: 'control', c: { type: 'cancel', id } }); break;
+    case 'stop': ctl({ type: 'stop' }); break;
+    case 'approve': ctl({ type: 'approve', id }); break;
+    case 'cancel': ctl({ type: 'cancel', id }); break;
     case 'forget': forget(); break;
     case 'scan': scanQR(); break;
     case 'install': if (S.install) { S.install.prompt(); S.install = null; closeSheet(); } break;
@@ -331,7 +378,7 @@ document.addEventListener('submit', async e => {
   if (e.target.id === 'composer') { e.preventDefault(); submitComposer(); }
   if (e.target.id === 'ask-form') {
     e.preventDefault(); const i = $('#ask-in'), text = i.value.trim(); if (!text) return;
-    if (await send({ type: 'control', c: { type: 'answer', text } })) { S.run.ask = null; S.run.lines.push({ k: 'you', text }); render(); }
+    if (await ctl({ type: 'answer', text })) { S.run.ask = null; S.run.lines.push({ k: 'you', text }); render(); }
   }
 });
 $('#cin').addEventListener('input', () => { grow(); paintDock(); });
@@ -375,7 +422,7 @@ function mountGoogle() {
 (async function init() {
   if (!IN_APP && 'serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
   pair = loadPair();
-  if (pair) { key = await C.deriveKey(C.unb64url(pair.k)); connect(); } else if (!IN_APP) probeGoogle();
+  if (pair) { const secret = C.unb64url(pair.k); key = await C.deriveKey(secret); joinProof = await C.joinProof(secret, pair.r, 'phone'); connect(); } else if (!IN_APP) probeGoogle();
   render();
 })();
 })();

@@ -69,8 +69,8 @@ fn save_settings(st: State<'_, AppState>, app: AppHandle, settings: Settings) ->
     }
     let _ = app.emit("settings", &settings);
     if let Ok(remote) = st.remote() {
-        let remote = remote.clone();
-        tauri::async_runtime::spawn(async move { remote.apply(&settings).await });
+        // Applied by the service's single worker, newest settings only.
+        remote.submit(&settings);
     }
     Ok(())
 }
@@ -81,8 +81,7 @@ fn save_settings(st: State<'_, AppState>, app: AppHandle, settings: Settings) ->
 async fn remote_status(st: State<'_, AppState>) -> R<Value> {
     let remote = st.remote()?.clone();
     let settings = st.rt.settings();
-    // Make sure the link matches the settings, then describe it.
-    remote.apply(&settings).await;
+    // Read-only: settings are applied by the service's worker, never by a status poll.
     Ok(json!(remote.status(&settings).await))
 }
 
@@ -748,8 +747,8 @@ fn main() {
             // Phone link (off unless switched on in Settings).
             let remote = Arc::new(mm_remote::RemoteService::new(rt.clone(), emitter(&handle, false), Arc::new(mm_remote::KeychainStore)));
             let _ = app.state::<AppState>().remote.set(remote.clone());
-            let s0 = rt.settings();
-            tauri::async_runtime::spawn(async move { remote.apply(&s0).await });
+            remote.submit(&rt.settings());
+            tauri::async_runtime::spawn(remote.run_worker());
 
             // Connectors and the schedule ticker.
             let rt2 = rt.clone();

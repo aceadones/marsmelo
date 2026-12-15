@@ -2,12 +2,14 @@
    key   = HKDF-SHA256(secret, no salt, info "marsmelo-remote-v1")
    frame = base64(nonce(12) || AES-256-GCM(key, nonce, plaintext, aad))
    aad   = "p2m" (phone to Mac) or "m2p" (Mac to phone)
+   join  = base64url(HMAC-SHA256(HKDF(secret, info "marsmelo-join-v1"), room || 0x00 || role))  (the relay's join proof)
    Uses WebCrypto when the page is a secure context (https or localhost). Plain
    http on a home network has no WebCrypto, so a small pure-JS version steps in. */
 (function (g) {
   'use strict';
   const enc = new TextEncoder(), dec = new TextDecoder();
   const INFO = enc.encode('marsmelo-remote-v1');
+  const JOIN_INFO = enc.encode('marsmelo-join-v1');
 
   const b64 = u => { let s = ''; for (let i = 0; i < u.length; i++) s += String.fromCharCode(u[i]); return btoa(s); };
   const unb64 = s => { const b = atob(s); const u = new Uint8Array(b.length); for (let i = 0; i < b.length; i++) u[i] = b.charCodeAt(i); return u; };
@@ -49,7 +51,7 @@
     const k = new Uint8Array(64); k.set(key);
     return sha256(cat(k.map(x => x ^ 0x5c), sha256(cat(k.map(x => x ^ 0x36), m))));
   }
-  const hkdf32 = secret => hmac(hmac(new Uint8Array(32), secret), cat(INFO, Uint8Array.of(1)));
+  const hkdf32 = (secret, info) => hmac(hmac(new Uint8Array(32), secret), cat(info || INFO, Uint8Array.of(1)));
 
   /* ---------- AES-256 and GCM ---------- */
   const SBOX = new Uint8Array(256);
@@ -149,6 +151,18 @@
     }
     return { raw: hkdf32(secret), cryptoKey: null };
   }
+  const b64url = u => b64(u).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  // The relay's join proof for this room and role ('mac' or 'phone').
+  async function joinProof(secret, room, role, forcePure) {
+    const msg = cat(enc.encode(room), Uint8Array.of(0), enc.encode(role));
+    if (subtle && !forcePure) {
+      const base = await subtle.importKey('raw', secret, 'HKDF', false, ['deriveBits']);
+      const jk = new Uint8Array(await subtle.deriveBits({ name: 'HKDF', hash: 'SHA-256', salt: new Uint8Array(0), info: JOIN_INFO }, base, 256));
+      const hk = await subtle.importKey('raw', jk, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+      return b64url(new Uint8Array(await subtle.sign('HMAC', hk, msg)));
+    }
+    return b64url(hmac(hkdf32(secret, JOIN_INFO), msg));
+  }
   const randomBytes = n => g.crypto.getRandomValues(new Uint8Array(n));
   async function sealBytes(key, aad, plain, nonce) {
     nonce = nonce || randomBytes(12);
@@ -168,5 +182,5 @@
       : gcmCrypt(key.raw, nonce, a, ct, true);
     return dec.decode(plain);
   }
-  g.MMCrypto = { deriveKey, seal, open, randomBytes, b64, unb64, unb64url, hex, hasSubtle: !!subtle, _pure: { sha256, hmac, hkdf32 } };
+  g.MMCrypto = { deriveKey, joinProof, seal, open, randomBytes, b64, unb64, unb64url, hex, hasSubtle: !!subtle, _pure: { sha256, hmac, hkdf32 } };
 })(typeof self !== 'undefined' ? self : globalThis);

@@ -457,6 +457,7 @@ async function pSettings(){
   <h2>Phone</h2><div class="card rows" id="phone">
     ${row('Control from your phone','Send tasks, approve risky actions and watch progress from your phone. Everything is encrypted end to end.',sw('remote_enabled',s.remote_enabled))}
     ${s.remote_enabled?`<div class="row"><div class="lbl"><b>Connection</b><small id="rm-txt">Checking…</small></div><span class="dot" id="rm-dot"></span></div>
+    <div class="row" id="rm-warn" hidden><div class="lbl"><b style="color:var(--bad)">This address is plain http</b><small>Messages stay end-to-end encrypted, but anyone on the same network can alter the phone page while it loads, and that page holds your pairing. Use https instead: a Cloudflare Tunnel or <span class="mono">tailscale serve</span>, then paste its https address as the relay. Plain http is fine only on a network you trust.</small></div></div>
     ${row('Relay','The address your phone opens. Leave it for your home Wi-Fi.',`<input class="input mono" data-s="relay_url" value="${esc(s.relay_url)}" style="width:230px" spellcheck="false" autocomplete="off">`)}
     ${row('Run the relay in Marsmelo','Turn off to use a relay you host yourself.',sw('relay_embedded',s.relay_embedded))}
     <div class="row col" style="align-items:center;text-align:center"><div class="qr" id="rm-qr" hidden></div><div class="hint" style="color:var(--text-3);font-size:12.5px">Scan with your phone’s camera.</div>
@@ -481,9 +482,10 @@ function paintPhone(rm){
   S.rm=rm;if(!rm||!S.settings.remote_enabled)return;
   const d=$('#rm-dot'),t=$('#rm-txt');
   if(d&&t){
-    const [cls,txt]=rm.note?['bad',rm.note]:!rm.connected?['warn','Connecting to the relay…']:rm.phones>0?['ok',rm.phones+(rm.phones>1?' phones':' phone')+' connected']:['ok','Ready. Scan the code below with your phone.'];
+    const [cls,txt]=rm.error?['bad',rm.error]:rm.note?['bad',rm.note]:!rm.connected?['warn','Connecting to the relay…']:rm.phones>0?['ok',rm.phones+(rm.phones>1?' phones':' phone')+' connected']:['ok','Ready. Scan the code below with your phone.'];
     d.className='dot '+cls;t.textContent=txt;
   }
+  const w=$('#rm-warn');if(w)w.hidden=!rm.insecure_http;
   const q=$('#rm-qr');
   if(q&&q.dataset.link!==(rm.pairing_link||'')){q.dataset.link=rm.pairing_link||'';q.innerHTML=rm.qr_svg||'';q.hidden=!rm.qr_svg;}
 }

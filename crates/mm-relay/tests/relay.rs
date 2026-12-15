@@ -2,20 +2,57 @@ use futures_util::{SinkExt, StreamExt};
 use std::time::Duration;
 use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 
 type Ws = WebSocketStream<MaybeTlsStream<TcpStream>>;
 const ROOM: &str = "abcdefghijklmnopqrstuvwxyz0123456789_-AB";
 
-async fn start() -> std::net::SocketAddr {
+const MAC_P: &str = "macproofmacproofmacproofmacproofmacproofmac";
+const PHONE_P: &str = "phoneproofphoneproofphoneproofphoneproofpho";
+
+async fn start_with(cfg: mm_relay::RelayConfig) -> std::net::SocketAddr {
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = l.local_addr().unwrap();
-    tokio::spawn(mm_relay::serve(l, mm_relay::RelayConfig::default()));
+    tokio::spawn(mm_relay::serve(l, cfg));
     addr
 }
 
-async fn join(addr: std::net::SocketAddr, room: &str, role: &str) -> Result<Ws, tokio_tungstenite::tungstenite::Error> {
-    connect_async(format!("ws://{addr}/ws?room={room}&role={role}")).await.map(|(w, _)| w)
+async fn start() -> std::net::SocketAddr {
+    start_with(mm_relay::RelayConfig::default()).await
+}
+
+/// Connect and send the join frame; Ok once the relay lets us in (its first note is the
+/// presence), Err(reason) when it denies us or hangs up.
+async fn try_join(addr: std::net::SocketAddr, room: &str, role: &str, proof: &str, register: Option<&str>) -> Result<(Ws, serde_json::Value), String> {
+    let (mut ws, _) = connect_async(format!("ws://{addr}/ws")).await.map_err(|e| e.to_string())?;
+    let mut j = serde_json::json!({"relay": "join", "room": room, "role": role, "proof": proof});
+    if let Some(p) = register {
+        j["register"] = serde_json::json!({"phone": p});
+    }
+    ws.send(Message::Text(j.to_string().into())).await.map_err(|e| e.to_string())?;
+    loop {
+        match tokio::time::timeout(Duration::from_secs(8), ws.next()).await {
+            Ok(Some(Ok(Message::Text(t)))) => {
+                let v: serde_json::Value = serde_json::from_str(&t).map_err(|e| e.to_string())?;
+                if v["relay"] == "denied" {
+                    return Err(v["reason"].as_str().unwrap_or("denied").to_string());
+                }
+                return Ok((ws, v));
+            }
+            Ok(Some(Ok(Message::Close(_)))) | Ok(None) | Ok(Some(Err(_))) => return Err("closed".into()),
+            Ok(Some(Ok(_))) => continue,
+            Err(_) => return Err("timeout".into()),
+        }
+    }
+}
+
+async fn mac(addr: std::net::SocketAddr, room: &str) -> Result<Ws, String> {
+    try_join(addr, room, "mac", MAC_P, Some(PHONE_P)).await.map(|(w, _)| w)
+}
+
+async fn phone(addr: std::net::SocketAddr, room: &str) -> Result<Ws, String> {
+    try_join(addr, room, "phone", PHONE_P, None).await.map(|(w, _)| w)
 }
 
 /// Next text frame that is not a presence note.
@@ -41,13 +78,16 @@ async fn next_presence(ws: &mut Ws) -> serde_json::Value {
     }
 }
 
+async fn closed(ws: &mut Ws) -> bool {
+    tokio::time::timeout(Duration::from_secs(5), async { while ws.next().await.map(|m| m.is_ok()).unwrap_or(false) {} }).await.is_ok()
+}
+
 #[tokio::test]
 async fn forwards_both_ways_and_announces_peers() {
     let addr = start().await;
-    let mut mac = join(addr, ROOM, "mac").await.unwrap();
-    assert_eq!(next_presence(&mut mac).await["phones"], 0);
-    let mut p1 = join(addr, ROOM, "phone").await.unwrap();
-    let mut p2 = join(addr, ROOM, "phone").await.unwrap();
+    let mut mac = mac(addr, ROOM).await.unwrap();
+    let mut p1 = phone(addr, ROOM).await.unwrap();
+    let mut p2 = phone(addr, ROOM).await.unwrap();
     // The Mac hears about each phone.
     assert_eq!(next_presence(&mut mac).await["phones"], 1);
     assert_eq!(next_presence(&mut mac).await["phones"], 2);
@@ -61,7 +101,8 @@ async fn forwards_both_ways_and_announces_peers() {
 
     // A different room hears nothing.
     let other = "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz";
-    let mut stranger = join(addr, other, "phone").await.unwrap();
+    let _other_mac = self::mac(addr, other).await.unwrap();
+    let mut stranger = phone(addr, other).await.unwrap();
     mac.send(Message::Text("again".into())).await.unwrap();
     assert_eq!(next_data(&mut p2).await, "again");
     assert!(tokio::time::timeout(Duration::from_millis(300), next_data(&mut stranger)).await.is_err());
@@ -76,40 +117,134 @@ async fn forwards_both_ways_and_announces_peers() {
 }
 
 #[tokio::test]
-async fn rejects_bad_rooms_roles_and_a_fifth_phone() {
+async fn join_proof_is_required() {
     let addr = start().await;
-    assert!(join(addr, "short", "mac").await.is_err());
-    assert!(join(addr, &"a".repeat(200), "mac").await.is_err());
-    assert!(join(addr, "has spaces and is long enough to pass length", "mac").await.is_err());
-    assert!(join(addr, ROOM, "admin").await.is_err());
+    // A phone cannot create a room: no Mac has registered it.
+    assert_eq!(try_join(addr, ROOM, "phone", PHONE_P, None).await.err().unwrap(), "no_mac");
+    // The first Mac must say what proof phones will use.
+    assert_eq!(try_join(addr, ROOM, "mac", MAC_P, None).await.err().unwrap(), "register");
+    let _mac = mac(addr, ROOM).await.unwrap();
+    // Wrong proofs for either role are refused, even with a registration attached.
+    assert_eq!(try_join(addr, ROOM, "phone", "wrongwrongwrongwrongwrongwrongwrongwrongwro", None).await.err().unwrap(), "proof");
+    assert_eq!(try_join(addr, ROOM, "phone", MAC_P, None).await.err().unwrap(), "proof", "the Mac's proof is not a phone proof");
+    // The right proof gets in.
+    assert!(phone(addr, ROOM).await.is_ok());
+}
+
+#[tokio::test]
+async fn a_second_mac_is_rejected_and_cannot_overwrite_the_proofs() {
+    let addr = start().await;
+    let mut first = mac(addr, ROOM).await.unwrap();
+    // Same proof or not, a second Mac is refused while the first is there.
+    assert_eq!(try_join(addr, ROOM, "mac", MAC_P, Some(PHONE_P)).await.err().unwrap(), "full");
+    // A rival cannot re-register the room with its own proofs.
+    let evil = "evilevilevilevilevilevilevilevilevilevilevil";
+    assert_eq!(try_join(addr, ROOM, "mac", evil, Some(evil)).await.err().unwrap(), "proof");
+    // The real phones still get in and the Mac still hears them.
+    let mut p = phone(addr, ROOM).await.unwrap();
+    assert_eq!(next_presence(&mut first).await["phones"], 1);
+    p.send(Message::Text("hi".into())).await.unwrap();
+    assert_eq!(next_data(&mut first).await, "hi");
+    // After the Mac leaves and returns (the phone keeps the room alive), it can rejoin.
+    drop(first);
+    assert_eq!(next_presence(&mut p).await["mac"], false);
+    assert!(mac(addr, ROOM).await.is_ok());
+}
+
+#[tokio::test]
+async fn rejects_bad_rooms_roles_join_frames_and_a_fifth_phone() {
+    let addr = start().await;
+    assert!(mac(addr, "short").await.is_err());
+    assert!(mac(addr, &"a".repeat(200)).await.is_err());
+    assert!(mac(addr, "has spaces and is long enough to pass length").await.is_err());
+    assert!(try_join(addr, ROOM, "admin", MAC_P, Some(PHONE_P)).await.is_err());
+    assert!(try_join(addr, ROOM, "mac", "short", Some(PHONE_P)).await.is_err());
+    // The old query-string style is gone: nothing but a join frame works.
+    let (mut ws, _) = connect_async(format!("ws://{addr}/ws?room={ROOM}&role=mac")).await.unwrap();
+    ws.send(Message::Text("not json".into())).await.unwrap();
+    assert!(closed(&mut ws).await);
+    let _mac = mac(addr, ROOM).await.unwrap();
     let mut keep = Vec::new();
     for _ in 0..4 {
-        keep.push(join(addr, ROOM, "phone").await.unwrap());
+        keep.push(phone(addr, ROOM).await.unwrap());
     }
-    assert!(join(addr, ROOM, "phone").await.is_err(), "fifth phone must be refused");
-    // The Mac is not limited by the phone count.
-    assert!(join(addr, ROOM, "mac").await.is_ok());
+    assert_eq!(try_join(addr, ROOM, "phone", PHONE_P, None).await.err().unwrap(), "full", "fifth phone must be refused");
+}
+
+#[tokio::test]
+async fn a_socket_that_never_joins_is_dropped() {
+    let addr = start().await;
+    let (mut ws, _) = connect_async(format!("ws://{addr}/ws")).await.unwrap();
+    let t = std::time::Instant::now();
+    let end = tokio::time::timeout(Duration::from_secs(9), async { while ws.next().await.map(|m| m.is_ok()).unwrap_or(false) {} }).await;
+    assert!(end.is_ok(), "silent sockets must be closed");
+    assert!(t.elapsed() < Duration::from_secs(8));
+}
+
+#[tokio::test]
+async fn clients_cannot_forge_relay_notes() {
+    let addr = start().await;
+    let mut mac = mac(addr, ROOM).await.unwrap();
+    let mut p = phone(addr, ROOM).await.unwrap();
+    assert_eq!(next_presence(&mut mac).await["phones"], 1);
+    p.send(Message::Text(r#"{"relay":"peers","mac":true,"phones":0}"#.into())).await.unwrap();
+    assert!(closed(&mut p).await, "a forged presence note closes the sender");
+    // The Mac sees the real presence change (phone left), never the forgery.
+    let n = next_presence(&mut mac).await;
+    assert_eq!(n["phones"], 0, "{n}");
 }
 
 #[tokio::test]
 async fn drops_oversized_frames_and_floods() {
     let addr = start().await;
-    let mut mac = join(addr, ROOM, "mac").await.unwrap();
-    let mut phone = join(addr, ROOM, "phone").await.unwrap();
-    phone.send(Message::Text("x".repeat(300 * 1024).into())).await.unwrap();
+    let mut mac = mac(addr, ROOM).await.unwrap();
+    let mut phone_ws = phone(addr, ROOM).await.unwrap();
+    phone_ws.send(Message::Text("x".repeat(300 * 1024).into())).await.unwrap();
     // The phone is cut off; the Mac never sees the frame.
-    let end = tokio::time::timeout(Duration::from_secs(5), async { while phone.next().await.map(|m| m.is_ok()).unwrap_or(false) {} }).await;
-    assert!(end.is_ok(), "oversized frame must close the socket");
+    assert!(closed(&mut phone_ws).await, "oversized frame must close the socket");
     assert!(tokio::time::timeout(Duration::from_millis(300), next_data(&mut mac)).await.is_err());
 
-    let mut phone = join(addr, ROOM, "phone").await.unwrap();
+    let mut phone_ws = phone(addr, ROOM).await.unwrap();
     for i in 0..200 {
-        if phone.send(Message::Text(format!("m{i}").into())).await.is_err() {
+        if phone_ws.send(Message::Text(format!("m{i}").into())).await.is_err() {
             break;
         }
     }
-    let end = tokio::time::timeout(Duration::from_secs(5), async { while phone.next().await.map(|m| m.is_ok()).unwrap_or(false) {} }).await;
-    assert!(end.is_ok(), "flooding must close the socket");
+    assert!(closed(&mut phone_ws).await, "flooding must close the socket");
+}
+
+#[tokio::test]
+async fn global_and_per_address_limits_hold() {
+    // Per address: 3 sockets, the 4th is refused at the upgrade.
+    let addr = start_with(mm_relay::RelayConfig { max_per_ip: 3, ..Default::default() }).await;
+    let mut held = Vec::new();
+    for _ in 0..3 {
+        held.push(connect_async(format!("ws://{addr}/ws")).await.unwrap());
+    }
+    assert!(connect_async(format!("ws://{addr}/ws")).await.is_err(), "per-address cap");
+    drop(held);
+
+    // A proxy on this machine is trusted to say who the client is.
+    let addr = start_with(mm_relay::RelayConfig { max_per_ip: 1, ..Default::default() }).await;
+    let mut a = format!("ws://{addr}/ws").into_client_request().unwrap();
+    a.headers_mut().insert("x-forwarded-for", "203.0.113.1".parse().unwrap());
+    let mut b = format!("ws://{addr}/ws").into_client_request().unwrap();
+    b.headers_mut().insert("x-forwarded-for", "203.0.113.2".parse().unwrap());
+    let _one = connect_async(a.clone()).await.unwrap();
+    let _two = connect_async(b).await.unwrap();
+    assert!(connect_async(a).await.is_err(), "same forwarded client twice");
+
+    // Rooms: the third room is refused.
+    let addr = start_with(mm_relay::RelayConfig { max_rooms: 2, ..Default::default() }).await;
+    let r = |c: char| c.to_string().repeat(40);
+    let _m1 = mac(addr, &r('a')).await.unwrap();
+    let _m2 = mac(addr, &r('b')).await.unwrap();
+    assert_eq!(try_join(addr, &r('c'), "mac", MAC_P, Some(PHONE_P)).await.err().unwrap(), "busy");
+    // Total sockets.
+    let addr = start_with(mm_relay::RelayConfig { max_sockets: 2, ..Default::default() }).await;
+    let _a = connect_async(format!("ws://{addr}/ws")).await.unwrap();
+    let _b = connect_async(format!("ws://{addr}/ws")).await.unwrap();
+    assert!(connect_async(format!("ws://{addr}/ws")).await.is_err(), "global socket cap");
 }
 
 async fn http_get(addr: std::net::SocketAddr, path: &str) -> (u16, String, String) {
@@ -130,6 +265,10 @@ async fn serves_the_phone_app_and_hides_google_by_default() {
     let (st, head, body) = http_get(addr, "/").await;
     assert_eq!(st, 200);
     assert!(head.contains("text/html") && head.contains("content-security-policy"));
+    // Cannot be framed, and may only open sockets back to its own host (no Google without Google).
+    assert!(head.contains("frame-ancestors 'none'") && head.contains("x-frame-options: deny"), "{head}");
+    assert!(head.contains("connect-src 'self' ws://x wss://x;"), "{head}");
+    assert!(!head.contains("google") && !head.contains("connect-src 'self' ws: wss:"), "{head}");
     assert!(body.contains("<html"));
     for (path, ct) in [("/phone.js", "javascript"), ("/phone.css", "text/css"), ("/mmcrypto.js", "javascript"), ("/sw.js", "javascript"), ("/manifest.webmanifest", "manifest+json"), ("/icon-192.png", "image/png")] {
         let (st, head, _) = http_get(addr, path).await;
@@ -145,9 +284,12 @@ async fn serves_the_phone_app_and_hides_google_by_default() {
 async fn google_endpoint_appears_when_configured() {
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = l.local_addr().unwrap();
-    let cfg = mm_relay::RelayConfig { google_client_id: Some("cid.apps.googleusercontent.com".into()), secret: b"0123456789abcdef".to_vec() };
+    let cfg = mm_relay::RelayConfig { google_client_id: Some("cid.apps.googleusercontent.com".into()), secret: b"0123456789abcdef".to_vec(), ..Default::default() };
     tokio::spawn(mm_relay::serve(l, cfg));
     let (st, _, body) = http_get(addr, "/auth/google").await;
     assert_eq!(st, 200);
     assert!(body.contains("cid.apps.googleusercontent.com"));
+    // Google's endpoints are only allowed by the page's CSP when Google sign-in is on.
+    let (_, head, _) = http_get(addr, "/").await;
+    assert!(head.contains("accounts.google.com") && head.contains("frame-ancestors 'none'"), "{head}");
 }

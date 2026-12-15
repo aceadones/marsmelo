@@ -13,10 +13,17 @@ const SERVICE: &str = "Marsmelo";
 const ACCOUNT: &str = "remote-pairing";
 const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Pairing {
     pub room: String,
     pub secret: [u8; 32],
+}
+
+// Never print the secret (or enough of the room to rejoin it) in logs or test output.
+impl std::fmt::Debug for Pairing {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Pairing").field("room", &format!("{}…", self.room.chars().take(4).collect::<String>())).field("secret", &"<redacted>").finish()
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -118,6 +125,13 @@ mod tests {
         assert!(l.starts_with("https://relay.example.com/#r="));
         assert!(l.contains(&format!("#r={}&k={}", p.room, URL_SAFE_NO_PAD.encode([7u8; 32]))));
         assert!(!l.split('#').next().unwrap().contains(&p.room));
+    }
+
+    #[test]
+    fn debug_output_hides_the_secret() {
+        let p = Pairing { room: "R".repeat(32), secret: [7; 32] };
+        let d = format!("{p:?}");
+        assert!(d.contains("redacted") && !d.contains(&p.room) && !d.contains("7, 7"), "{d}");
     }
 
     #[test]
