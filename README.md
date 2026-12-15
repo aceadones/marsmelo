@@ -25,6 +25,7 @@ cursor shows you what it is doing.
 
 ```bash
 cargo install tauri-cli --version "^2" --locked   # once
+./voice/build.sh                                   # on-device speech helper (Swift)
 cd app/src-tauri && cargo tauri build --bundles app
 open ../../target/release/bundle/macos/Marsmelo.app
 ```
@@ -35,6 +36,12 @@ permissions: `marsmelo run "click New Message, then type hello" --practice --dem
 Marsmelo needs **Accessibility** permission to act (System Settings → Privacy & Security →
 Accessibility) and **Screen Recording** only for screenshot fallback. Ad-hoc signed
 builds lose these grants when rebuilt; re-grant after each rebuild until it is signed.
+
+## Voice
+
+Click the mic in the composer or command bar, or hold ⌥⇧Space anywhere and talk.
+Speech is transcribed on the Mac (Apple SpeechAnalyzer, falling back to on-device
+SFSpeechRecognizer); audio never leaves the computer.
 
 ## Models (measured 16 Dec 2026, practice email task, includes a 3 s safety countdown)
 
