@@ -15,7 +15,7 @@ pub enum Event {
     Step { index: u32, tool: String, label: String, status: StepStatus, detail: Option<String> },
     Cursor { x: f64, y: f64, phase: CursorPhase },
     Highlight { rect: Rect, label: String },
-    Confirm { id: u32, reason: String, seconds: u32 },
+    Confirm { id: u32, reason: String, seconds: u32, needs_click: bool },
     ConfirmResolved { id: u32, approved: bool },
     Say { text: String },
     AskUser { question: String },

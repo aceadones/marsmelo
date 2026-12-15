@@ -98,7 +98,7 @@ impl Element {
 
     pub fn attr_element(&self, name: &str) -> Option<Element> {
         let v = self.attr(name)?;
-        if v.type_of() as usize != unsafe { AXUIElementGetTypeID() } {
+        if v.type_of() != unsafe { AXUIElementGetTypeID() } {
             return None;
         }
         let r = v.as_CFTypeRef();
@@ -171,6 +171,7 @@ impl Element {
     }
 }
 
+#[allow(non_upper_case_globals)]
 fn ax_result(err: AXError, what: &str) -> Result<()> {
     match err {
         kAXErrorSuccess => Ok(()),
@@ -201,7 +202,7 @@ fn cf_elements(v: &CFType) -> Vec<Element> {
     let arr: CFArray<CFType> = unsafe { CFArray::wrap_under_get_rule(r as CFArrayRef) };
     let ax_id = unsafe { AXUIElementGetTypeID() };
     arr.iter()
-        .filter(|e| e.type_of() as usize == ax_id)
+        .filter(|e| e.type_of() == ax_id)
         .map(|e| {
             let r = e.as_CFTypeRef();
             unsafe { CFRetain(r) };
@@ -329,11 +330,10 @@ pub fn snapshot(pid: Option<i32>, opts: &SnapshotOptions) -> Result<Snapshot> {
     if let Some(w) = window.clone() {
         roots.push(w);
     }
-    if opts.include_menu_bar || window.is_none() {
-        if let Some(mb) = app.attr_element("AXMenuBar") {
+    if (opts.include_menu_bar || window.is_none())
+        && let Some(mb) = app.attr_element("AXMenuBar") {
             roots.push(mb);
         }
-    }
     // Sheets and popovers can live outside the focused window.
     if let Some(focused) = app.attr_element("AXFocusedUIElement") {
         roots.push(focused);
@@ -440,11 +440,10 @@ impl Snapshot {
             if let Some(l) = &n.label {
                 line.push_str(&format!(" \"{l}\""));
             }
-            if let Some(v) = &n.value {
-                if n.label.as_deref() != Some(v.as_str()) {
+            if let Some(v) = &n.value
+                && n.label.as_deref() != Some(v.as_str()) {
                     line.push_str(&format!(" = \"{v}\""));
                 }
-            }
             if n.focused {
                 line.push_str(" (focused)");
             }
@@ -513,7 +512,12 @@ pub fn raise_window(el: &Element) -> Result<()> {
 pub fn element_at(x: f64, y: f64) -> Option<(String, Option<String>)> {
     let sys = Element::system_wide();
     let el = sys.element_at(x, y)?;
-    Some((el.attr_string("AXRole").unwrap_or_default(), el.attr_string("AXTitle")))
+    let label = el
+        .attr_string("AXTitle")
+        .filter(|s| !s.is_empty())
+        .or_else(|| el.attr_string("AXDescription").filter(|s| !s.is_empty()))
+        .or_else(|| el.attr_string("AXHelp").filter(|s| !s.is_empty()));
+    Some((el.attr_string("AXRole").unwrap_or_default(), label))
 }
 
 #[allow(dead_code)]

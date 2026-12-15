@@ -58,7 +58,13 @@ impl ToolHandler for MarsmeloTools {
                 }
                 "run_task" => {
                     let task = args["task"].as_str().unwrap_or("").to_string();
-                    let emit: crate::agent::Emit = Arc::new(|_e: Event| {});
+                    // Over MCP nobody watches the countdown: refuse risky actions.
+                    let rt = self.rt.clone();
+                    let emit: crate::agent::Emit = Arc::new(move |e: Event| {
+                        if let Event::Confirm { id, .. } = e {
+                            rt.control(crate::events::Control::Cancel { id });
+                        }
+                    });
                     self.rt.run_task(&task, None, emit).await.map(|o| format!("{}: {}", o.status.as_str(), o.summary))
                 }
                 other => Err(anyhow::anyhow!("unknown tool {other}")),

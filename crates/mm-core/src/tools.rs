@@ -69,9 +69,9 @@ pub fn risk(tool: &str, args: &Value, label: Option<&str>) -> Option<String> {
         RISKY_WORDS.iter().find(|w| joined.contains(&format!(" {w} ")))
     };
     match tool {
-        "press" | "click" => word_hit(&label_l).map(|w| format!("This will {w}: \"{}\"", label.unwrap_or(""))),
+        "press" | "click" | "click_at" => word_hit(&label_l).map(|w| format!("This will {w}: \"{}\"", label.unwrap_or(""))),
         "key" => {
-            let c = args["combo"].as_str().unwrap_or("").to_lowercase();
+            let c = normalize_combo(args["combo"].as_str().unwrap_or(""));
             match c.as_str() {
                 "cmd+return" | "cmd+enter" | "cmd+shift+d" => Some("This shortcut usually sends a message".into()),
                 "cmd+delete" | "cmd+backspace" | "cmd+shift+delete" => Some("This shortcut deletes".into()),
@@ -82,6 +82,24 @@ pub fn risk(tool: &str, args: &Value, label: Option<&str>) -> Option<String> {
         "delegate" if args["agent"].is_string() => Some("This hands the task to a coding agent on your Mac".into()),
         _ => None,
     }
+}
+
+/// "Command + Shift + D" -> "cmd+shift+d", "cmd+enter" -> "cmd+return".
+pub fn normalize_combo(c: &str) -> String {
+    c.to_lowercase()
+        .split('+')
+        .map(|p| match p.trim() {
+            "command" | "⌘" | "meta" | "super" => "cmd",
+            "option" | "⌥" | "opt" => "alt",
+            "control" | "⌃" => "ctrl",
+            "enter" => "return",
+            "backspace" => "delete",
+            other => other,
+        }
+        .to_string())
+        .filter(|p| !p.is_empty())
+        .collect::<Vec<_>>()
+        .join("+")
 }
 
 /// Human label for a step, shown in the step list.
@@ -123,6 +141,9 @@ mod tests {
         assert!(risk("press", &json!({}), Some("New Message")).is_none());
         assert!(risk("press", &json!({}), Some("Sender details")).is_none());
         assert!(risk("key", &json!({"combo": "cmd+return"}), None).is_some());
+        assert!(risk("key", &json!({"combo": "Command + Shift + D"}), None).is_some());
+        assert!(risk("key", &json!({"combo": "cmd + enter"}), None).is_some());
+        assert!(risk("click_at", &json!({"x": 1, "y": 2}), Some("Send")).is_some());
         assert!(risk("type_text", &json!({"text": "send it"}), None).is_none());
     }
 }

@@ -12,6 +12,7 @@
     "core:window:allow-set-size",
     "core:window:allow-close",
     "core:event:default",
-    "global-shortcut:default"
+    "global-shortcut:default",
+    "notification:default"
   ]
 }

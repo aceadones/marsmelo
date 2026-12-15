@@ -254,7 +254,16 @@ impl Agent {
         let args = &call.arguments;
         let id = args["id"].as_u64().map(|v| v as u32);
         let node = id.and_then(|i| view.node(i)).cloned();
-        let label = node.as_ref().and_then(|n| n.label.clone());
+        let mut label = node.as_ref().and_then(|n| n.label.clone());
+        if call.name == "click_at" {
+            let (x, y) = (args["x"].as_f64(), args["y"].as_f64());
+            if x.is_none() || y.is_none() {
+                return StepResult::fail("click_at needs numeric x and y");
+            }
+            let d = self.desktop.clone();
+            let (x, y) = (x.unwrap(), y.unwrap());
+            label = tokio::task::spawn_blocking(move || d.label_at(x, y)).await.ok().flatten();
+        }
         let index = self.next_step_no();
         let text = describe(&call.name, args, label.as_deref());
         let step = |status, detail: Option<String>| Event::Step {
@@ -273,9 +282,9 @@ impl Agent {
             self.emit(step(StepStatus::Failed, Some("arguments were not valid JSON".into())));
             return StepResult::fail("Your arguments for this tool were not valid JSON. Try again.");
         }
-        if id.is_some() && node.is_none() && ["press", "set_text", "click"].contains(&call.name.as_str()) {
+        if let Some(i) = id.filter(|_| node.is_none() && ["press", "set_text", "click"].contains(&call.name.as_str())) {
             self.emit(step(StepStatus::Failed, Some("not on screen".into())));
-            return StepResult::fail(format!("Element [{}] is not on the current screen. Look at the new screen list.", id.unwrap()));
+            return StepResult::fail(format!("Element [{}] is not on the current screen. Look at the new screen list.", i));
         }
         if self.settings.takeover && self.desktop.user_moved() {
             self.emit(step(StepStatus::Skipped, Some("paused".into())));
@@ -301,8 +310,9 @@ impl Agent {
             if repeat {
                 reason = format!("Again? {reason} (this already happened once in this task)");
             }
-            self.emit(Event::Confirm { id: index, reason: reason.clone(), seconds: secs });
-            let go = self.inbox.countdown(index, secs, self.settings.always_ask || repeat).await;
+            let needs_click = self.settings.always_ask || repeat;
+            self.emit(Event::Confirm { id: index, reason: reason.clone(), seconds: secs, needs_click });
+            let go = self.inbox.countdown(index, secs, needs_click).await;
             if go {
                 self.risky_done.lock().unwrap().push(key);
             }
@@ -489,19 +499,21 @@ impl Agent {
             emit(Event::Delegate { agent: label.clone(), text: tools::short(&text, 400) });
         })?;
         let inbox = self.inbox.clone();
-        let handle = Arc::new(tokio::sync::Mutex::new(Some(handle)));
-        let h2 = handle.clone();
+        let canceller = handle.canceller();
         let watcher = tokio::spawn(async move {
             while !inbox.stopped() {
                 tokio::time::sleep(Duration::from_millis(300)).await;
             }
-            if let Some(h) = h2.lock().await.as_ref() {
-                h.cancel();
-            }
+            canceller.cancel();
         });
-        let h = handle.lock().await.take().unwrap();
-        let (ok, text) = h.wait().await?;
-        watcher.abort();
+        struct Abort(tokio::task::JoinHandle<()>);
+        impl Drop for Abort {
+            fn drop(&mut self) {
+                self.0.abort();
+            }
+        }
+        let _watcher = Abort(watcher);
+        let (ok, text) = handle.wait().await?;
         Ok(StepResult { ok, stop_batch: false, text: tools::short(&text, 6000), finished: None, recipe: None })
     }
 
@@ -631,11 +643,10 @@ impl Agent {
 }
 
 fn shellexpand(p: &str) -> String {
-    if let Some(rest) = p.strip_prefix("~/") {
-        if let Ok(h) = std::env::var("HOME") {
+    if let Some(rest) = p.strip_prefix("~/")
+        && let Ok(h) = std::env::var("HOME") {
             return format!("{h}/{rest}");
         }
-    }
     p.to_string()
 }
 
@@ -666,11 +677,10 @@ nothing new, reply with the single word none.",
     match brain.chat(req, &|_| {}).await {
         Ok(r) => {
             for c in r.tool_calls.iter().filter(|c| c.name == "remember").take(2) {
-                if let Some(content) = c.arguments["content"].as_str().filter(|s| s.len() > 3) {
-                    if rt.store.add_memory(MemoryKind::User, content, "reflection").is_ok() {
+                if let Some(content) = c.arguments["content"].as_str().filter(|s| s.len() > 3)
+                    && rt.store.add_memory(MemoryKind::User, content, "reflection").is_ok() {
                         emit(Event::Remembered { kind: "user".into(), content: content.into() });
                     }
-                }
             }
             r.usage
         }

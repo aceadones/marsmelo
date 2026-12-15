@@ -40,6 +40,25 @@ function paint(){
   run.innerHTML=h;
   const ni=$('#ask-in');if(ni){if(av)ni.value=av;if(hadFocus||!ai)ni.focus();}
 }
+/* ---------- voice ---------- */
+let autoSend=true;
+invoke('app_state').then(s=>{autoSend=s.settings.voice_auto_send!==false;}).catch(()=>{});
+listen('settings',e=>{if(e.payload)autoSend=e.payload.voice_auto_send!==false;});
+const mic=$('#mic');
+mic.innerHTML=MMVoice.MIC;$('#vpill').innerHTML=MMVoice.BARS+'<span>Listening</span>';
+const V=MMVoice.create({
+  target:'bar',
+  getText:()=>inp.value,
+  setText:t=>{inp.value=t;},
+  canStart:()=>!(st&&!st.fin),
+  onState:s=>{$('.in-row').classList.toggle('hearing',s!=='idle');inp.placeholder=s==='idle'?'Tell Marsmelo what to do…':'Listening…';},
+  onFinal:text=>{
+    if(st&&!st.fin){invoke('control',{c:{type:'steer',text}});inp.value='';return;}
+    if(autoSend)submit();else inp.focus();
+  },
+  onError:m=>{inp.placeholder=m;setTimeout(()=>{if(!V.active)inp.placeholder='Tell Marsmelo what to do…';},4000);}
+});
+mic.onclick=()=>V.toggle();
 let alwaysAsk=false;
 invoke('app_state').then(s=>{alwaysAsk=!!s.settings.always_ask;}).catch(()=>{});
 
@@ -72,7 +91,7 @@ function sendAnswer(){const i=$('#ask-in');if(!i||!i.value.trim())return;invoke(
 
 listen('bar-open',()=>{
   if(st&&st.fin){st=null;setRunning(false);inp.disabled=false;inp.value='';paint();}
-  inp.focus();inp.select();
+  inp.focus();if(!V.active)inp.select();
 });
 listen('mm',e=>{
   const p=e.payload||{};
@@ -90,7 +109,7 @@ listen('mm',e=>{
       Object.assign(s,{label:p.label,status:p.status});
       if(p.status==='running')st.label=p.label;
       break;}
-    case 'confirm':st.confirm={id:p.id,reason:p.reason,seconds:p.seconds,auto:!alwaysAsk};break;
+    case 'confirm':st.confirm={id:p.id,reason:p.reason,seconds:p.seconds,auto:!(p.needs_click??alwaysAsk)};break;
     case 'confirm_resolved':st.confirm=null;break;
     case 'ask_user':st.ask=p.question;break;
     case 'paused':st.paused=p.reason||'paused';break;

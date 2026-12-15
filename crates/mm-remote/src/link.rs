@@ -348,7 +348,7 @@ mod tests {
         assert!(event_for_phone(&Event::Text { text: "a".into() }).is_none());
         assert!(event_for_phone(&Event::Screen { app: "a".into(), window: None, elements: 1, ms: 1 }).is_none());
         assert!(event_for_phone(&Event::Thinking { round: 1 }).is_none());
-        let v = event_for_phone(&Event::Confirm { id: 3, reason: "send".into(), seconds: 3 }).unwrap();
+        let v = event_for_phone(&Event::Confirm { id: 3, reason: "send".into(), seconds: 3, needs_click: false }).unwrap();
         assert_eq!(v["type"], "confirm");
         assert!(event_for_phone(&Event::Say { text: "hi".into() }).is_some());
         assert!(event_for_phone(&Event::Resumed).is_some());

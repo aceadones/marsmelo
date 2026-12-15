@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleIdentifier</key>
+	<string>app.marsmelo.listen</string>
+	<key>CFBundleName</key>
+	<string>marsmelo-listen</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Marsmelo listens to your voice so you can speak tasks instead of typing them. Audio is transcribed on this Mac.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Marsmelo turns your speech into text on this Mac.</string>
+</dict>
+</plist>

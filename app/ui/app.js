@@ -34,7 +34,8 @@ const P={
   mem:'<path d="M5 3.5h6a1 1 0 0 1 1 1V13l-4-2.5L4 13V4.5a1 1 0 0 1 1-1z"/>',
   cursor:'<path d="M4 2.8v9l2.4-2.2 1.6 3.6 1.7-.8-1.6-3.5 3.3-.2z"/>',
   eye:'<path d="M1.8 8S4 3.8 8 3.8 14.2 8 14.2 8 12 12.2 8 12.2 1.8 8 1.8 8z"/><circle cx="8" cy="8" r="1.8"/>',
-  chev:'<path d="m6 4 4 4-4 4"/>'
+  chev:'<path d="m6 4 4 4-4 4"/>',
+  mic:'<rect x="5.9" y="1.8" width="4.2" height="7.6" rx="2.1"/><path d="M3.6 7.6a4.4 4.4 0 0 0 8.8 0M8 12v2.2"/>'
 };
 const ic=n=>`<svg class="i" viewBox="0 0 16 16">${P[n]||''}</svg>`;
 
@@ -122,13 +123,33 @@ const hasThread=()=>S.chatId!=null||S.msgs.length>0||!!S.R;
 /* ---------- composer ---------- */
 const running=()=>!!(S.R&&!S.R.fin);
 function compBox(ph){
-  return `<div class="comp-box"><textarea id="cin" rows="1" placeholder="${esc(ph)}" spellcheck="true"></textarea><button class="send" id="send" data-act="send" title="Send">${ic('up')}</button></div>`;
+  return `<div class="comp-box"><textarea id="cin" rows="1" placeholder="${esc(ph)}" spellcheck="true"></textarea><span class="vpill">${MMVoice.BARS}<span>Listening</span></span><button class="mic" data-act="mic" title="Speak (click to start, click again to finish)">${ic('mic')}</button><button class="send" id="send" data-act="send" title="Send">${ic('up')}</button></div>`;
 }
+/* ---------- voice ---------- */
+const V=MMVoice.create({
+  target:'main',
+  getText:()=>{const t=$('#cin');return t?t.value:'';},
+  setText:x=>{const t=$('#cin');if(t){t.value=x;autogrow();updateSend();}},
+  onState:st=>{const b=$('.comp-box');if(b)b.classList.toggle('hearing',st!=='idle');},
+  onFinal:()=>{if(S.settings.voice_auto_send!==false)doSend();else{const t=$('#cin');t&&t.focus();}},
+  onError:m=>toast(m,'err')
+});
 function bindComposer(){
   const t=$('#cin');if(!t)return;
+  V.paintMics();
   t.addEventListener('input',()=>{autogrow();updateSend();});
-  t.addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();doSend();}});
+  t.addEventListener('keydown',e=>{
+    if(e.isComposing)return;
+    if(e.key==='Enter'&&(!e.shiftKey||e.metaKey)){e.preventDefault();doSend();}
+    else if(e.key==='ArrowUp'&&!t.value&&!e.shiftKey&&!e.metaKey&&!e.altKey)recallLast(t,e);
+  });
   updateSend();t.focus();
+}
+async function recallLast(t,e){
+  e.preventDefault();
+  let q=S.lastTask||[...S.msgs].reverse().find(m=>m.role==='user'&&!m.tmp)?.content;
+  if(!q){const r=await _inv('runs').catch(()=>[]);q=r&&r[0]&&r[0].task;}
+  if(q&&!t.value){t.value=q;autogrow();updateSend();t.setSelectionRange(q.length,q.length);}
 }
 function autogrow(){const t=$('#cin');if(!t)return;t.style.height='auto';t.style.height=Math.min(t.scrollHeight,220)+'px';}
 function updateSend(){
@@ -145,6 +166,7 @@ async function doSend(){
     if(r!==ERR){S.R.lines.push({k:'steer',text});paintRun();}
     t.value='';autogrow();updateSend();return;
   }
+  S.lastTask=text;
   t.value='';autogrow();
   S.pending=true;
   const wasGreeting=!hasThread();
@@ -223,7 +245,7 @@ function paintRun(now){
 const STEP_IC={ok:'check',failed:'x',skipped:'dash',cancelled:'slash'};
 function doPaint(){
   const R=S.R;if(!R||!R.el)return;
-  const el=R.el;
+  const el=R.el;el.classList.toggle('practice',R.desktop==='practice');
   const sc=$('#scroller');const near=sc?sc.scrollHeight-sc.scrollTop-sc.clientHeight<160:false;
   $('.rc-head',el).innerHTML=`<div class="spin"></div><b>${esc(modelLabel())}</b><span>· ${R.desktop==='practice'?'Practice desktop':'Your Mac'}</span><span class="sp"></span><span class="tm">${dur((Date.now()-R.t0)/1000)}</span><span>${money(R.cost)}</span>`;
   $('.rc-seen',el).innerHTML=R.app?`${ic('eye')}<span>Seeing <b style="color:var(--text);font-weight:500">${esc(R.app)}</b>${R.win?' — '+esc(R.win):''}${R.elements?` <span style="color:var(--text-3)">· ${R.elements} elements</span>`:''}</span>`:'';
@@ -240,7 +262,7 @@ document.addEventListener('toggle',e=>{const d=e.target;if(d.classList&&d.classL
 
 function blockAdd(node){const R=S.R;runEl();$('.rc-block',R.el).appendChild(node);const sc=$('#scroller');if(sc&&sc.scrollHeight-sc.scrollTop-sc.clientHeight<260)requestAnimationFrame(()=>sc.scrollTop=sc.scrollHeight);}
 function showConfirm(p){
-  const R=S.R;const auto=!S.settings.always_ask;
+  const R=S.R;const auto=!(p.needs_click??S.settings.always_ask);
   const d=document.createElement('div');d.className='confirm';d.dataset.id=p.id;
   d.innerHTML=`<div class="lead">${auto?'Going ahead in '+p.seconds+'s':'Needs your approval'}</div><div class="why">${esc(p.reason)}</div>${auto?`<div class="c-bar"><i style="animation-duration:${p.seconds}s"></i></div>`:''}<div class="c-actions"><button class="btn sm primary" data-act="approve" data-id="${p.id}">${auto?'Do it now':'Approve'}</button><button class="btn sm" data-act="cancel" data-id="${p.id}">Cancel</button></div>`;
   R.confirmEl=d;blockAdd(d);
@@ -317,6 +339,7 @@ async function onFinished(p){
 }
 
 /* ---------- pages: routines ---------- */
+const schDot=t=>/^(done|answered)$/.test(t)?'ok':/^(failed|gave_up)/.test(t)?'bad':/^(interrupted|stopped)$/.test(t)?'warn':t==='running'?'pulse':'';
 async function pRoutines(){
   const list=await inv('schedules');if(list===ERR)return '';
   return `<div class="page"><h1>Routines</h1><p class="sub">Have Marsmelo do a task on a schedule — every morning, every Monday, or once in 20 minutes.</p>
@@ -325,7 +348,8 @@ async function pRoutines(){
   <div class="field"><label>What to do</label><textarea class="textarea" id="sc-task" placeholder="Open Safari and read me the top headlines"></textarea></div>
   <button class="btn primary" data-act="sch-add">${ic('plus')}Add routine</button></div>
   <h2>Scheduled</h2>
-  <div class="card">${list.length?list.map(s=>`<div class="item"><div class="body"><div class="tt">${esc(s.name)} <span class="badge">${esc(s.human||s.spec)}</span></div><div class="ss">${esc(s.task)}</div><div class="ss" style="color:var(--text-3)">${s.enabled?'Next '+esc(when(s.next_run)):'Paused'} · Last ${esc(s.last_run?ago(s.last_run):'never')}${s.last_status?` · ${esc(s.last_status)}`:''}</div></div>
+  <div class="card">${list.length?list.map(s=>`<div class="item"><div class="body"><div class="tt">${esc(s.name)} <span class="badge">${esc(s.human||s.spec)}</span></div><div class="ss">${esc(s.task)}</div><div class="ss" style="color:var(--text-3)">${s.enabled?'Next '+esc(when(s.next_run)):'Paused'} · Last ${esc(s.last_run?ago(s.last_run):'never')}${s.last_status?` · <span class="dot ${schDot(s.last_status)}" style="display:inline-block;vertical-align:middle;margin:0 2px 1px"></span>${esc(s.last_status)}`:''}</div></div>
+    <button class="btn sm" data-act="sch-run" data-id="${s.id}" title="Run this routine now">Run now</button>
     <label class="switch"><input type="checkbox" data-chg="sch-toggle" data-id="${s.id}" ${s.enabled?'checked':''}><i></i></label>
     <button class="icon-btn" data-act="sch-del" data-id="${s.id}" title="Delete">${ic('trash')}</button></div>`).join(''):`<div class="empty">${ic('clock')}<b>No routines yet</b>Add one above and it will run on its own.</div>`}</div></div>`;
 }
@@ -396,7 +420,7 @@ async function pUsage(){
   ${orBox?`<h2>Credit</h2>${orBox}`:''}
   <h2>Tokens</h2><div class="card" style="overflow:hidden">${toks.length?`<table class="table"><tr><th>Provider</th><th>Period</th><th class="n">Input</th><th class="n">Output</th><th class="n">Cache read</th><th class="n">Cache write</th><th class="n">Sessions</th></tr>${toks.map(t=>`<tr><td class="tx">${esc(provName(t.provider))}</td><td>${esc(t.period)}</td><td class="n">${nf(t.input)}</td><td class="n">${nf(t.output)}</td><td class="n">${nf(t.cache_read)}</td><td class="n">${nf(t.cache_write)}</td><td class="n">${t.sessions}</td></tr>`).join('')}</table>`:`<div class="empty"><b>No token data</b></div>`}</div>
   ${(L.notes||[]).length?`<div style="margin-top:10px;color:var(--text-3);font-size:12.5px">${L.notes.map(n=>`<div>${esc(n)}</div>`).join('')}</div>`:''}
-  <h2>Recent runs</h2><div class="card" style="overflow:hidden">${runs.length?`<table class="table"><tr><th>Task</th><th>Status</th><th>Model</th><th class="n">Steps</th><th class="n">Cost</th><th>When</th></tr>${runs.slice(0,25).map(r=>`<tr><td class="tx" title="${esc(r.task)}">${esc(r.task)}</td><td><span class="badge ${r.status==='done'||r.status==='answered'?'ok':r.status==='failed'||r.status==='gave_up'?'bad':''}">${esc(r.status)}</span></td><td class="tx" style="max-width:160px;color:var(--text-2)">${esc((r.model||'').replace(/^.*\//,''))}</td><td class="n">${r.steps}</td><td class="n">${money(r.cost_usd)}</td><td>${esc(ago(r.started_at))}</td></tr>`).join('')}</table>`:`<div class="empty"><b>No runs yet</b></div>`}</div></div>`;
+  <h2>Recent runs</h2><div class="card" style="overflow:hidden">${runs.length?`<table class="table"><tr><th>Task</th><th>Status</th><th>Model</th><th class="n">Steps</th><th class="n">Cost</th><th>When</th></tr>${runs.slice(0,25).map(r=>`<tr><td class="tx" title="${esc(r.task)}">${esc(r.task)}</td><td><span class="badge ${r.status==='done'||r.status==='answered'?'ok':r.status==='failed'||r.status==='gave_up'?'bad':r.status==='interrupted'?'warn':''}" ${r.status==='interrupted'?'title="Marsmelo closed or crashed while this was running"':''}>${esc(r.status==='interrupted'?'Interrupted':String(r.status).replace('_',' '))}</span></td><td class="tx" style="max-width:160px;color:var(--text-2)">${esc((r.model||'').replace(/^.*\//,''))}</td><td class="n">${r.steps}</td><td class="n">${money(r.cost_usd)}</td><td>${esc(ago(r.started_at))}</td></tr>`).join('')}</table>`:`<div class="empty"><b>No runs yet</b></div>`}</div></div>`;
 }
 
 /* ---------- settings ---------- */
@@ -425,6 +449,7 @@ async function pSettings(){
     ${row('Always ask first','Never auto-proceed: risky actions wait for your approval.',sw('always_ask',s.always_ask))}
     ${row('Pause when I move the mouse','Take-over protection: your hand always wins.',sw('takeover',s.takeover))}
     ${row('Practice mode','Work in a safe practice desktop instead of your Mac.',sw('practice',s.practice))}
+    ${row('Notify when done','A macOS notification when a task finishes or needs you while Marsmelo is in the background.',sw('notify',s.notify!==false))}
     ${row('Learn from tasks','Remember facts and routines after tasks finish.',sw('learn',s.learn))}
     ${row('Max rounds','Upper limit of think-and-act cycles per task.',`<input class="input" type="number" min="1" max="200" data-s="max_rounds" data-num="1" value="${s.max_rounds}" style="width:84px">`)}
   </div>
@@ -443,6 +468,12 @@ async function pSettings(){
     ${perm(p.accessibility,'Accessibility','Lets Marsmelo click and type for you.','a','accessibility')}
     ${perm(p.screen_recording,'Screen Recording','Lets Marsmelo see what is on screen.','s','screen')}</div>
   <h2>Shortcut</h2><div class="card rows">${row('Command bar','Open the command bar from anywhere.',`<input class="input mono" data-s="hotkey" value="${esc(s.hotkey)}" style="width:150px">`)}</div>
+  <h2>Voice</h2><div class="card rows">
+    ${row('Send when I stop talking','Start the task as soon as push-to-talk finishes. Off means the words wait in the box for you.',sw('voice_auto_send',s.voice_auto_send!==false))}
+    ${row('Language','Speech language, like en-US or de-DE. Leave empty to use your Mac’s language.',`<input class="input mono" data-s="voice_locale" value="${esc(s.voice_locale||'')}" placeholder="System language" style="width:150px">`)}
+    ${row('Push-to-talk shortcut','Hold to talk, let go to finish. Leave empty to turn it off.',`<input class="input mono" data-s="push_to_talk_hotkey" value="${esc(s.push_to_talk_hotkey||'')}" placeholder="Alt+Shift+Space" style="width:150px">`)}
+    ${row('Microphone','Marsmelo asks the first time you use voice. Speech is transcribed on this Mac.',`<button class="btn sm" data-act="perm-open" data-pane="mic">Open Settings</button>`)}
+  </div>
   <h2>Appearance</h2><div class="card rows">${row('Theme','',seg('theme',[['system','System'],['light','Light'],['dark','Dark']],s.theme||'system'))}</div>
   <h2>About</h2><div class="card rows">${row('Marsmelo',`Version ${esc(st.version||'')}`,'')}${row('Data folder',`<span class="mono sel">${esc(st.data_dir||'')}</span>`,`<button class="btn sm" data-act="reveal-data">Show in Finder</button>`)}</div></div>`;
 }
@@ -533,6 +564,7 @@ document.addEventListener('click',async e=>{
       if(S.chatId===id){S.msgs=[];S.chatId=null;}
       await loadChats();renderNav();renderMain();break;}
     case 'send':doSend();break;
+    case 'mic':V.toggle();break;
     case 'stop':inv('control',{c:{type:'stop'}});break;
     case 'chip':{const t=$('#cin');if(t){t.value=el.dataset.t;autogrow();updateSend();t.focus();}break;}
     case 'toggle-practice':{S.settings.practice=!S.settings.practice;queueSave();renderMain();updateFoot();break;}
@@ -556,6 +588,7 @@ document.addEventListener('click',async e=>{
       const name=$('#sc-name').value.trim(),spec=$('#sc-spec').value.trim(),task=$('#sc-task').value.trim();
       if(!name||!spec||!task){toast('Fill in name, when and what to do','err');break;}
       const r=await inv('add_schedule',{name,spec,task});if(r!==ERR){toast('Routine added');renderMain();}break;}
+    case 'sch-run':{const r=await inv('run_schedule_now',{id});if(r!==ERR){await loadChats();navigate('home',r);}break;}
     case 'sch-del':{const r=await inv('delete_schedule',{id});if(r!==ERR)renderMain();break;}
     case 'preset':openPreset(el.dataset.id);break;
     case 'preset-save':{

@@ -386,10 +386,24 @@ pub struct RunHandle {
     join: tokio::task::JoinHandle<(bool, String)>,
 }
 
+/// A cloneable way to stop a run from elsewhere.
+#[derive(Clone)]
+pub struct Canceller(Arc<Notify>);
+
+impl Canceller {
+    pub fn cancel(&self) {
+        self.0.notify_one();
+    }
+}
+
 impl RunHandle {
     /// Kills the child process.
     pub fn cancel(&self) {
         self.cancel.notify_one();
+    }
+
+    pub fn canceller(&self) -> Canceller {
+        Canceller(self.cancel.clone())
     }
 
     /// Waits for the run to end. Returns (ok, final text).

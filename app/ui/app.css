@@ -278,3 +278,26 @@ kbd{font:11px var(--font);color:var(--text-3);letter-spacing:.04em}
 /* ---------- phone pairing ---------- */
 .qr{background:#fff;border-radius:16px;padding:10px;line-height:0;border:1px solid var(--border);box-shadow:var(--shadow-s)}
 .qr svg{width:188px;height:188px}
+
+/* ---------- voice input ---------- */
+.mic{position:relative;width:34px;height:34px;border-radius:50%;display:flex;align-items:center;justify-content:center;flex:none;color:var(--text-2);transition:var(--t)}
+.mic:hover{background:var(--hover);color:var(--text)}
+.mic:active{transform:scale(.94)}
+.mic svg.i{width:17px;height:17px}
+.mic.on{background:var(--accent);color:var(--accent-fg);transform:scale(calc(1 + var(--lv,0)*.12));transition:transform 90ms linear,background var(--t)}
+.mic.on::before,.mic.on::after{content:"";position:absolute;inset:0;border-radius:50%;border:1.5px solid var(--text-3);opacity:0;pointer-events:none;animation:ring 1.8s cubic-bezier(.2,.6,.3,1) infinite}
+.mic.on::after{animation-delay:.9s}
+.mic.on.wait::before,.mic.on.wait::after{animation-duration:1s}
+@keyframes ring{0%{transform:scale(1);opacity:.55}100%{transform:scale(1.9);opacity:0}}
+.vpill{display:none;align-items:center;gap:8px;padding:0 12px;height:30px;border-radius:99px;background:var(--surface-3);color:var(--text-2);font-size:12px;flex:none;animation:rise .2s ease}
+.listening .vpill{display:flex}
+.vbars{display:inline-flex;align-items:center;gap:3px;height:22px}
+.vbars i{display:block;width:3px;height:3px;border-radius:2px;background:var(--text);opacity:.35;transition:height 90ms linear,opacity 90ms linear}
+.listening .vbars i{animation:idle 1.4s ease-in-out infinite}
+.listening .vbars i:nth-child(2n){animation-delay:.2s}.listening .vbars i:nth-child(3n){animation-delay:.45s}
+@keyframes idle{50%{transform:scaleY(1.5)}}
+.comp-box.hearing,.in-row.hearing{background-image:linear-gradient(var(--hover),var(--hover))}
+.comp-box.hearing textarea{color:var(--text-2)}
+@media (prefers-reduced-motion:reduce){.mic.on::before,.mic.on::after,.listening .vbars i{animation:none}}
+.run.practice{position:relative}
+.run.practice::after{content:"Practice";position:absolute;right:14px;bottom:10px;font-size:11px;letter-spacing:.14em;text-transform:uppercase;color:var(--text-3);opacity:.45;pointer-events:none}

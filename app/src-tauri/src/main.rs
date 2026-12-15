@@ -5,15 +5,20 @@ use mm_core::events::{Control, Event};
 use mm_core::mm_store::{Connector, MemoryKind};
 use mm_core::{Runtime, Settings, default_data_dir};
 use serde_json::{Value, json};
-use std::sync::Arc;
+use std::io::{BufRead, BufReader, Write};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::TrayIconBuilder;
 use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
+use tauri_plugin_notification::NotificationExt;
 
 struct AppState {
     rt: Arc<Runtime>,
+    voice: VoiceState,
     /// The phone link; created in `setup` once there is an app handle to emit through.
     remote: std::sync::OnceLock<Arc<mm_remote::RemoteService>>,
 }
@@ -58,6 +63,9 @@ fn save_settings(st: State<'_, AppState>, app: AppHandle, settings: Settings) ->
     st.rt.save_settings(&settings).map_err(aerr)?;
     if old.hotkey != settings.hotkey {
         register_hotkey(&app, &settings.hotkey, Some(&old.hotkey));
+    }
+    if old.push_to_talk_hotkey != settings.push_to_talk_hotkey {
+        register_ptt(&app, &settings.push_to_talk_hotkey, Some(&old.push_to_talk_hotkey), &settings.hotkey);
     }
     let _ = app.emit("settings", &settings);
     if let Ok(remote) = st.remote() {
@@ -106,7 +114,7 @@ async fn list_models(st: State<'_, AppState>, filter: Option<String>) -> R<Value
     }
     ms.retain(|m| m.tools);
     ms.sort_by(|a, b| a.prompt_per_m.total_cmp(&b.prompt_per_m));
-    Ok(serde_json::to_value(ms.into_iter().take(200).collect::<Vec<_>>()).map_err(err)?)
+    serde_json::to_value(ms.into_iter().take(200).collect::<Vec<_>>()).map_err(err)
 }
 
 #[tauri::command]
@@ -132,6 +140,187 @@ fn open_privacy(pane: String) -> R<()> {
 fn reveal_data_dir(st: State<'_, AppState>) -> R<()> {
     std::process::Command::new("open").arg(&st.rt.data_dir).spawn().map_err(err)?;
     Ok(())
+}
+
+
+// ------------------------------------------------------------------ voice
+//
+// Push-to-talk speech input. The `marsmelo-listen` sidecar (see voice/) does the
+// on-device transcription and prints line-delimited JSON; every line is forwarded
+// to the window that asked for it as a "voice" event.
+
+#[derive(Default)]
+struct VoiceState {
+    cur: Mutex<Option<VoiceSession>>,
+    next: AtomicU64,
+}
+
+struct VoiceSession {
+    id: u64,
+    child: Child,
+    stdin: Option<ChildStdin>,
+}
+
+/// Where the sidecar lives: next to the app binary (bundled, and copied there by
+/// tauri-build in dev), else the source tree's binaries folder.
+fn sidecar_path() -> R<std::path::PathBuf> {
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent() {
+            let p = dir.join("marsmelo-listen");
+            if p.is_file() {
+                return Ok(p);
+            }
+        }
+    let dev = std::path::PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/binaries/marsmelo-listen-aarch64-apple-darwin"));
+    if dev.is_file() {
+        return Ok(dev);
+    }
+    Err("Voice input is not installed. Run voice/build.sh and rebuild.".into())
+}
+
+fn voice_start_inner(app: &AppHandle, locale: Option<String>, target: &str) -> R<()> {
+    let st = app.state::<AppState>();
+    let mut cur = st.voice.cur.lock().map_err(|_| "voice lock poisoned".to_string())?;
+    if cur.is_some() {
+        return Err("Already listening".into());
+    }
+    let path = sidecar_path()?;
+    let loc = locale
+        .filter(|l| !l.trim().is_empty())
+        .or_else(|| Some(st.rt.settings().voice_locale).filter(|l| !l.trim().is_empty()));
+    let mut cmd = Command::new(path);
+    if let Some(l) = loc {
+        cmd.arg("--locale").arg(l.trim());
+    }
+    let mut child = cmd
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("Could not start voice input: {e}"))?;
+    let stdout = child.stdout.take().ok_or("no sidecar output")?;
+    let stdin = child.stdin.take();
+    let id = st.voice.next.fetch_add(1, Ordering::SeqCst) + 1;
+    *cur = Some(VoiceSession { id, child, stdin });
+    drop(cur);
+
+    let app2 = app.clone();
+    let target = target.to_string();
+    std::thread::spawn(move || {
+        let mut terminal = false;
+        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+            let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
+            if matches!(v["type"].as_str(), Some("final") | Some("error")) {
+                terminal = true;
+            }
+            let _ = app2.emit_to(target.as_str(), "voice", v);
+        }
+        // The sidecar is gone. Reap it and tell the window, unless it was cancelled.
+        let st = app2.state::<AppState>();
+        let mut mine = false;
+        if let Ok(mut cur) = st.voice.cur.lock()
+            && cur.as_ref().map(|s| s.id) == Some(id) {
+                if let Some(mut s) = cur.take() {
+                    let _ = s.child.wait();
+                }
+                mine = true;
+            }
+        if mine && !terminal {
+            let _ = app2.emit_to(target.as_str(), "voice", json!({"type": "error", "message": "Voice input stopped unexpectedly."}));
+        }
+        let _ = app2.emit_to(target.as_str(), "voice", json!({"type": "end"}));
+    });
+    Ok(())
+}
+
+fn voice_send(app: &AppHandle, cmd: &str, take: bool) -> bool {
+    let st = app.state::<AppState>();
+    let Ok(mut cur) = st.voice.cur.lock() else { return false };
+    let Some(s) = cur.as_mut() else { return false };
+    if let Some(i) = s.stdin.as_mut() {
+        let _ = i.write_all(format!("{cmd}\n").as_bytes());
+        let _ = i.flush();
+    }
+    if take {
+        // Cancelled: forget the session now; the reader thread cleans up quietly.
+        if let Some(mut s) = cur.take() {
+            s.stdin = None;
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(800));
+                let _ = s.child.kill();
+                let _ = s.child.wait();
+            });
+        }
+    }
+    true
+}
+
+fn voice_kill(app: &AppHandle) {
+    let st = app.state::<AppState>();
+    if let Ok(mut cur) = st.voice.cur.lock()
+        && let Some(mut s) = cur.take() {
+            let _ = s.child.kill();
+            let _ = s.child.wait();
+        }
+}
+
+/// Start listening. Progress arrives as "voice" events on the calling window
+/// (`target`, default "main"): ready, partial, final, level, error, end.
+#[tauri::command]
+fn voice_start(app: AppHandle, locale: Option<String>, target: Option<String>) -> R<()> {
+    voice_start_inner(&app, locale, target.as_deref().unwrap_or("main"))
+}
+
+/// Finish: the final text arrives as a "voice" event.
+#[tauri::command]
+fn voice_stop(app: AppHandle) -> bool {
+    voice_send(&app, "stop", false)
+}
+
+/// Throw the recording away.
+#[tauri::command]
+fn voice_cancel(app: AppHandle) -> bool {
+    voice_send(&app, "cancel", true)
+}
+
+fn parse_shortcut(combo: &str) -> Option<Shortcut> {
+    combo.trim().parse::<Shortcut>().ok()
+}
+
+fn register_ptt(app: &AppHandle, combo: &str, old: Option<&str>, bar_combo: &str) {
+    let gs = app.global_shortcut();
+    if let Some(o) = old.and_then(parse_shortcut)
+        && Some(o) != parse_shortcut(bar_combo) {
+            let _ = gs.unregister(o);
+        }
+    if combo.trim().is_empty() {
+        return;
+    }
+    match parse_shortcut(combo) {
+        Some(s) if Some(s) == parse_shortcut(bar_combo) => eprintln!("push-to-talk shortcut {combo} clashes with the command bar shortcut"),
+        Some(s) => {
+            if let Err(e) = gs.register(s) {
+                eprintln!("could not register push-to-talk {combo}: {e}");
+            }
+        }
+        None => eprintln!("bad push-to-talk shortcut {combo}"),
+    }
+}
+
+/// Hold-to-talk: key down opens the command bar and starts listening, key up finishes.
+fn on_ptt(app: &AppHandle, state: ShortcutState) {
+    match state {
+        ShortcutState::Pressed => {
+            show_bar(app);
+            if let Err(e) = voice_start_inner(app, None, "bar")
+                && e != "Already listening" {
+                    let _ = app.emit_to("bar", "voice", json!({"type": "error", "message": e}));
+                }
+        }
+        ShortcutState::Released => {
+            voice_send(app, "stop", false);
+        }
+    }
 }
 
 // ------------------------------------------------------------------ chats
@@ -180,15 +369,47 @@ fn run_task(st: State<'_, AppState>, app: AppHandle, task: String, chat_id: Opti
         Some(c) => c,
         None => rt.store.create_chat(&chat_title(&task)).map_err(aerr)?.id,
     };
-    spawn_run(app, rt, task, Some(chat_id));
+    spawn_run(app, rt, task, Some(chat_id), None);
     Ok(chat_id)
 }
 
-fn emitter(app: &AppHandle) -> mm_core::agent::Emit {
+/// A native notification, only when it is useful: the setting is on and the
+/// main window is not in front (or the run was a scheduled routine).
+fn notify(app: &AppHandle, scheduled: bool, body: String) {
+    if !app.state::<AppState>().rt.settings().notify {
+        return;
+    }
+    let focused = app.get_webview_window("main").is_some_and(|w| w.is_focused().unwrap_or(false));
+    if focused && !scheduled {
+        return;
+    }
+    let _ = app.notification().builder().title("Marsmelo").body(body).show();
+}
+
+fn short(s: &str, n: usize) -> String {
+    let s = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    if s.chars().count() <= n { s } else { format!("{}…", s.chars().take(n).collect::<String>()) }
+}
+
+fn emitter(app: &AppHandle, scheduled: bool) -> mm_core::agent::Emit {
     let app = app.clone();
     Arc::new(move |e: Event| {
         if let Event::RunStarted { .. } = &e {
             show_overlay(&app, true);
+        }
+        match &e {
+            Event::AskUser { .. } => notify(&app, scheduled, "Needs you".into()),
+            Event::Confirm { needs_click: true, .. } => notify(&app, scheduled, "Needs you".into()),
+            Event::Finished { status, summary, .. } => notify(
+                &app,
+                scheduled,
+                match status {
+                    mm_core::events::RunStatus::Stopped => "Stopped".into(),
+                    mm_core::events::RunStatus::Failed | mm_core::events::RunStatus::GaveUp => format!("Could not finish: {}", short(summary, 90)),
+                    _ => format!("Done: {}", short(summary, 90)),
+                },
+            ),
+            _ => {}
         }
         let finished = matches!(e, Event::Finished { .. });
         let _ = app.emit("mm", &e);
@@ -202,11 +423,28 @@ fn emitter(app: &AppHandle) -> mm_core::agent::Emit {
     })
 }
 
-fn spawn_run(app: AppHandle, rt: Arc<Runtime>, task: String, chat_id: Option<i64>) {
-    let emit = emitter(&app);
+fn spawn_run(app: AppHandle, rt: Arc<Runtime>, task: String, chat_id: Option<i64>, schedule_id: Option<i64>) {
+    let emit = emitter(&app, false);
     tauri::async_runtime::spawn(async move {
-        if let Err(e) = rt.run_task(&task, chat_id, emit).await {
-            let _ = app.emit("mm-error", format!("{e:#}"));
+        let res = rt.run_task(&task, chat_id, emit.clone()).await;
+        if let Some(id) = schedule_id {
+            let status = match &res {
+                Ok(o) => o.status.as_str().to_string(),
+                Err(e) => format!("failed: {e}"),
+            };
+            let _ = rt.store.set_schedule_status(id, &status);
+        }
+        if let Err(e) = res {
+            let msg = format!("{e:#}");
+            let _ = app.emit("mm-error", &msg);
+            emit(Event::Finished {
+                run_id: 0,
+                status: mm_core::events::RunStatus::Failed,
+                summary: msg,
+                steps: 0,
+                cost_usd: 0.0,
+                ms: 0,
+            });
         }
     });
 }
@@ -271,6 +509,20 @@ fn add_schedule(st: State<'_, AppState>, name: String, spec: String, task: Strin
 #[tauri::command]
 fn toggle_schedule(st: State<'_, AppState>, id: i64, enabled: bool) -> R<()> {
     st.rt.store.set_schedule_enabled(id, enabled).map_err(aerr)
+}
+
+/// Run a routine's task right now, in a new "⏰ name" chat.
+#[tauri::command]
+fn run_schedule_now(st: State<'_, AppState>, app: AppHandle, id: i64) -> R<i64> {
+    let rt = st.rt.clone();
+    if rt.is_running() {
+        return Err("Marsmelo is already working on something. Stop it first.".into());
+    }
+    let s = rt.store.list_schedules().map_err(aerr)?.into_iter().find(|s| s.id == id).ok_or("No such routine")?;
+    let chat_id = rt.store.create_chat(&format!("⏰ {}", s.name)).map_err(aerr)?.id;
+    let _ = rt.store.set_schedule_status(id, "running");
+    spawn_run(app, rt, s.task, Some(chat_id), Some(id));
+    Ok(chat_id)
 }
 
 #[tauri::command]
@@ -363,17 +615,22 @@ fn toggle_bar(app: &AppHandle) {
     if w.is_visible().unwrap_or(false) && w.is_focused().unwrap_or(false) {
         let _ = w.hide();
     } else {
-        mm_core::desktop::track_front_app();
-        let _ = w.center();
-        if let Ok(Some(m)) = w.current_monitor() {
-            let size = m.size().to_logical::<f64>(m.scale_factor());
-            let pos = m.position().to_logical::<f64>(m.scale_factor());
-            let _ = w.set_position(tauri::LogicalPosition::new(pos.x + (size.width - 640.0) / 2.0, pos.y + size.height * 0.22));
-        }
-        let _ = w.show();
-        let _ = w.set_focus();
-        let _ = app.emit_to("bar", "bar-open", ());
+        show_bar(app);
     }
+}
+
+fn show_bar(app: &AppHandle) {
+    let Some(w) = app.get_webview_window("bar") else { return };
+    mm_core::desktop::track_front_app();
+    let _ = w.center();
+    if let Ok(Some(m)) = w.current_monitor() {
+        let size = m.size().to_logical::<f64>(m.scale_factor());
+        let pos = m.position().to_logical::<f64>(m.scale_factor());
+        let _ = w.set_position(tauri::LogicalPosition::new(pos.x + (size.width - 640.0) / 2.0, pos.y + size.height * 0.22));
+    }
+    let _ = w.show();
+    let _ = w.set_focus();
+    let _ = app.emit_to("bar", "bar-open", ());
 }
 
 fn register_hotkey(app: &AppHandle, combo: &str, old: Option<&str>) {
@@ -439,20 +696,26 @@ fn main() {
         .expect("could not open Marsmelo's data folder");
 
     tauri::Builder::default()
+        .plugin(tauri_plugin_notification::init())
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
-                .with_handler(|app, _shortcut, event| {
-                    if event.state() == ShortcutState::Pressed {
+                .with_handler(|app, shortcut, event| {
+                    let cfg = app.state::<AppState>().rt.settings();
+                    let ptt = parse_shortcut(&cfg.push_to_talk_hotkey);
+                    if ptt.is_some() && ptt.as_ref() == Some(shortcut) && ptt != parse_shortcut(&cfg.hotkey) {
+                        on_ptt(app, event.state());
+                    } else if event.state() == ShortcutState::Pressed {
                         toggle_bar(app);
                     }
                 })
                 .build(),
         )
-        .manage(AppState { rt: rt.clone(), remote: std::sync::OnceLock::new() })
+        .manage(AppState { rt: rt.clone(), voice: VoiceState::default(), remote: std::sync::OnceLock::new() })
         .setup(move |app| {
             let handle = app.handle().clone();
             build_windows(&handle)?;
             register_hotkey(&handle, &rt.settings().hotkey, None);
+            register_ptt(&handle, &rt.settings().push_to_talk_hotkey, None, &rt.settings().hotkey);
 
             // Menu bar icon.
             let open = MenuItem::with_id(app, "open", "Open Marsmelo", true, None::<&str>)?;
@@ -462,8 +725,7 @@ fn main() {
             let menu = Menu::with_items(app, &[&open, &bar, &stop, &quit])?;
             let icon = tauri::image::Image::from_bytes(include_bytes!("../icons/tray.png"))?;
             TrayIconBuilder::with_id("tray")
-                .icon(icon)
-                .icon_as_template(true)
+                .icon_templated(icon)
                 .menu(&menu)
                 .tooltip("Marsmelo")
                 .on_menu_event(|app, e| match e.id.as_ref() {
@@ -484,7 +746,7 @@ fn main() {
             });
 
             // Phone link (off unless switched on in Settings).
-            let remote = Arc::new(mm_remote::RemoteService::new(rt.clone(), emitter(&handle), Arc::new(mm_remote::KeychainStore)));
+            let remote = Arc::new(mm_remote::RemoteService::new(rt.clone(), emitter(&handle, false), Arc::new(mm_remote::KeychainStore)));
             let _ = app.state::<AppState>().remote.set(remote.clone());
             let s0 = rt.settings();
             tauri::async_runtime::spawn(async move { remote.apply(&s0).await });
@@ -495,7 +757,7 @@ fn main() {
             tauri::async_runtime::spawn(async move {
                 rt2.sync_connectors().await;
                 loop {
-                    let emit = emitter(&h2);
+                    let emit = emitter(&h2, true);
                     let _ = rt2.tick_schedules(emit).await;
                     tokio::time::sleep(Duration::from_secs(20)).await;
                 }
@@ -504,12 +766,11 @@ fn main() {
         })
         .on_window_event(|window, event| {
             // Closing the main window keeps Marsmelo in the menu bar.
-            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                if window.label() == "main" {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event
+                && window.label() == "main" {
                     api.prevent_close();
                     let _ = window.hide();
                 }
-            }
         })
         .invoke_handler(tauri::generate_handler![
             app_state,
@@ -538,6 +799,7 @@ fn main() {
             add_schedule,
             toggle_schedule,
             delete_schedule,
+            run_schedule_now,
             connectors,
             save_connector,
             delete_connector,
@@ -548,12 +810,17 @@ fn main() {
             show_main,
             hide_bar,
             bar_resize,
+            voice_start,
+            voice_stop,
+            voice_cancel,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Marsmelo")
         .run(|app, event| {
-            if let tauri::RunEvent::Reopen { .. } = event {
-                show_main(app.clone());
+            match event {
+                tauri::RunEvent::Reopen { .. } => show_main(app.clone()),
+                tauri::RunEvent::Exit => voice_kill(app),
+                _ => {}
             }
         });
 }
