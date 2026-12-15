@@ -248,11 +248,10 @@ fn bring_target_front() {
 
 /// Call often (e.g. from the UI) so we know which app the user was in.
 pub fn track_front_app() {
-    if let Ok((pid, _)) = mm_ax::focused_app() {
-        if pid != own_pid() {
+    if let Ok((pid, _)) = mm_ax::focused_app()
+        && pid != own_pid() {
             remember_other_app(pid);
         }
-    }
 }
 
 // ---------------------------------------------------------------- practice

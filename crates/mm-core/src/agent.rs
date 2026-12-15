@@ -282,9 +282,9 @@ impl Agent {
             self.emit(step(StepStatus::Failed, Some("arguments were not valid JSON".into())));
             return StepResult::fail("Your arguments for this tool were not valid JSON. Try again.");
         }
-        if id.is_some() && node.is_none() && ["press", "set_text", "click"].contains(&call.name.as_str()) {
+        if let Some(i) = id.filter(|_| node.is_none() && ["press", "set_text", "click"].contains(&call.name.as_str())) {
             self.emit(step(StepStatus::Failed, Some("not on screen".into())));
-            return StepResult::fail(format!("Element [{}] is not on the current screen. Look at the new screen list.", id.unwrap()));
+            return StepResult::fail(format!("Element [{}] is not on the current screen. Look at the new screen list.", i));
         }
         if self.settings.takeover && self.desktop.user_moved() {
             self.emit(step(StepStatus::Skipped, Some("paused".into())));
@@ -643,11 +643,10 @@ impl Agent {
 }
 
 fn shellexpand(p: &str) -> String {
-    if let Some(rest) = p.strip_prefix("~/") {
-        if let Ok(h) = std::env::var("HOME") {
+    if let Some(rest) = p.strip_prefix("~/")
+        && let Ok(h) = std::env::var("HOME") {
             return format!("{h}/{rest}");
         }
-    }
     p.to_string()
 }
 
@@ -678,11 +677,10 @@ nothing new, reply with the single word none.",
     match brain.chat(req, &|_| {}).await {
         Ok(r) => {
             for c in r.tool_calls.iter().filter(|c| c.name == "remember").take(2) {
-                if let Some(content) = c.arguments["content"].as_str().filter(|s| s.len() > 3) {
-                    if rt.store.add_memory(MemoryKind::User, content, "reflection").is_ok() {
+                if let Some(content) = c.arguments["content"].as_str().filter(|s| s.len() > 3)
+                    && rt.store.add_memory(MemoryKind::User, content, "reflection").is_ok() {
                         emit(Event::Remembered { kind: "user".into(), content: content.into() });
                     }
-                }
             }
             r.usage
         }

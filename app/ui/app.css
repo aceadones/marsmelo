@@ -295,3 +295,5 @@ kbd{font:11px var(--font);color:var(--text-3);letter-spacing:.04em}
 .comp-box.hearing,.in-row.hearing{background-image:linear-gradient(var(--hover),var(--hover))}
 .comp-box.hearing textarea{color:var(--text-2)}
 @media (prefers-reduced-motion:reduce){.mic.on::before,.mic.on::after,.listening .vbars i{animation:none}}
+.run.practice{position:relative}
+.run.practice::after{content:"Practice";position:absolute;right:14px;bottom:10px;font-size:11px;letter-spacing:.14em;text-transform:uppercase;color:var(--text-3);opacity:.45;pointer-events:none}

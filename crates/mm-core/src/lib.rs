@@ -62,6 +62,8 @@ pub struct Settings {
     /// "system" | "light" | "dark"
     pub theme: String,
     pub onboarded: bool,
+    /// Native notification when a task finishes or needs you while the window is in the background.
+    pub notify: bool,
 }
 
 impl Default for Settings {
@@ -90,6 +92,7 @@ impl Default for Settings {
             push_to_talk_hotkey: "Alt+Shift+Space".into(),
             theme: "system".into(),
             onboarded: false,
+            notify: true,
         }
     }
 }
@@ -328,11 +331,10 @@ impl Runtime {
 
         if out.status == RunStatus::Done {
             let recipe = agent.recipe();
-            if !recipe.is_empty() && recipe.len() <= 20 {
-                if let Ok(skill) = self.store.save_skill(&tools::short(task, 60), task, &serde_json::to_string(&recipe)?) {
+            if !recipe.is_empty() && recipe.len() <= 20
+                && let Ok(skill) = self.store.save_skill(&tools::short(task, 60), task, &serde_json::to_string(&recipe)?) {
                     emit(Event::Learned { skill: skill.name });
                 }
-            }
             for r in &recipes {
                 let _ = self.store.record_skill_use(r.id, true);
             }

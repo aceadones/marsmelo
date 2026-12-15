@@ -18,11 +18,10 @@ pub async fn locate(rt: &Runtime, desktop: &dyn Desktop, description: &str) -> R
     let state = json!([format!("Screenshot of the person's screen. Target: {description}"),
                        {"type": "image_url", "image_url": {"url": data_url}}]);
     let q = json!({"target": {"type": "box", "instructions": format!("Locate the {description} in the screenshot.")}});
-    if let Ok((answers, _)) = client.decide(&settings.locator_model, state, q).await {
-        if let Some((x0, y0, x1, y1)) = parse_box(&answers["target"]) {
+    if let Ok((answers, _)) = client.decide(&settings.locator_model, state, q).await
+        && let Some((x0, y0, x1, y1)) = parse_box(&answers["target"]) {
             return Ok((rect.x + (x0 + x1) / 2.0 * rect.w, rect.y + (y0 + y1) / 2.0 * rect.h));
         }
-    }
 
     // 2) GUI grounding model returning a point.
     let req = ChatRequest {
@@ -55,14 +54,13 @@ pub async fn locate(rt: &Runtime, desktop: &dyn Desktop, description: &str) -> R
 /// Accepts {"box":{"x0","y0","x1","y1"}} / {"box":[x0,y0,x1,y1]} / {"x_min",...} / {"left","top","right","bottom"}.
 pub fn parse_box(v: &Value) -> Option<(f64, f64, f64, f64)> {
     let b = v.get("box").or_else(|| v.get("bbox")).unwrap_or(v);
-    if let Some(a) = b.as_array() {
-        if a.len() == 4 {
+    if let Some(a) = b.as_array()
+        && a.len() == 4 {
             let n: Vec<f64> = a.iter().filter_map(Value::as_f64).collect();
             if n.len() == 4 {
                 return Some((n[0], n[1], n[2], n[3]));
             }
         }
-    }
     for keys in [["x0", "y0", "x1", "y1"], ["x_min", "y_min", "x_max", "y_max"], ["left", "top", "right", "bottom"], ["xmin", "ymin", "xmax", "ymax"]] {
         let n: Vec<f64> = keys.iter().filter_map(|k| b[*k].as_f64()).collect();
         if n.len() == 4 {

@@ -162,6 +162,7 @@ const H={
     return {human:spec.trim().replace(/^./,x=>x.toUpperCase()),next:now()+3600*5};},
   add_schedule:({name,spec,task})=>{db.schedules.push({id:db.nextId++,name,task,spec,human:spec,enabled:true,next_run:now()+7200,last_run:null,last_status:null,created_at:now()});return null;},
   toggle_schedule:({id,enabled})=>{db.schedules.find(s=>s.id===id).enabled=enabled;return null;},
+  run_schedule_now:({id})=>{const sc=db.schedules.find(s=>s.id===id);return H.run_task({task:sc.task,chatId:null});},
   delete_schedule:({id})=>{db.schedules=db.schedules.filter(s=>s.id!==id);return null;},
   connectors:()=>({stored:db.connectors,status:db.connectors.map(c=>db.status.find(s=>s.id===c.id)||{id:c.id,name:c.name,enabled:c.enabled,running:c.enabled,tools:c.enabled?['ping']:[],error:null}),presets:PRESETS}),
   save_connector:({connector})=>{
