@@ -16,6 +16,10 @@ pub struct ViewNode {
     pub value: Option<String>,
     pub frame: Option<Rect>,
     pub actionable: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub focused: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub disabled: bool,
 }
 
 /// What the agent sees: compact text plus element frames.
@@ -31,6 +35,150 @@ pub struct View {
 impl View {
     pub fn node(&self, id: u32) -> Option<&ViewNode> {
         self.nodes.iter().find(|n| n.id == id)
+    }
+}
+
+/// One line of the screen list for a model.
+pub fn node_line(n: &ViewNode) -> String {
+    let role = n.role.strip_prefix("AX").unwrap_or(&n.role);
+    let mut line = format!("[{}] {role}", n.id);
+    if let Some(l) = &n.label {
+        line.push_str(&format!(" \"{l}\""));
+    }
+    if let Some(v) = n.value.as_ref().filter(|v| !v.is_empty() && n.label.as_ref() != Some(*v)) {
+        line.push_str(&format!(" = \"{v}\""));
+    }
+    if n.focused {
+        line.push_str(" (focused)");
+    }
+    if n.disabled {
+        line.push_str(" (disabled)");
+    }
+    if !n.actionable {
+        line.push_str(" (text)");
+    }
+    line
+}
+
+pub fn view_text(app: &str, window: Option<&str>, nodes: &[ViewNode]) -> String {
+    let mut out = format!("App: {app} | Window: {}\n", window.unwrap_or("(none)"));
+    for n in nodes {
+        out.push_str(&node_line(n));
+        out.push('\n');
+    }
+    out
+}
+
+/// What to tell the model about the screen after the first round.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ScreenUpdate {
+    /// The whole list (new window, or the change is big).
+    Full,
+    /// Only what changed since the previous view (ids are stable).
+    Diff(String),
+}
+
+/// A diff is only worth sending when it is clearly smaller than the list.
+const DIFF_MAX_SHARE: f64 = 0.6;
+
+/// Compact changes between two views of the same window, by element id.
+/// `None` when the window or app differs.
+pub fn screen_diff(prev: &View, cur: &View) -> Option<String> {
+    if prev.app != cur.app || prev.window != cur.window {
+        return None;
+    }
+    let mut lines = Vec::new();
+    for n in &prev.nodes {
+        if cur.node(n.id).is_none() {
+            lines.push(format!("- {}", node_line(n)));
+        }
+    }
+    for n in &cur.nodes {
+        match prev.node(n.id) {
+            None => lines.push(format!("+ {}", node_line(n))),
+            Some(p) => {
+                let (a, b) = (node_line(p), node_line(n));
+                if a != b {
+                    lines.push(format!("~ {b}"));
+                }
+            }
+        }
+    }
+    Some(if lines.is_empty() { "(nothing changed)".to_string() } else { lines.join("\n") })
+}
+
+/// Decide between the full list and a diff.
+pub fn screen_update(prev: Option<&View>, cur: &View) -> ScreenUpdate {
+    let Some(diff) = prev.and_then(|p| screen_diff(p, cur)) else { return ScreenUpdate::Full };
+    if (diff.len() as f64) > cur.text.len() as f64 * DIFF_MAX_SHARE {
+        return ScreenUpdate::Full;
+    }
+    ScreenUpdate::Diff(diff)
+}
+
+/// Keeps element ids the same from one snapshot of a window to the next:
+/// an element matches the previous one with the same role and label that is
+/// closest on screen; anything new gets a fresh id above every id used so far.
+/// A different app or window starts numbering again from 1.
+#[derive(Default)]
+pub struct IdMap {
+    app: String,
+    window: Option<String>,
+    prev: Vec<ViewNode>,
+    next: u32,
+}
+
+/// How far (points) an element may move and still be "the same one".
+const MATCH_LABELLED: f64 = 250.0;
+const MATCH_UNLABELLED: f64 = 16.0;
+
+fn frame_distance(a: &Option<Rect>, b: &Option<Rect>) -> Option<f64> {
+    match (a, b) {
+        (Some(a), Some(b)) => {
+            let (ax, ay) = a.center();
+            let (bx, by) = b.center();
+            Some(((ax - bx).powi(2) + (ay - by).powi(2)).sqrt())
+        }
+        (None, None) => Some(0.0),
+        _ => None,
+    }
+}
+
+impl IdMap {
+    /// Overwrite `nodes[i].id` with stable ids.
+    pub fn assign(&mut self, app: &str, window: Option<&str>, nodes: &mut [ViewNode]) {
+        let same = self.next > 0 && self.app == app && self.window.as_deref() == window;
+        if !same {
+            self.app = app.into();
+            self.window = window.map(String::from);
+            self.prev.clear();
+            self.next = 0;
+        }
+        let mut taken = vec![false; self.prev.len()];
+        for n in nodes.iter_mut() {
+            let limit = if n.label.is_some() { MATCH_LABELLED } else { MATCH_UNLABELLED };
+            let mut best: Option<(usize, f64)> = None;
+            for (j, p) in self.prev.iter().enumerate() {
+                if taken[j] || p.role != n.role || p.label != n.label {
+                    continue;
+                }
+                let Some(d) = frame_distance(&p.frame, &n.frame).filter(|d| *d <= limit) else { continue };
+                if best.is_none_or(|(_, bd)| d < bd) {
+                    best = Some((j, d));
+                }
+            }
+            n.id = match best {
+                Some((j, _)) => {
+                    taken[j] = true;
+                    self.prev[j].id
+                }
+                None => {
+                    self.next += 1;
+                    self.next
+                }
+            };
+        }
+        self.prev = nodes.to_vec();
     }
 }
 
@@ -89,16 +237,18 @@ pub fn request_permissions() -> Permissions {
 
 #[derive(Default)]
 pub struct MacDesktop {
-    last: Mutex<Option<mm_ax::Snapshot>>,
+    /// The last snapshot and the (stable) id of each of its nodes.
+    last: Mutex<Option<(mm_ax::Snapshot, Vec<u32>)>>,
+    ids: Mutex<IdMap>,
     watch: mm_input::TakeoverWatch,
 }
 
 impl MacDesktop {
     fn with_el<T>(&self, id: u32, f: impl FnOnce(&mm_ax::Node, &mm_ax::Element) -> Result<T>) -> Result<T> {
         let guard = self.last.lock().unwrap();
-        let snap = guard.as_ref().ok_or_else(|| anyhow!("no screen snapshot yet"))?;
-        let (node, el) = snap.node(id).ok_or_else(|| anyhow!("element [{id}] is not on the current screen"))?;
-        f(node, el)
+        let (snap, ids) = guard.as_ref().ok_or_else(|| anyhow!("no screen snapshot yet"))?;
+        let i = ids.iter().position(|x| *x == id).ok_or_else(|| anyhow!("element [{id}] is not on the current screen"))?;
+        f(&snap.nodes[i], &snap.handles[i])
     }
 }
 
@@ -122,25 +272,30 @@ impl Desktop for MacDesktop {
             remember_other_app(target);
         }
         let snap = mm_ax::snapshot(Some(target), &Default::default())?;
+        let mut nodes: Vec<ViewNode> = snap
+            .nodes
+            .iter()
+            .map(|n| ViewNode {
+                id: n.id,
+                role: n.role.clone(),
+                label: n.label.clone(),
+                value: n.value.clone(),
+                frame: n.frame,
+                actionable: n.actionable,
+                focused: n.focused,
+                disabled: n.disabled,
+            })
+            .collect();
+        self.ids.lock().unwrap().assign(&snap.app, snap.window.as_deref(), &mut nodes);
+        let ids = nodes.iter().map(|n| n.id).collect();
         let view = View {
             app: snap.app.clone(),
             window: snap.window.clone(),
-            text: snap.to_prompt(),
-            nodes: snap
-                .nodes
-                .iter()
-                .map(|n| ViewNode {
-                    id: n.id,
-                    role: n.role.clone(),
-                    label: n.label.clone(),
-                    value: n.value.clone(),
-                    frame: n.frame,
-                    actionable: n.actionable,
-                })
-                .collect(),
+            text: view_text(&snap.app, snap.window.as_deref(), &nodes),
+            nodes,
             took_ms: snap.took_ms,
         };
-        *self.last.lock().unwrap() = Some(snap);
+        *self.last.lock().unwrap() = Some((snap, ids));
         Ok(view)
     }
 
@@ -212,7 +367,7 @@ impl Desktop for MacDesktop {
             .lock()
             .unwrap()
             .as_ref()
-            .and_then(|s| s.window_frame)
+            .and_then(|(s, _)| s.window_frame)
             .unwrap_or_else(|| {
                 let (w, h) = mm_capture::main_display_size().unwrap_or((1512.0, 982.0));
                 Rect { x: 0.0, y: 0.0, w, h }
@@ -260,7 +415,11 @@ pub fn track_front_app() {
 /// overlay and UI can be exercised end to end without touching real apps.
 pub struct PracticeDesktop {
     state: Mutex<PracticeState>,
+    ids: Mutex<IdMap>,
+    last: Mutex<Option<View>>,
     pub log: Mutex<Vec<String>>,
+    /// Every message that was sent: (to, subject, body).
+    pub sent: Mutex<Vec<(String, String, String)>>,
 }
 
 #[derive(Default)]
@@ -272,7 +431,8 @@ struct PracticeState {
     body: String,
     sent: bool,
     url: Option<String>,
-    focused: Option<u32>,
+    /// Label of the focused field.
+    focused: Option<String>,
     mouse: (f64, f64),
 }
 
@@ -280,43 +440,53 @@ impl Default for PracticeDesktop {
     fn default() -> Self {
         PracticeDesktop {
             state: Mutex::new(PracticeState { app: "Mail".into(), mouse: (700.0, 500.0), ..Default::default() }),
+            ids: Mutex::new(IdMap::default()),
+            last: Mutex::new(None),
             log: Mutex::new(vec![]),
+            sent: Mutex::new(vec![]),
         }
     }
 }
 
 impl PracticeDesktop {
+    /// Elements in screen order, not yet numbered.
     fn nodes(&self, s: &PracticeState) -> Vec<ViewNode> {
-        let n = |id, role: &str, label: &str, value: Option<String>, x, y, w, h| ViewNode {
-            id,
+        let n = |role: &str, label: &str, value: Option<String>, x, y, w, h| ViewNode {
+            id: 0,
             role: role.into(),
             label: Some(label.into()),
             value,
             frame: Some(Rect { x, y, w, h }),
             actionable: role != "AXStaticText",
+            focused: s.focused.as_deref() == Some(label),
+            disabled: false,
         };
         if let Some(url) = &s.url {
             return vec![
-                n(1, "AXTextField", "Address and search bar", Some(url.clone()), 360.0, 92.0, 720.0, 30.0),
-                n(2, "AXStaticText", "Page loaded", Some(url.clone()), 380.0, 300.0, 600.0, 40.0),
+                n("AXTextField", "Address and search bar", Some(url.clone()), 360.0, 92.0, 720.0, 30.0),
+                n("AXStaticText", "Page loaded", Some(url.clone()), 380.0, 300.0, 600.0, 40.0),
             ];
         }
         let mut v = vec![
-            n(1, "AXButton", "New Message", None, 250.0, 120.0, 90.0, 28.0),
-            n(2, "AXSearchField", "Search", None, 1000.0, 120.0, 220.0, 28.0),
-            n(3, "AXRow", "Inbox — Weekly update from Riya", None, 240.0, 200.0, 420.0, 54.0),
-            n(4, "AXRow", "Inbox — Invoice December", None, 240.0, 256.0, 420.0, 54.0),
+            n("AXButton", "New Message", None, 250.0, 120.0, 90.0, 28.0),
+            n("AXSearchField", "Search", None, 1000.0, 120.0, 220.0, 28.0),
+            n("AXRow", "Inbox — Weekly update from Riya", None, 240.0, 200.0, 420.0, 54.0),
+            n("AXRow", "Inbox — Invoice December", None, 240.0, 256.0, 420.0, 54.0),
         ];
         if s.compose_open {
+            v.push(n("AXTextField", "To:", Some(s.to.clone()), 720.0, 210.0, 480.0, 26.0));
+            // Appears as soon as anything is typed, between existing fields.
+            if !(s.to.is_empty() && s.subject.is_empty() && s.body.is_empty()) {
+                v.push(n("AXStaticText", "Draft saved", None, 720.0, 228.0, 120.0, 14.0));
+            }
             v.extend([
-                n(5, "AXTextField", "To:", Some(s.to.clone()), 720.0, 210.0, 480.0, 26.0),
-                n(6, "AXTextField", "Subject:", Some(s.subject.clone()), 720.0, 244.0, 480.0, 26.0),
-                n(7, "AXTextArea", "Message body", Some(s.body.clone()), 720.0, 290.0, 480.0, 260.0),
-                n(8, "AXButton", "Send", None, 1150.0, 170.0, 60.0, 28.0),
+                n("AXTextField", "Subject:", Some(s.subject.clone()), 720.0, 244.0, 480.0, 26.0),
+                n("AXTextArea", "Message body", Some(s.body.clone()), 720.0, 290.0, 480.0, 260.0),
+                n("AXButton", "Send", None, 1150.0, 170.0, 60.0, 28.0),
             ]);
         }
         if s.sent {
-            v.push(n(9, "AXStaticText", "Message sent", None, 720.0, 580.0, 200.0, 24.0));
+            v.push(n("AXStaticText", "Message sent", None, 720.0, 580.0, 200.0, 24.0));
         }
         v
     }
@@ -324,26 +494,30 @@ impl PracticeDesktop {
     fn note(&self, s: impl Into<String>) {
         self.log.lock().unwrap().push(s.into());
     }
-}
 
-fn view_text(app: &str, window: &str, nodes: &[ViewNode]) -> String {
-    let mut out = format!("App: {app} | Window: {window}\n");
-    for n in nodes {
-        let role = n.role.strip_prefix("AX").unwrap_or(&n.role);
-        let mut line = format!("[{}] {role}", n.id);
-        if let Some(l) = &n.label {
-            line.push_str(&format!(" \"{l}\""));
+    /// Label of element `id` on the last screen that was shown.
+    fn label_of(&self, id: u32) -> Option<String> {
+        if self.last.lock().unwrap().is_none() {
+            let _ = self.snapshot();
         }
-        if let Some(v) = n.value.as_ref().filter(|v| !v.is_empty()) {
-            line.push_str(&format!(" = \"{v}\""));
-        }
-        if !n.actionable {
-            line.push_str(" (text)");
-        }
-        out.push_str(&line);
-        out.push('\n');
+        self.last.lock().unwrap().as_ref().and_then(|v| v.node(id)).and_then(|n| n.label.clone())
     }
-    out
+
+    fn press_label(&self, label: &str) {
+        let mut s = self.state.lock().unwrap();
+        match label {
+            "New Message" => s.compose_open = true,
+            "Send" => {
+                let mail = (s.to.clone(), s.subject.clone(), s.body.clone());
+                s.sent = true;
+                s.compose_open = false;
+                self.sent.lock().unwrap().push(mail);
+            }
+            _ => s.focused = Some(label.into()),
+        }
+        drop(s);
+        self.note(format!("press {label}"));
+    }
 }
 
 impl Desktop for PracticeDesktop {
@@ -353,36 +527,35 @@ impl Desktop for PracticeDesktop {
 
     fn snapshot(&self) -> Result<View> {
         let s = self.state.lock().unwrap();
-        let nodes = self.nodes(&s);
+        let mut nodes = self.nodes(&s);
         let window = if s.url.is_some() { "Safari" } else if s.compose_open { "New Message" } else { "Inbox" };
         let app = if s.url.is_some() { "Safari" } else { s.app.as_str() };
-        Ok(View { app: app.into(), window: Some(window.into()), text: view_text(app, window, &nodes), nodes, took_ms: 3 })
+        self.ids.lock().unwrap().assign(app, Some(window), &mut nodes);
+        let view = View {
+            app: app.into(),
+            window: Some(window.into()),
+            text: view_text(app, Some(window), &nodes),
+            nodes,
+            took_ms: 3,
+        };
+        *self.last.lock().unwrap() = Some(view.clone());
+        Ok(view)
     }
 
     fn press(&self, id: u32) -> Result<bool> {
-        let mut s = self.state.lock().unwrap();
-        let label = self.nodes(&s).into_iter().find(|n| n.id == id).and_then(|n| n.label);
-        let Some(label) = label else { bail!("element [{id}] is not on the current screen") };
-        match label.as_str() {
-            "New Message" => s.compose_open = true,
-            "Send" => {
-                s.sent = true;
-                s.compose_open = false;
-            }
-            _ => s.focused = Some(id),
-        }
-        drop(s);
-        self.note(format!("press {label}"));
+        let Some(label) = self.label_of(id) else { bail!("element [{id}] is not on the current screen") };
+        self.press_label(&label);
         Ok(true)
     }
 
     fn set_text(&self, id: u32, text: &str) -> Result<bool> {
+        let label = self.label_of(id);
         let mut s = self.state.lock().unwrap();
-        match id {
-            5 if s.compose_open => s.to = text.into(),
-            6 if s.compose_open => s.subject = text.into(),
-            7 if s.compose_open => s.body = text.into(),
-            1 if s.url.is_some() => s.url = Some(text.into()),
+        match label.as_deref() {
+            Some("To:") if s.compose_open => s.to = text.into(),
+            Some("Subject:") if s.compose_open => s.subject = text.into(),
+            Some("Message body") if s.compose_open => s.body = text.into(),
+            Some("Address and search bar") if s.url.is_some() => s.url = Some(text.into()),
             _ => return Ok(false),
         }
         drop(s);
@@ -391,7 +564,8 @@ impl Desktop for PracticeDesktop {
     }
 
     fn focus(&self, id: u32) -> Result<()> {
-        self.state.lock().unwrap().focused = Some(id);
+        let label = self.label_of(id);
+        self.state.lock().unwrap().focused = label;
         Ok(())
     }
 
@@ -428,10 +602,8 @@ impl Desktop for PracticeDesktop {
                 n.frame.is_some_and(|f| x >= f.x && x <= f.x + f.w && y >= f.y && y <= f.y + f.h)
             })
         };
-        match hit {
-            Some(n) => {
-                self.press(n.id)?;
-            }
+        match hit.and_then(|n| n.label) {
+            Some(label) => self.press_label(&label),
             None => self.note(format!("click {x:.0},{y:.0}")),
         }
         Ok(())
@@ -439,10 +611,10 @@ impl Desktop for PracticeDesktop {
 
     fn type_text(&self, text: &str) -> Result<()> {
         let mut s = self.state.lock().unwrap();
-        match s.focused {
-            Some(5) => s.to.push_str(text),
-            Some(6) => s.subject.push_str(text),
-            Some(7) => s.body.push_str(text),
+        match s.focused.clone().as_deref() {
+            Some("To:") => s.to.push_str(text),
+            Some("Subject:") => s.subject.push_str(text),
+            Some("Message body") => s.body.push_str(text),
             _ => {}
         }
         drop(s);
@@ -490,5 +662,108 @@ impl Desktop for PracticeDesktop {
 
     fn screenshot(&self) -> Result<(String, Rect, (u32, u32))> {
         Err(anyhow!("screenshots are not available in practice mode"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn id_of(v: &View, label: &str) -> u32 {
+        v.nodes.iter().find(|n| n.label.as_deref() == Some(label)).unwrap_or_else(|| panic!("no {label}")).id
+    }
+
+    fn compose(d: &PracticeDesktop) -> View {
+        let v = d.snapshot().unwrap();
+        d.press(id_of(&v, "New Message")).unwrap();
+        d.snapshot().unwrap()
+    }
+
+    #[test]
+    fn ids_stay_the_same_after_typing() {
+        let d = PracticeDesktop::default();
+        let before = compose(&d);
+        let (to, subject, body, send) = (id_of(&before, "To:"), id_of(&before, "Subject:"), id_of(&before, "Message body"), id_of(&before, "Send"));
+        assert!(d.set_text(to, "sam@example.com").unwrap());
+        // "Draft saved" appears between To and Subject: without stable ids Subject, Body and Send would shift.
+        let after = d.snapshot().unwrap();
+        assert!(after.nodes.iter().any(|n| n.label.as_deref() == Some("Draft saved")));
+        assert_eq!(id_of(&after, "To:"), to);
+        assert_eq!(id_of(&after, "Subject:"), subject);
+        assert_eq!(id_of(&after, "Message body"), body);
+        assert_eq!(id_of(&after, "Send"), send);
+        let fresh = id_of(&after, "Draft saved");
+        assert!(after.nodes.iter().filter(|n| n.id == fresh).count() == 1);
+        assert!(fresh > before.nodes.iter().map(|n| n.id).max().unwrap(), "new elements get ids above the old max");
+        // Acting with the old ids still works.
+        assert!(d.set_text(subject, "Lunch").unwrap());
+        assert!(d.set_text(body, "See you at 1").unwrap());
+        d.press(send).unwrap();
+        assert_eq!(d.sent.lock().unwrap().as_slice(), [("sam@example.com".to_string(), "Lunch".to_string(), "See you at 1".to_string())]);
+    }
+
+    #[test]
+    fn a_diff_is_smaller_than_the_full_list() {
+        let d = PracticeDesktop::default();
+        let before = compose(&d);
+        d.set_text(id_of(&before, "To:"), "sam@example.com").unwrap();
+        let after = d.snapshot().unwrap();
+        let ScreenUpdate::Diff(diff) = screen_update(Some(&before), &after) else { panic!("expected a diff") };
+        assert!(diff.len() < after.text.len() / 2, "diff {} vs full {}", diff.len(), after.text.len());
+        let draft = id_of(&after, "Draft saved");
+        assert!(diff.contains(&format!("+ [{draft}] StaticText \"Draft saved\"")), "{diff}");
+        assert!(diff.contains("~ [") && diff.contains("TextField \"To:\" = \"sam@example.com\""), "{diff}");
+        assert_eq!(diff.lines().count(), 2, "{diff}");
+        // Nothing moved: say so instead of repeating the list.
+        let again = d.snapshot().unwrap();
+        assert_eq!(screen_update(Some(&after), &again), ScreenUpdate::Diff("(nothing changed)".into()));
+    }
+
+    #[test]
+    fn removed_elements_show_as_minus() {
+        let d = PracticeDesktop::default();
+        let v = compose(&d);
+        let (send, to) = (id_of(&v, "Send"), id_of(&v, "To:"));
+        d.set_text(to, "a@b.c").unwrap();
+        let mid = d.snapshot().unwrap();
+        d.focus(send).unwrap();
+        let now = d.snapshot().unwrap();
+        let ScreenUpdate::Diff(diff) = screen_update(Some(&mid), &now) else { panic!() };
+        assert!(diff.starts_with("~ ") && diff.contains("(focused)"), "{diff}");
+        // Sending closes the compose window: a window change, so the full list.
+        d.press(send).unwrap();
+        let sent = d.snapshot().unwrap();
+        assert_eq!(screen_update(Some(&now), &sent), ScreenUpdate::Full);
+    }
+
+    #[test]
+    fn a_window_change_sends_the_full_list_and_restarts_ids() {
+        let d = PracticeDesktop::default();
+        let inbox = d.snapshot().unwrap();
+        assert_eq!(screen_update(None, &inbox), ScreenUpdate::Full);
+        d.press(id_of(&inbox, "New Message")).unwrap();
+        let composing = d.snapshot().unwrap();
+        assert_eq!(composing.window.as_deref(), Some("New Message"));
+        assert_eq!(screen_update(Some(&inbox), &composing), ScreenUpdate::Full);
+        assert_eq!(screen_diff(&inbox, &composing), None);
+        // New window: ids start again from 1.
+        assert_eq!(composing.nodes.iter().map(|n| n.id).min(), Some(1));
+        // A different app too.
+        d.open_url("https://example.com").unwrap();
+        let web = d.snapshot().unwrap();
+        assert_eq!(screen_update(Some(&composing), &web), ScreenUpdate::Full);
+    }
+
+    #[test]
+    fn a_big_change_falls_back_to_the_full_list() {
+        let d = PracticeDesktop::default();
+        let v = d.snapshot().unwrap();
+        // Same window, but nearly everything differs.
+        let mut other = v.clone();
+        for n in &mut other.nodes {
+            n.id += 100;
+        }
+        other.text = view_text(&other.app, other.window.as_deref(), &other.nodes);
+        assert_eq!(screen_update(Some(&v), &other), ScreenUpdate::Full);
     }
 }
