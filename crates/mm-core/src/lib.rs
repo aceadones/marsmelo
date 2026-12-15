@@ -1,14 +1,440 @@
-pub fn add(left: u64, right: u64) -> u64 {
-    left + right
+//! mm-core: Marsmelo's runtime. Owns settings, the store, connectors and the
+//! agent runs; both the app and the command-line tool sit on top of it.
+
+pub mod agent;
+pub mod connectors;
+pub mod desktop;
+pub mod events;
+pub mod locate;
+pub mod mcp_server;
+pub mod prompt;
+pub mod tools;
+
+use agent::{Agent, Emit, Inbox};
+use anyhow::{Result, anyhow, bail};
+use connectors::Connectors;
+use desktop::{Desktop, MacDesktop, PracticeDesktop};
+use events::{Control, Event, RunStatus};
+use mm_models::{Brain, MockBrain, OpenAiCompat};
+use mm_store::{MemoryKind, Store};
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+pub use mm_store;
+pub use mm_usage;
+
+const KEYCHAIN_SERVICE: &str = "Marsmelo";
+const KEYCHAIN_OPENROUTER: &str = "openrouter-api-key";
+
+/// User settings, stored as one JSON value in the store.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    /// "openrouter" | "openai-compatible" | "demo"
+    pub provider: String,
+    pub base_url: String,
+    pub brain_model: String,
+    pub checker_model: String,
+    pub grounder_model: String,
+    pub locator_model: String,
+    pub fast_mode: bool,
+    /// "slow" | "normal" | "fast" | "instant"
+    pub mouse_speed: String,
+    pub move_pointer: bool,
+    pub confirm_seconds: u32,
+    /// Wait for a click on "Do it" instead of a countdown.
+    pub always_ask: bool,
+    pub takeover: bool,
+    /// Practice mode: a pretend Mail window instead of the real Mac.
+    pub practice: bool,
+    pub learn: bool,
+    pub max_rounds: u32,
+    pub custom_instructions: String,
+    pub delegate_writes: bool,
+    pub hotkey: String,
+    /// "system" | "light" | "dark"
+    pub theme: String,
+    pub onboarded: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings {
+            provider: "openrouter".into(),
+            base_url: mm_models::OPENROUTER_BASE.into(),
+            brain_model: mm_models::picks::BRAIN.into(),
+            checker_model: mm_models::picks::CHECKER.into(),
+            grounder_model: mm_models::picks::GROUNDER.into(),
+            locator_model: mm_models::picks::LOCATOR.into(),
+            fast_mode: true,
+            mouse_speed: "normal".into(),
+            move_pointer: true,
+            confirm_seconds: 3,
+            always_ask: false,
+            takeover: true,
+            practice: false,
+            learn: true,
+            max_rounds: 12,
+            custom_instructions: String::new(),
+            delegate_writes: false,
+            hotkey: "Alt+Space".into(),
+            theme: "system".into(),
+            onboarded: false,
+        }
+    }
+}
+
+struct ActiveRun {
+    inbox: Arc<Inbox>,
+    run_id: i64,
+}
+
+pub struct Runtime {
+    pub store: Store,
+    pub data_dir: PathBuf,
+    pub connectors: Connectors,
+    agents_cache: tokio::sync::RwLock<Option<Vec<mm_agents::AgentInfo>>>,
+    active: Mutex<Option<ActiveRun>>,
+    practice_desktop: Arc<PracticeDesktop>,
+    mac_desktop: Arc<MacDesktop>,
+    env_key: Option<String>,
+}
+
+/// ~/Library/Application Support/Marsmelo
+pub fn default_data_dir() -> PathBuf {
+    let home = std::env::var("HOME").map(PathBuf::from).unwrap_or_else(|_| PathBuf::from("/tmp"));
+    home.join("Library/Application Support/Marsmelo")
+}
+
+impl Runtime {
+    pub fn open(data_dir: &Path) -> Result<Arc<Runtime>> {
+        std::fs::create_dir_all(data_dir)?;
+        let store = Store::open(&data_dir.join("marsmelo.db"))?;
+        Ok(Arc::new(Runtime {
+            store,
+            data_dir: data_dir.to_path_buf(),
+            connectors: Connectors::default(),
+            agents_cache: Default::default(),
+            active: Mutex::new(None),
+            practice_desktop: Arc::new(PracticeDesktop::default()),
+            mac_desktop: Arc::new(MacDesktop::default()),
+            env_key: std::env::var("OPENROUTER_API_KEY").ok().filter(|k| !k.trim().is_empty()),
+        }))
+    }
+
+    pub fn open_in_memory() -> Result<Arc<Runtime>> {
+        Ok(Arc::new(Runtime {
+            store: Store::open_in_memory()?,
+            data_dir: std::env::temp_dir().join("marsmelo-test"),
+            connectors: Connectors::default(),
+            agents_cache: Default::default(),
+            active: Mutex::new(None),
+            practice_desktop: Arc::new(PracticeDesktop::default()),
+            mac_desktop: Arc::new(MacDesktop::default()),
+            env_key: None,
+        }))
+    }
+
+    pub fn settings(&self) -> Settings {
+        self.store
+            .get_setting("settings")
+            .ok()
+            .flatten()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn save_settings(&self, s: &Settings) -> Result<()> {
+        self.store.set_setting("settings", &serde_json::to_string(s)?)
+    }
+
+    // ------------------------------------------------------------ secrets
+
+    /// The OpenRouter (or compatible) key: env var first, then the Keychain.
+    pub fn api_key(&self) -> Option<String> {
+        if let Some(k) = &self.env_key {
+            return Some(k.clone());
+        }
+        security_framework::passwords::get_generic_password(KEYCHAIN_SERVICE, KEYCHAIN_OPENROUTER)
+            .ok()
+            .and_then(|b| String::from_utf8(b).ok())
+            .filter(|k| !k.trim().is_empty())
+    }
+
+    pub fn has_api_key(&self) -> bool {
+        self.api_key().is_some()
+    }
+
+    pub fn set_api_key(&self, key: Option<&str>) -> Result<()> {
+        match key.map(str::trim).filter(|k| !k.is_empty()) {
+            Some(k) => security_framework::passwords::set_generic_password(KEYCHAIN_SERVICE, KEYCHAIN_OPENROUTER, k.as_bytes())
+                .map_err(|e| anyhow!("could not save the key in the Keychain: {e}")),
+            None => {
+                let _ = security_framework::passwords::delete_generic_password(KEYCHAIN_SERVICE, KEYCHAIN_OPENROUTER);
+                Ok(())
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ parts
+
+    pub fn brain(&self, s: &Settings) -> (Arc<dyn Brain>, String) {
+        if s.provider == "demo" {
+            return (Arc::new(MockBrain), "offline-demo".into());
+        }
+        match self.api_key() {
+            Some(k) if s.provider == "openai-compatible" => {
+                (Arc::new(OpenAiCompat::new(&s.base_url, k, "Custom endpoint")), s.brain_model.clone())
+            }
+            Some(k) => (Arc::new(OpenAiCompat::openrouter(k)), s.brain_model.clone()),
+            None if s.provider == "openai-compatible" && s.base_url.contains("localhost") => {
+                (Arc::new(OpenAiCompat::new(&s.base_url, "", "Local model")), s.brain_model.clone())
+            }
+            None => (Arc::new(MockBrain), "offline-demo".into()),
+        }
+    }
+
+    pub fn desktop(&self, s: &Settings) -> Arc<dyn Desktop> {
+        if s.practice { self.practice_desktop.clone() } else { self.mac_desktop.clone() }
+    }
+
+    pub fn practice_log(&self) -> Vec<String> {
+        self.practice_desktop.log.lock().unwrap().clone()
+    }
+
+    pub async fn agents(&self) -> Vec<mm_agents::AgentInfo> {
+        if let Some(a) = self.agents_cache.read().await.clone() {
+            return a;
+        }
+        let found = mm_agents::detect().await;
+        *self.agents_cache.write().await = Some(found.clone());
+        found
+    }
+
+    pub async fn sync_connectors(&self) {
+        let all = self.store.list_connectors().unwrap_or_default();
+        self.connectors.sync(&all).await;
+    }
+
+    pub async fn connector_status(&self) -> Vec<connectors::ConnectorStatus> {
+        let all = self.store.list_connectors().unwrap_or_default();
+        self.connectors.status(&all).await
+    }
+
+    // ------------------------------------------------------------ runs
+
+    pub fn is_running(&self) -> bool {
+        self.active.lock().unwrap().is_some()
+    }
+
+    pub fn control(&self, c: Control) -> bool {
+        match self.active.lock().unwrap().as_ref() {
+            Some(a) => {
+                a.inbox.push(c);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Run a task to the end (the caller decides whether to spawn it).
+    pub async fn run_task(self: &Arc<Self>, task: &str, chat_id: Option<i64>, emit: Emit) -> Result<agent::Outcome> {
+        let task = task.trim();
+        if task.is_empty() {
+            bail!("empty task");
+        }
+        let settings = self.settings();
+        let (brain, model) = self.brain(&settings);
+        let desktop = self.desktop(&settings);
+        let inbox = Arc::new(Inbox::default());
+        let run_id = self.store.start_run(chat_id, task, &brain.name(), &model)?;
+        {
+            let mut a = self.active.lock().unwrap();
+            if a.is_some() {
+                let _ = self.store.finish_run(run_id, "failed", "Another task is running", 0, 0.0, 0, 0);
+                bail!("Marsmelo is already working on a task");
+            }
+            *a = Some(ActiveRun { inbox: inbox.clone(), run_id });
+        }
+        struct Clear<'a>(&'a Mutex<Option<ActiveRun>>);
+        impl Drop for Clear<'_> {
+            fn drop(&mut self) {
+                *self.0.lock().unwrap() = None;
+            }
+        }
+        let _clear = Clear(&self.active);
+
+        if let Some(c) = chat_id {
+            let _ = self.store.add_message(c, "user", task, None);
+        }
+        emit(Event::RunStarted {
+            run_id,
+            chat_id,
+            task: task.into(),
+            brain: if model == "offline-demo" { "Offline demo".into() } else { model.clone() },
+            desktop: desktop.kind().into(),
+        });
+
+        let started = std::time::Instant::now();
+        let user_facts = self.store.relevant_memories(task, 16).unwrap_or_default();
+        let (facts, notes): (Vec<_>, Vec<_>) = user_facts.into_iter().partition(|m| m.kind == MemoryKind::User);
+        let recipes = self.store.find_skills(task, 3).unwrap_or_default();
+        let agents = self.agents().await;
+        let can_delegate = !agents.is_empty() && model != "offline-demo";
+        let mut tool_specs = tools::builtin_tools(can_delegate);
+        tool_specs.extend(self.connectors.tool_specs().await);
+        let connector_names = self.connectors.names().await;
+        let system = prompt::system_prompt(&prompt::PromptParts {
+            user_facts: &facts,
+            notes: &notes,
+            recipes: &recipes,
+            custom_instructions: &settings.custom_instructions,
+            connector_names: &connector_names,
+            can_delegate,
+            practice: settings.practice,
+        });
+
+        let agent = Agent::new(self.clone(), desktop, brain.clone(), model.clone(), settings.clone(), inbox, emit.clone(), run_id);
+        let mut out = agent.run(task, tool_specs, system).await;
+
+        if out.status == RunStatus::Done {
+            let recipe = agent.recipe();
+            if !recipe.is_empty() && recipe.len() <= 20 {
+                if let Ok(skill) = self.store.save_skill(&tools::short(task, 60), task, &serde_json::to_string(&recipe)?) {
+                    emit(Event::Learned { skill: skill.name });
+                }
+            }
+            for r in &recipes {
+                let _ = self.store.record_skill_use(r.id, true);
+            }
+            if settings.learn && model != "offline-demo" {
+                let u = agent::reflect(self, &*brain, &model, task, &out.summary, &emit).await;
+                out.usage.add(&u);
+            }
+        }
+
+        let ms = started.elapsed().as_millis() as u64;
+        let _ = self.store.finish_run(
+            run_id,
+            out.status.as_str(),
+            &out.summary,
+            out.steps as i64,
+            out.usage.cost_usd,
+            out.usage.input_tokens as i64,
+            out.usage.output_tokens as i64,
+        );
+        if let Some(c) = chat_id {
+            let meta = serde_json::json!({"run_id": run_id, "status": out.status, "steps": out.steps, "cost_usd": out.usage.cost_usd, "ms": ms});
+            let _ = self.store.add_message(c, "assistant", &out.summary, Some(&meta));
+        }
+        emit(Event::Finished { run_id, status: out.status, summary: out.summary.clone(), steps: out.steps, cost_usd: out.usage.cost_usd, ms });
+        Ok(out)
+    }
+
+    pub fn active_run_id(&self) -> Option<i64> {
+        self.active.lock().unwrap().as_ref().map(|a| a.run_id)
+    }
+
+    /// Run any schedules that are due (one at a time, only when idle).
+    pub async fn tick_schedules(self: &Arc<Self>, emit: Emit) -> Result<usize> {
+        if self.is_running() {
+            return Ok(0);
+        }
+        let now = chrono::Local::now();
+        let due = self.store.due_schedules(now)?;
+        let mut ran = 0;
+        for s in due {
+            let chat = self.store.create_chat(&format!("⏰ {}", s.name))?;
+            let status = match self.run_task(&s.task, Some(chat.id), emit.clone()).await {
+                Ok(o) => o.status.as_str().to_string(),
+                Err(e) => format!("failed: {e}"),
+            };
+            self.store.mark_schedule_ran(s.id, chrono::Local::now(), &status)?;
+            ran += 1;
+        }
+        Ok(ran)
+    }
+
+    /// Local AI usage plus Marsmelo's own spend and the OpenRouter balance.
+    pub async fn usage(&self) -> serde_json::Value {
+        let home = std::env::var("HOME").map(PathBuf::from).unwrap_or_default();
+        let local = tokio::task::spawn_blocking(move || mm_usage::collect_local(&home)).await.unwrap_or_default();
+        let credits = match self.api_key() {
+            Some(k) => mm_usage::openrouter_credits(&k).await.ok(),
+            None => None,
+        };
+        let today = self.store.spend_summary(1).ok();
+        let week = self.store.spend_summary(7).ok();
+        let month = self.store.spend_summary(30).ok();
+        serde_json::json!({"local": local, "openrouter": credits, "marsmelo": {"today": today, "week": week, "month": month}})
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn it_works() {
-        let result = add(2, 2);
-        assert_eq!(result, 4);
+    #[tokio::test(flavor = "multi_thread")]
+    async fn practice_run_with_demo_brain() {
+        let rt = Runtime::open_in_memory().unwrap();
+        let mut s = rt.settings();
+        s.practice = true;
+        s.provider = "demo".into();
+        s.mouse_speed = "instant".into();
+        s.confirm_seconds = 1;
+        rt.save_settings(&s).unwrap();
+        let events = Arc::new(Mutex::new(Vec::<Event>::new()));
+        let ev = events.clone();
+        let emit: Emit = Arc::new(move |e| ev.lock().unwrap().push(e));
+        let chat = rt.store.create_chat("test").unwrap();
+        let out = rt
+            .run_task("click New Message, then type hello", Some(chat.id), emit)
+            .await
+            .unwrap();
+        assert_eq!(out.status, RunStatus::Done, "{}", out.summary);
+        let log = rt.practice_log();
+        assert!(log.iter().any(|l| l == "press New Message"), "{log:?}");
+        assert!(log.iter().any(|l| l == "type hello"), "{log:?}");
+        let evs = events.lock().unwrap();
+        assert!(evs.iter().any(|e| matches!(e, Event::Cursor { .. })));
+        assert!(evs.iter().any(|e| matches!(e, Event::Learned { .. })));
+        // The run, the chat messages and a learned recipe are stored.
+        assert_eq!(rt.store.list_runs(5).unwrap()[0].status, "done");
+        assert_eq!(rt.store.messages(chat.id).unwrap().len(), 2);
+        assert!(!rt.store.find_skills("click new message and type", 3).unwrap().is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn send_waits_for_countdown_and_can_be_cancelled() {
+        let rt = Runtime::open_in_memory().unwrap();
+        let mut s = rt.settings();
+        s.practice = true;
+        s.provider = "demo".into();
+        s.mouse_speed = "instant".into();
+        s.confirm_seconds = 5;
+        rt.save_settings(&s).unwrap();
+        let rt2 = rt.clone();
+        let emit: Emit = Arc::new(move |e| {
+            if let Event::Confirm { id, .. } = e {
+                rt2.control(Control::Cancel { id });
+            }
+        });
+        let out = rt.run_task("click New Message, then click Send", None, emit).await.unwrap();
+        let log = rt.practice_log();
+        assert!(log.iter().any(|l| l == "press New Message"));
+        assert!(!log.iter().any(|l| l == "press Send"), "send must not run: {log:?}");
+        assert!(matches!(out.status, RunStatus::Done | RunStatus::Answered | RunStatus::GaveUp));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn one_run_at_a_time() {
+        let rt = Runtime::open_in_memory().unwrap();
+        let mut s = rt.settings();
+        s.practice = true;
+        s.provider = "demo".into();
+        rt.save_settings(&s).unwrap();
+        assert!(!rt.is_running());
+        assert!(!rt.control(Control::Stop));
     }
 }

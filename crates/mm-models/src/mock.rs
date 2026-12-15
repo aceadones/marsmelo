@@ -86,6 +86,10 @@ fn plan_step(step: &str, snapshot: &str, n: usize) -> Option<ToolCall> {
     None
 }
 
+fn is_click(step: &str) -> bool {
+    strip_prefix_ci(step, &["click on ", "click ", "tap ", "choose ", "select "]).is_some()
+}
+
 fn crate_keys() -> &'static [&'static str] {
     &["return", "enter", "esc", "escape", "tab", "space", "delete", "up", "down", "left", "right"]
 }
@@ -105,21 +109,21 @@ impl Brain for MockBrain {
             .unwrap_or_default();
         let task = task.lines().find_map(|l| l.strip_prefix("Task: ")).unwrap_or(&task).to_string();
         let snapshot = req.messages.iter().rev().find(|m| m.role == Role::User).map(|m| m.text()).unwrap_or_default();
-        let already_acted = req.messages.iter().any(|m| m.role == Role::Tool);
+        // One step per round, so every step sees a fresh screen.
+        let round = req.messages.iter().filter(|m| m.role == Role::Assistant).count();
         let mut out = ChatResponse { model: "mock".into(), usage: Usage::default(), ..Default::default() };
-        if already_acted {
-            let call = ToolCall { id: "mock_done".into(), name: "done".into(), arguments: json!({"summary": "Done (offline demo brain)."}) };
+        let steps = split_steps(&task);
+        let planned: Vec<&String> = steps.iter().filter(|s| plan_step(s, "", 0).is_some() || is_click(s)).collect();
+        if round > 0 && round >= planned.len() {
+            let call = ToolCall { id: "mock_done".into(), name: "done".into(), arguments: json!({"summary": format!("Done: {task} (offline demo brain).")}) };
             on_event(StreamEvent::ToolCall(call.clone()));
             out.tool_calls.push(call);
             return Ok(out);
         }
-        let steps = split_steps(&task);
-        for (i, s) in steps.iter().enumerate() {
-            if let Some(c) = plan_step(s, &snapshot, i) {
-                tokio::time::sleep(std::time::Duration::from_millis(60)).await;
-                on_event(StreamEvent::ToolCall(c.clone()));
-                out.tool_calls.push(c);
-            }
+        if let Some(c) = planned.get(round).and_then(|s| plan_step(s, &snapshot, round)) {
+            tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+            on_event(StreamEvent::ToolCall(c.clone()));
+            out.tool_calls.push(c);
         }
         if out.tool_calls.is_empty() {
             let t = "I'm the offline demo brain, so I only understand simple steps like \"open Safari\", \
@@ -148,20 +152,34 @@ mod tests {
         }
     }
 
+    fn after(mut r: ChatRequest, rounds: usize) -> ChatRequest {
+        for _ in 0..rounds {
+            r.messages.push(Message::assistant(None, vec![]));
+        }
+        r
+    }
+
     #[tokio::test]
-    async fn plans_simple_steps() {
+    async fn plans_one_step_per_round() {
         let snap = "App: Mail | Window: Inbox\n[1] Button \"New Message\"\n[2] TextField \"Search\"\n";
-        let r = MockBrain.chat(req("open Mail, then click new message, then type hello", snap), &|_| {}).await.unwrap();
-        let names: Vec<_> = r.tool_calls.iter().map(|c| c.name.as_str()).collect();
-        assert_eq!(names, vec!["open_app", "press", "type_text"]);
-        assert_eq!(r.tool_calls[1].arguments["id"], 1);
+        let task = "open Mail, then click new message, then type hello";
+        let mut names = vec![];
+        for round in 0..4 {
+            let r = MockBrain.chat(after(req(task, snap), round), &|_| {}).await.unwrap();
+            names.push(r.tool_calls[0].name.clone());
+            if round == 1 {
+                assert_eq!(r.tool_calls[0].arguments["id"], 1);
+            }
+        }
+        assert_eq!(names, vec!["open_app", "press", "type_text", "done"]);
     }
 
     #[tokio::test]
     async fn urls_and_keys() {
         let r = MockBrain.chat(req("go to example.com then press cmd+l", ""), &|_| {}).await.unwrap();
         assert_eq!(r.tool_calls[0].arguments["url"], "https://example.com");
-        assert_eq!(r.tool_calls[1].arguments["combo"], "cmd+l");
+        let r = MockBrain.chat(after(req("go to example.com then press cmd+l", ""), 1), &|_| {}).await.unwrap();
+        assert_eq!(r.tool_calls[0].arguments["combo"], "cmd+l");
     }
 
     #[tokio::test]

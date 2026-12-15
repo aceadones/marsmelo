@@ -64,11 +64,9 @@ const RISKY_WORDS: &[&str] = &[
 pub fn risk(tool: &str, args: &Value, label: Option<&str>) -> Option<String> {
     let label_l = label.unwrap_or("").to_lowercase();
     let word_hit = |s: &str| {
-        RISKY_WORDS.iter().find(|w| {
-            s.split(|c: char| !c.is_alphanumeric() && c != ' ')
-                .any(|part| part.trim() == **w || part.trim().starts_with(&format!("{w} ")))
-                || s == **w
-        })
+        let words: Vec<&str> = s.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
+        let joined = format!(" {} ", words.join(" "));
+        RISKY_WORDS.iter().find(|w| joined.contains(&format!(" {w} ")))
     };
     match tool {
         "press" | "click" => word_hit(&label_l).map(|w| format!("This will {w}: \"{}\"", label.unwrap_or(""))),

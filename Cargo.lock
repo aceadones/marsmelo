@@ -836,8 +836,11 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "mm-ax",
+ "mm-core",
  "mm-input",
+ "mm-mcp",
  "serde_json",
+ "tokio",
 ]
 
 [[package]]
