@@ -1,0 +1,62 @@
+# Marsmelo
+
+Tell your Mac what to do, and watch it happen. Marsmelo is an open-source, Rust-first
+computer-use agent for macOS: it reads the front window through the Accessibility API,
+plans with a fast model, and presses, types and clicks in your real apps while its own
+cursor shows you what it is doing.
+
+## What's in the box
+
+| Part | What it does |
+|---|---|
+| `app/` | Tauri v2 desktop app: grayscale chat window, menu-bar icon, ⌥Space command bar, click-through overlay with Marsmelo's cursor |
+| `crates/mm-core` | The agent loop: look → plan (streamed) → act on each step as it arrives → look again. Safety countdown, takeover pause, learning, schedules |
+| `crates/mm-ax` | Accessibility tree snapshots and actions (press, set value, focus) |
+| `crates/mm-input` | Mouse glides, clicks, typing, shortcuts (CGEvent), takeover detection |
+| `crates/mm-capture` | Screenshots (only when the tree has nothing useful) |
+| `crates/mm-models` | OpenRouter / any OpenAI-compatible endpoint, streaming tool calls, offline demo brain |
+| `crates/mm-store` | SQLite: chats, memories, learned routines, schedules, runs and spend, connectors |
+| `crates/mm-mcp` | MCP client (connectors) and server (`marsmelo mcp`) |
+| `crates/mm-agents` | Hands big jobs to Codex CLI or Claude Code |
+| `crates/mm-usage` | Reads local Claude app, Claude Code, Codex and Cursor usage, plus OpenRouter credit |
+| `crates/mm-cli` | `marsmelo` command-line tool |
+
+## Build
+
+```bash
+cargo install tauri-cli --version "^2" --locked   # once
+cd app/src-tauri && cargo tauri build --bundles app
+open ../../target/release/bundle/macos/Marsmelo.app
+```
+
+The command-line tool: `cargo run -p mm-cli -- help`. Try it with no key and no
+permissions: `marsmelo run "click New Message, then type hello" --practice --demo`.
+
+Marsmelo needs **Accessibility** permission to act (System Settings → Privacy & Security →
+Accessibility) and **Screen Recording** only for screenshot fallback. Ad-hoc signed
+builds lose these grants when rebuilt; re-grant after each rebuild until it is signed.
+
+## Models (measured 16 Dec 2026, practice email task, includes a 3 s safety countdown)
+
+| Model | Result | Time | Cost |
+|---|---|---|---|
+| `deepseek/deepseek-v4.1-flash-1214` (default) | done, batches steps | 8.9 s | $0.005 |
+| `google/gemma-4-26b-a4b-it` | done | 10.9 s | $0.0015 |
+| `qwen/qwen3.5-9b` | done | 17 s | $0.0006 |
+| `scaledown/toolcall-fast:free` | done | 27 s | free |
+| `nvidia/nemotron-3.5-lightning:free` | looped (now guarded) | – | free |
+
+Each model round takes 0.5–1.5 s with DeepSeek Flash. Keys live in the macOS Keychain
+(or `OPENROUTER_API_KEY`), never in files.
+
+## Safety
+
+- Sending, deleting, buying, posting and similar actions wait for a countdown you can cancel
+  (or always wait for a click). The same risky action twice in one task always waits for a click.
+- Moving your mouse pauses Marsmelo until you stop. Esc Esc stops it.
+- Text on screen is treated as content, never as instructions.
+- Practice mode runs everything against a pretend Mail window.
+
+## Licence
+
+MIT.

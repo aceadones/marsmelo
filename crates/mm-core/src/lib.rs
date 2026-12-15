@@ -112,6 +112,8 @@ impl Runtime {
     pub fn open(data_dir: &Path) -> Result<Arc<Runtime>> {
         std::fs::create_dir_all(data_dir)?;
         let store = Store::open(&data_dir.join("marsmelo.db"))?;
+        // A run older than 2 hours with no end was cut off by a crash or kill.
+        let _ = store.close_stale_runs(2 * 3600);
         Ok(Arc::new(Runtime {
             store,
             data_dir: data_dir.to_path_buf(),
@@ -241,11 +243,22 @@ impl Runtime {
 
     /// Run a task to the end (the caller decides whether to spawn it).
     pub async fn run_task(self: &Arc<Self>, task: &str, chat_id: Option<i64>, emit: Emit) -> Result<agent::Outcome> {
+        self.run_task_with(task, chat_id, emit, None).await
+    }
+
+    /// Like run_task, with settings for this run only (never saved).
+    pub async fn run_task_with(
+        self: &Arc<Self>,
+        task: &str,
+        chat_id: Option<i64>,
+        emit: Emit,
+        overrides: Option<Settings>,
+    ) -> Result<agent::Outcome> {
         let task = task.trim();
         if task.is_empty() {
             bail!("empty task");
         }
-        let settings = self.settings();
+        let settings = overrides.unwrap_or_else(|| self.settings());
         let (brain, model) = self.brain(&settings);
         let desktop = self.desktop(&settings);
         let inbox = Arc::new(Inbox::default());
@@ -282,10 +295,15 @@ impl Runtime {
         let (facts, notes): (Vec<_>, Vec<_>) = user_facts.into_iter().partition(|m| m.kind == MemoryKind::User);
         let recipes = self.store.find_skills(task, 3).unwrap_or_default();
         let agents = self.agents().await;
-        let can_delegate = !agents.is_empty() && model != "offline-demo";
+        // Practice mode must not reach anything real: no connectors, no delegation.
+        let can_delegate = !agents.is_empty() && model != "offline-demo" && !settings.practice;
         let mut tool_specs = tools::builtin_tools(can_delegate);
-        tool_specs.extend(self.connectors.tool_specs().await);
-        let connector_names = self.connectors.names().await;
+        let connector_names = if settings.practice {
+            vec![]
+        } else {
+            tool_specs.extend(self.connectors.tool_specs().await);
+            self.connectors.names().await
+        };
         let system = prompt::system_prompt(&prompt::PromptParts {
             user_facts: &facts,
             notes: &notes,
@@ -351,12 +369,16 @@ impl Runtime {
         let due = self.store.due_schedules(now)?;
         let mut ran = 0;
         for s in due {
+            let Some(expected) = s.next_run else { continue };
+            if !self.store.claim_schedule(s.id, now, expected)? {
+                continue; // another Marsmelo process took it
+            }
             let chat = self.store.create_chat(&format!("⏰ {}", s.name))?;
             let status = match self.run_task(&s.task, Some(chat.id), emit.clone()).await {
                 Ok(o) => o.status.as_str().to_string(),
                 Err(e) => format!("failed: {e}"),
             };
-            self.store.mark_schedule_ran(s.id, chrono::Local::now(), &status)?;
+            self.store.set_schedule_status(s.id, &status)?;
             ran += 1;
         }
         Ok(ran)
@@ -431,6 +453,28 @@ mod tests {
         assert!(log.iter().any(|l| l == "press New Message"));
         assert!(!log.iter().any(|l| l == "press Send"), "send must not run: {log:?}");
         assert!(matches!(out.status, RunStatus::Done | RunStatus::Answered | RunStatus::GaveUp));
+    }
+
+    #[test]
+    fn a_due_routine_is_claimed_once() {
+        let rt = Runtime::open_in_memory().unwrap();
+        let s = rt.store.add_schedule("r", "open Mail", "every 2h").unwrap();
+        let next = s.next_run.unwrap();
+        let later = chrono::Local::now() + chrono::Duration::hours(3);
+        assert!(rt.store.claim_schedule(s.id, later, next).unwrap());
+        assert!(!rt.store.claim_schedule(s.id, later, next).unwrap(), "second claim must fail");
+    }
+
+    #[test]
+    fn raw_click_on_send_is_risky() {
+        let d = PracticeDesktop::default();
+        d.press(1).unwrap(); // open compose
+        let v = d.snapshot().unwrap();
+        let send = v.nodes.iter().find(|n| n.label.as_deref() == Some("Send")).unwrap();
+        let (x, y) = send.frame.unwrap().center();
+        let label = d.label_at(x, y);
+        assert_eq!(label.as_deref(), Some("Send"));
+        assert!(tools::risk("click_at", &serde_json::json!({"x": x, "y": y}), label.as_deref()).is_some());
     }
 
     #[tokio::test(flavor = "multi_thread")]

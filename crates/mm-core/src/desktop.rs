@@ -55,6 +55,10 @@ pub trait Desktop: Send + Sync {
     fn reset_takeover(&self);
     /// JPEG data URL of the front window (or screen), with the screen rect.
     fn screenshot(&self) -> Result<(String, Rect, (u32, u32))>;
+    /// Label of whatever is at a screen point (for safety checks on raw clicks).
+    fn label_at(&self, _x: f64, _y: f64) -> Option<String> {
+        None
+    }
 }
 
 /// Permissions Marsmelo needs.
@@ -188,6 +192,10 @@ impl Desktop for MacDesktop {
 
     fn mouse(&self) -> Option<(f64, f64)> {
         mm_input::mouse_location().ok()
+    }
+
+    fn label_at(&self, x: f64, y: f64) -> Option<String> {
+        mm_ax::element_at(x, y).and_then(|(_, l)| l)
     }
 
     fn user_moved(&self) -> bool {
@@ -404,6 +412,14 @@ impl Desktop for PracticeDesktop {
         }
         self.state.lock().unwrap().mouse = (x, y);
         Ok(())
+    }
+
+    fn label_at(&self, x: f64, y: f64) -> Option<String> {
+        let s = self.state.lock().unwrap();
+        self.nodes(&s)
+            .into_iter()
+            .find(|n| n.frame.is_some_and(|f| x >= f.x && x <= f.x + f.w && y >= f.y && y <= f.y + f.h))
+            .and_then(|n| n.label)
     }
 
     fn click(&self, x: f64, y: f64, _b: Button, _c: u32) -> Result<()> {

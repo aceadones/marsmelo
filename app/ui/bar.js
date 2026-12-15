@@ -90,7 +90,7 @@ listen('mm',e=>{
       Object.assign(s,{label:p.label,status:p.status});
       if(p.status==='running')st.label=p.label;
       break;}
-    case 'confirm':st.confirm={id:p.id,reason:p.reason,seconds:p.seconds,auto:!alwaysAsk};break;
+    case 'confirm':st.confirm={id:p.id,reason:p.reason,seconds:p.seconds,auto:!(p.needs_click??alwaysAsk)};break;
     case 'confirm_resolved':st.confirm=null;break;
     case 'ask_user':st.ask=p.question;break;
     case 'paused':st.paused=p.reason||'paused';break;

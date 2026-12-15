@@ -175,8 +175,17 @@ fn emitter(app: &AppHandle) -> mm_core::agent::Emit {
 fn spawn_run(app: AppHandle, rt: Arc<Runtime>, task: String, chat_id: Option<i64>) {
     let emit = emitter(&app);
     tauri::async_runtime::spawn(async move {
-        if let Err(e) = rt.run_task(&task, chat_id, emit).await {
-            let _ = app.emit("mm-error", format!("{e:#}"));
+        if let Err(e) = rt.run_task(&task, chat_id, emit.clone()).await {
+            let msg = format!("{e:#}");
+            let _ = app.emit("mm-error", &msg);
+            emit(Event::Finished {
+                run_id: 0,
+                status: mm_core::events::RunStatus::Failed,
+                summary: msg,
+                steps: 0,
+                cost_usd: 0.0,
+                ms: 0,
+            });
         }
     });
 }

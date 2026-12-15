@@ -356,6 +356,9 @@ impl Store {
     // ---------- schedules ----------
 
     pub fn add_schedule(&self, name: &str, task: &str, spec: &str) -> Result<Schedule> {
+        if task.trim().is_empty() {
+            bail!("a routine needs something to do");
+        }
         let parsed = schedule::parse(spec)?;
         let now = Local::now();
         let next = schedule::next_after(&parsed, now);
@@ -405,6 +408,40 @@ impl Store {
         ))?;
         let rows = st.query_map([now.timestamp()], schedule_row)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Atomically take a due occurrence so two tickers never run it twice.
+    /// Moves next_run forward (or disables a one-shot) only if it still equals
+    /// `expected_next`. Returns false if someone else claimed it first.
+    pub fn claim_schedule(&self, id: i64, now: DateTime<Local>, expected_next: i64) -> Result<bool> {
+        let c = self.lock();
+        let s = get_schedule(&c, id)?;
+        let spec = schedule::parse(&s.spec)?;
+        let n = match schedule::next_after(&spec, now) {
+            Some(next) => c.execute(
+                "UPDATE schedules SET last_run=?2,last_status='running',next_run=?3 WHERE id=?1 AND next_run=?4",
+                params![id, now.timestamp(), next.timestamp(), expected_next],
+            )?,
+            None => c.execute(
+                "UPDATE schedules SET last_run=?2,last_status='running',next_run=NULL,enabled=0 WHERE id=?1 AND next_run=?3",
+                params![id, now.timestamp(), expected_next],
+            )?,
+        };
+        Ok(n == 1)
+    }
+
+    pub fn set_schedule_status(&self, id: i64, status: &str) -> Result<()> {
+        self.lock().execute("UPDATE schedules SET last_status=?2 WHERE id=?1", params![id, status])?;
+        Ok(())
+    }
+
+    /// Runs left "running" by a crash are marked interrupted.
+    pub fn close_stale_runs(&self, older_than_secs: i64) -> Result<usize> {
+        let cutoff = chrono::Local::now().timestamp() - older_than_secs;
+        Ok(self.lock().execute(
+            "UPDATE runs SET status='interrupted', finished_at=started_at WHERE finished_at IS NULL AND started_at < ?1",
+            [cutoff],
+        )?)
     }
 
     pub fn mark_schedule_ran(&self, id: i64, now: DateTime<Local>, status: &str) -> Result<()> {

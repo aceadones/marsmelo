@@ -37,14 +37,21 @@ pub async fn serve<H: ToolHandler, R: AsyncRead + Unpin + Send, W: AsyncWrite + 
                 continue;
             }
         };
-        let Some(method) = msg.get("method").and_then(|m| m.as_str()) else { continue };
+        let Some(method) = msg.get("method").and_then(|m| m.as_str()) else {
+            if let Some(id) = msg.get("id").filter(|_| msg.get("result").is_none() && msg.get("error").is_none()) {
+                send(&mut writer, &error(id, -32600, "Invalid request: missing method")).await?;
+            }
+            continue;
+        };
         let Some(id) = msg.get("id").cloned() else { continue }; // notification
         let params = msg.get("params").cloned().unwrap_or(Value::Null);
         let reply = match method {
             "initialize" => {
+                const SUPPORTED: &[&str] = &["2024-11-05", "2025-03-26", "2025-06-18"];
                 let pv = params
                     .get("protocolVersion")
                     .and_then(|v| v.as_str())
+                    .filter(|v| SUPPORTED.contains(v))
                     .unwrap_or(PROTOCOL_VERSION);
                 ok(&id, json!({
                     "protocolVersion": pv,

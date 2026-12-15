@@ -240,7 +240,7 @@ document.addEventListener('toggle',e=>{const d=e.target;if(d.classList&&d.classL
 
 function blockAdd(node){const R=S.R;runEl();$('.rc-block',R.el).appendChild(node);const sc=$('#scroller');if(sc&&sc.scrollHeight-sc.scrollTop-sc.clientHeight<260)requestAnimationFrame(()=>sc.scrollTop=sc.scrollHeight);}
 function showConfirm(p){
-  const R=S.R;const auto=!S.settings.always_ask;
+  const R=S.R;const auto=!(p.needs_click??S.settings.always_ask);
   const d=document.createElement('div');d.className='confirm';d.dataset.id=p.id;
   d.innerHTML=`<div class="lead">${auto?'Going ahead in '+p.seconds+'s':'Needs your approval'}</div><div class="why">${esc(p.reason)}</div>${auto?`<div class="c-bar"><i style="animation-duration:${p.seconds}s"></i></div>`:''}<div class="c-actions"><button class="btn sm primary" data-act="approve" data-id="${p.id}">${auto?'Do it now':'Approve'}</button><button class="btn sm" data-act="cancel" data-id="${p.id}">Cancel</button></div>`;
   R.confirmEl=d;blockAdd(d);

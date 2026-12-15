@@ -513,7 +513,12 @@ pub fn raise_window(el: &Element) -> Result<()> {
 pub fn element_at(x: f64, y: f64) -> Option<(String, Option<String>)> {
     let sys = Element::system_wide();
     let el = sys.element_at(x, y)?;
-    Some((el.attr_string("AXRole").unwrap_or_default(), el.attr_string("AXTitle")))
+    let label = el
+        .attr_string("AXTitle")
+        .filter(|s| !s.is_empty())
+        .or_else(|| el.attr_string("AXDescription").filter(|s| !s.is_empty()))
+        .or_else(|| el.attr_string("AXHelp").filter(|s| !s.is_empty()));
+    Some((el.attr_string("AXRole").unwrap_or_default(), label))
 }
 
 #[allow(dead_code)]
