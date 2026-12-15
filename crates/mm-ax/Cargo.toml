@@ -1,0 +1,12 @@
+[package]
+name = "mm-ax"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+anyhow = "1.0.105"
+core-foundation = "0.10.1"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
