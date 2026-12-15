@@ -31,14 +31,30 @@ const ago = ts => { if (!ts) return ''; const d = Date.now() / 1000 - ts; if (d 
 const greet = () => { const h = new Date().getHours(); return h < 5 ? 'Good evening' : h < 12 ? 'Good morning' : h < 18 ? 'Good afternoon' : 'Good evening'; };
 
 /* ---------- pairing ---------- */
-function parseFragment() {
-  const h = location.hash.replace(/^#/, '');
-  if (!h) return null;
-  const p = new URLSearchParams(h), r = p.get('r'), k = p.get('k');
+// The Android app (Tauri) is not served by the relay, so it keeps the relay address (u) from the pairing link.
+const IN_APP = !!window.__TAURI_INTERNALS__;
+function parseFrag(h, base) {
+  const p = new URLSearchParams(String(h).replace(/^#/, '')), r = p.get('r'), k = p.get('k');
   if (!r || !k || !/^[A-Za-z0-9_-]{32,128}$/.test(r)) return null;
   try { if (C.unb64url(k).length !== 32) return null; } catch (e) { return null; }
-  return { r, k };
+  const out = { r, k };
+  const u = p.get('u') || base;
+  if (u) { const o = relayBase(u); if (o) out.u = o; }
+  return out;
 }
+// Normalise a relay address to scheme://host[:port][/prefix]; only http(s) is accepted.
+function relayBase(u) {
+  try { const x = new URL(/^[a-z][a-z0-9+.-]*:/i.test(u) ? u : 'https://' + u); if (!/^https?:$/.test(x.protocol)) return ''; return x.origin + x.pathname.replace(/\/+$/, ''); } catch (e) { return ''; }
+}
+// Accepts <relay>/#r=..&k=.., marsmelo://pair#r=..&k=..&u=<relay>, or a bare "r=..&k=..".
+function parseLink(text) {
+  text = String(text || '').trim();
+  const i = text.indexOf('#');
+  if (i < 0) return /(^|&)r=/.test(text) ? parseFrag(text) : null;
+  const head = text.slice(0, i);
+  return parseFrag(text.slice(i + 1), /^https?:/i.test(head) ? head : '');
+}
+function parseFragment() { return location.hash ? parseFrag(location.hash) : null; }
 function loadPair() {
   const fromLink = parseFragment();
   if (location.hash) history.replaceState(null, '', location.pathname + location.search); // the secret never stays in the address bar
@@ -50,7 +66,8 @@ function forget() { localStorage.removeItem(LS); location.reload(); }
 /* ---------- connection ---------- */
 async function connect() {
   clearTimeout(connect.t);
-  const url = (location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws?room=' + encodeURIComponent(pair.r) + '&role=phone';
+  const base = pair.u ? pair.u.replace(/^http/, 'ws') : (location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host;
+  const url = base + '/ws?room=' + encodeURIComponent(pair.r) + '&role=phone';
   S.conn = 'connecting'; paintTop();
   let sock;
   try { sock = new WebSocket(url); } catch (e) { return retry(); }
@@ -186,6 +203,16 @@ function viewRun() {
     ${R.fin ? '<div class="after"><button class="btn" data-act="home">Done</button></div>' : ''}`;
 }
 function viewUnpaired() {
+  if (IN_APP) return `<div class="hero"><img src="icon-192.png" alt="" width="72" height="72"><h1>Marsmelo Remote</h1><p>Pair with your Mac.</p></div>
+    <div class="card"><ol class="how">
+      <li><span>On your Mac open <b>Marsmelo</b>, then <b>Settings</b> and <b>Phone</b>.</span></li>
+      <li><span>Tap <b>Scan QR</b> and point the camera at the code, or paste the pairing link below.</span></li>
+    </ol></div>
+    <form class="card" id="pair-form" style="padding:14px 18px;margin-top:14px;display:grid;gap:10px">
+      <input id="pair-in" placeholder="Paste pairing link" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="Pairing link" style="width:100%;box-sizing:border-box;padding:12px;border-radius:12px;border:1px solid var(--line,#8884);background:transparent;color:inherit;font:inherit">
+      <div style="display:flex;gap:10px"><button class="btn primary" type="submit">Pair</button><button class="btn" type="button" data-act="scan">Scan QR</button></div>
+    </form>
+    <p class="fine">Everything you type is encrypted on this phone and only your Mac can read it.</p>`;
   return `<div class="hero"><img src="icon-192.png" alt="" width="72" height="72"><h1>Marsmelo</h1><p>Control your Mac from here.</p></div>
     <div class="card"><ol class="how">
       <li><span>On your Mac open <b>Marsmelo</b>, then <b>Settings</b> and <b>Phone</b>.</span></li>
@@ -278,11 +305,29 @@ document.addEventListener('click', e => {
     case 'approve': send({ type: 'control', c: { type: 'approve', id } }); break;
     case 'cancel': send({ type: 'control', c: { type: 'cancel', id } }); break;
     case 'forget': forget(); break;
+    case 'scan': scanQR(); break;
     case 'install': if (S.install) { S.install.prompt(); S.install = null; closeSheet(); } break;
     case 'close': closeSheet(); break;
   }
 });
+function applyLink(text) {
+  const p = parseLink(text);
+  if (!p) { toast('That is not a Marsmelo pairing link', true); return; }
+  if (!p.u) { toast('This link has no relay address. Copy the full link from your Mac.', true); return; }
+  localStorage.setItem(LS, JSON.stringify(p)); location.reload();
+}
+async function scanQR() {
+  const bs = window.__TAURI__ && window.__TAURI__.barcodeScanner;
+  if (!bs) { toast('Scanner not available, paste the link instead', true); return; }
+  try {
+    let perm = await bs.checkPermissions(); if (perm !== 'granted') perm = await bs.requestPermissions();
+    if (perm !== 'granted') { toast('Camera permission denied, paste the link instead', true); return; }
+    const r = await bs.scan({ windowed: false, formats: [bs.Format.QRCode] });
+    applyLink(r.content);
+  } catch (e) { if (!/cancel/i.test(String(e))) toast('Scan failed: ' + (e && e.message || e), true); }
+}
 document.addEventListener('submit', async e => {
+  if (e.target.id === 'pair-form') { e.preventDefault(); applyLink($('#pair-in').value); return; }
   if (e.target.id === 'composer') { e.preventDefault(); submitComposer(); }
   if (e.target.id === 'ask-form') {
     e.preventDefault(); const i = $('#ask-in'), text = i.value.trim(); if (!text) return;
@@ -328,9 +373,9 @@ function mountGoogle() {
 
 /* ---------- start ---------- */
 (async function init() {
-  if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+  if (!IN_APP && 'serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
   pair = loadPair();
-  if (pair) { key = await C.deriveKey(C.unb64url(pair.k)); connect(); } else probeGoogle();
+  if (pair) { key = await C.deriveKey(C.unb64url(pair.k)); connect(); } else if (!IN_APP) probeGoogle();
   render();
 })();
 })();

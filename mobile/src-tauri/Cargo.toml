@@ -1,0 +1,19 @@
+[package]
+name = "marsmelo-remote"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Marsmelo Remote: control your Mac from your Android phone"
+
+[lib]
+name = "marsmelo_remote_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2.13", features = [] }
+
+[target.'cfg(any(target_os = "android", target_os = "ios"))'.dependencies]
+tauri-plugin-barcode-scanner = "2"

@@ -5,3 +5,4 @@ node_modules/
 /app/src-tauri/gen/
 /dist/
 .env
+/mobile/ui/
