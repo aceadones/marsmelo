@@ -274,3 +274,7 @@ kbd{font:11px var(--font);color:var(--text-3);letter-spacing:.04em}
 .model-row .nm b{font-weight:500;color:var(--text);display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .model-row .nm small{color:var(--text-3);font-size:11.5px;display:block;overflow:hidden;text-overflow:ellipsis}
 .model-list{max-height:380px;overflow-y:auto;margin:10px -12px 0}
+
+/* ---------- phone pairing ---------- */
+.qr{background:#fff;border-radius:16px;padding:10px;line-height:0;border:1px solid var(--border);box-shadow:var(--shadow-s)}
+.qr svg{width:188px;height:188px}

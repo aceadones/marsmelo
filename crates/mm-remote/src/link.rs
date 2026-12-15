@@ -139,10 +139,10 @@ impl Shared {
         }
         g.0.push_back(id.to_string());
         g.1.insert(id.to_string());
-        if g.0.len() > SEEN_MAX {
-            if let Some(old) = g.0.pop_front() {
-                g.1.remove(&old);
-            }
+        if g.0.len() > SEEN_MAX
+            && let Some(old) = g.0.pop_front()
+        {
+            g.1.remove(&old);
         }
         true
     }
@@ -154,15 +154,12 @@ async fn run(rt: Arc<Runtime>, url: String, pairing: Pairing, emit: Emit, status
     let mut events = rt.subscribe();
     let mut backoff = Duration::from_secs(1);
     loop {
-        match tokio_tungstenite::connect_async(url.as_str()).await {
-            Ok((ws, _)) => {
-                backoff = Duration::from_secs(1);
-                status.connected.store(true, Ordering::Relaxed);
-                session(ws, &key, &shared, &mut events, &status).await;
-                status.connected.store(false, Ordering::Relaxed);
-                status.phones.store(0, Ordering::Relaxed);
-            }
-            Err(_) => {}
+        if let Ok((ws, _)) = tokio_tungstenite::connect_async(url.as_str()).await {
+            backoff = Duration::from_secs(1);
+            status.connected.store(true, Ordering::Relaxed);
+            session(ws, &key, &shared, &mut events, &status).await;
+            status.connected.store(false, Ordering::Relaxed);
+            status.phones.store(0, Ordering::Relaxed);
         }
         // Back off, but keep recording events so a late phone can catch up.
         let sleep = tokio::time::sleep(backoff);
@@ -170,7 +167,7 @@ async fn run(rt: Arc<Runtime>, url: String, pairing: Pairing, emit: Emit, status
         loop {
             tokio::select! {
                 _ = &mut sleep => break,
-                ev = events.recv() => if let Ok(e) = ev { if let Some(v) = event_for_phone(&e) { shared.record(&v); } },
+                ev = events.recv() => if let Ok(e) = ev && let Some(v) = event_for_phone(&e) { shared.record(&v); },
             }
         }
         backoff = (backoff * 2).min(Duration::from_secs(30));
@@ -195,15 +192,15 @@ async fn session(ws: Ws, key: &[u8; 32], shared: &Arc<Shared>, events: &mut broa
                         let t = t.as_str();
                         if t.starts_with('{') {
                             // A note from the relay itself (who is connected).
-                            if let Ok(v) = serde_json::from_str::<Value>(t) {
-                                if v["relay"] == "peers" {
-                                    status.phones.store(v["phones"].as_u64().unwrap_or(0) as usize, Ordering::Relaxed);
-                                }
+                            if let Ok(v) = serde_json::from_str::<Value>(t)
+                                && v["relay"] == "peers"
+                            {
+                                status.phones.store(v["phones"].as_u64().unwrap_or(0) as usize, Ordering::Relaxed);
                             }
-                        } else if let Ok(plain) = open(key, AAD_PHONE_TO_MAC, t) {
-                            if let Ok(v) = serde_json::from_slice::<Value>(&plain) {
-                                handle(shared, v, &otx);
-                            }
+                        } else if let Ok(plain) = open(key, AAD_PHONE_TO_MAC, t)
+                            && let Ok(v) = serde_json::from_slice::<Value>(&plain)
+                        {
+                            handle(shared, v, &otx);
                         }
                     }
                     Message::Close(_) => break,
@@ -214,11 +211,9 @@ async fn session(ws: Ws, key: &[u8; 32], shared: &Arc<Shared>, events: &mut broa
                 if sink.send(Message::Text(seal(key, AAD_MAC_TO_PHONE, v.to_string().as_bytes()).into())).await.is_err() { break; }
             }
             ev = events.recv() => {
-                if let Ok(e) = ev {
-                    if let Some(v) = event_for_phone(&e) {
-                        shared.record(&v);
-                        if sink.send(Message::Text(seal(key, AAD_MAC_TO_PHONE, v.to_string().as_bytes()).into())).await.is_err() { break; }
-                    }
+                if let Ok(e) = ev && let Some(v) = event_for_phone(&e) {
+                    shared.record(&v);
+                    if sink.send(Message::Text(seal(key, AAD_MAC_TO_PHONE, v.to_string().as_bytes()).into())).await.is_err() { break; }
                 }
             }
             _ = keepalive.tick() => {
@@ -323,10 +318,10 @@ fn handle(sh: &Arc<Shared>, msg: Value, out: &mpsc::UnboundedSender<Value>) {
             // Keep one frame well under the relay's 256 KB limit.
             if let Some(a) = v.as_array_mut() {
                 for m in a {
-                    if let Some(c) = m["content"].as_str() {
-                        if c.chars().count() > 4000 {
-                            m["content"] = json!(c.chars().take(4000).collect::<String>() + "…");
-                        }
+                    if let Some(c) = m["content"].as_str()
+                        && c.chars().count() > 4000
+                    {
+                        m["content"] = json!(c.chars().take(4000).collect::<String>() + "…");
                     }
                 }
             }

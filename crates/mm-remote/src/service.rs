@@ -27,6 +27,7 @@ struct Inner {
     /// What the running pieces were started with.
     running_with: Option<(String, bool)>,
     note: Option<String>,
+    pairing: Option<crate::Pairing>,
 }
 
 pub struct RemoteService {
@@ -99,26 +100,33 @@ impl RemoteService {
     pub async fn apply(&self, s: &Settings) {
         let mut g = self.inner.lock().await;
         let want = s.remote_enabled.then(|| (s.relay_url.clone(), s.relay_embedded));
-        if g.running_with == want && (want.is_none() || g.link.is_some()) {
+        if g.running_with == want {
             return;
         }
         g.link = None;
         g.local = None;
         g.note = None;
-        g.running_with = None;
+        g.pairing = None;
+        g.running_with = want.clone();
         let Some((relay_url, embedded)) = want else { return };
 
         let pairing = match self.store.load_or_create() {
-            Ok(p) => p,
+            Ok(p) => {
+                g.pairing = Some(p.clone());
+                p
+            }
             Err(e) => {
                 g.note = Some(format!("{e:#}"));
                 return;
             }
         };
         let mac_url = if embedded {
-            let port = if is_loopback(&relay_url) { url_port(&relay_url).unwrap_or(DEFAULT_PORT) } else { DEFAULT_PORT };
+            let mut port = if is_loopback(&relay_url) { url_port(&relay_url).unwrap_or(DEFAULT_PORT) } else { DEFAULT_PORT };
             match serve_local(port).await {
-                Ok(l) => g.local = Some(l),
+                Ok(l) => {
+                    port = l.addr.port();
+                    g.local = Some(l);
+                }
                 Err(e) => g.note = Some(format!("Could not start the relay on port {port} ({e}). If another relay is already there, Marsmelo will use it.")),
             }
             // The Mac always talks to its own relay directly, even when phones come in through a tunnel.
@@ -127,7 +135,6 @@ impl RemoteService {
             relay_url.clone()
         };
         g.link = Some(RemoteLink::start_with(self.rt.clone(), &mac_url, pairing, self.emit.clone()));
-        g.running_with = Some((relay_url, embedded));
     }
 
     pub async fn status(&self, s: &Settings) -> RemoteStatus {
@@ -140,7 +147,7 @@ impl RemoteService {
             st.connected = l.status.connected();
             st.phones = l.status.phones();
         }
-        if let Ok(p) = self.store.load_or_create() {
+        if let Some(p) = &g.pairing {
             let lan = if s.relay_embedded { lan_ip() } else { None };
             let link = p.link(&phone_facing_url(&s.relay_url, lan.as_deref()));
             st.qr_svg = qr_svg(&link);
@@ -181,6 +188,54 @@ mod tests {
         assert_eq!(url_port("https://example.com"), None);
         assert!(is_loopback("http://localhost:1"));
         assert!(!is_loopback("http://192.168.1.2:1"));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn service_follows_the_settings() {
+        use crate::MemoryStore;
+        let rt = Runtime::open_in_memory().unwrap();
+        let svc = RemoteService::new(rt.clone(), Arc::new(|_| {}), Arc::new(MemoryStore::default()));
+        let mut s = rt.settings();
+
+        // Off by default: nothing runs, nothing is shown.
+        let st = svc.status(&s).await;
+        assert!(!st.enabled && !st.connected && st.pairing_link.is_none());
+
+        // On with the embedded relay (port 0 = any free port): connects to itself.
+        s.remote_enabled = true;
+        s.relay_url = "http://127.0.0.1:0".into();
+        svc.apply(&s).await;
+        let mut st = svc.status(&s).await;
+        for _ in 0..60 {
+            if st.connected {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            st = svc.status(&s).await;
+        }
+        assert!(st.connected, "{st:?}");
+        let first = st.pairing_link.clone().unwrap();
+        assert!(first.contains("/#r=") && first.contains("&k="));
+        assert!(st.qr_svg.unwrap().contains("<svg"));
+
+        // A new pairing changes the link and reconnects.
+        svc.reset_pairing(&s).await.unwrap();
+        let mut st = svc.status(&s).await;
+        for _ in 0..60 {
+            if st.connected {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            st = svc.status(&s).await;
+        }
+        assert_ne!(st.pairing_link.unwrap(), first);
+        assert!(st.connected);
+
+        // Switching it off disconnects.
+        s.remote_enabled = false;
+        svc.apply(&s).await;
+        let st = svc.status(&s).await;
+        assert!(!st.enabled && !st.connected && st.pairing_link.is_none());
     }
 
     #[test]

@@ -66,10 +66,10 @@ pub struct KeychainStore;
 
 impl PairingStore for KeychainStore {
     fn load_or_create(&self) -> Result<Pairing> {
-        if let Ok(bytes) = security_framework::passwords::get_generic_password(SERVICE, ACCOUNT) {
-            if let Ok(p) = Pairing::from_json(&String::from_utf8_lossy(&bytes)) {
-                return Ok(p);
-            }
+        if let Ok(bytes) = security_framework::passwords::get_generic_password(SERVICE, ACCOUNT)
+            && let Ok(p) = Pairing::from_json(&String::from_utf8_lossy(&bytes))
+        {
+            return Ok(p);
         }
         self.reset()
     }

@@ -2370,6 +2370,7 @@ dependencies = [
  "mm-core",
  "mm-mcp",
  "mm-models",
+ "mm-remote",
  "serde",
  "serde_json",
  "tauri",

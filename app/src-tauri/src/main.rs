@@ -14,6 +14,14 @@ use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 
 struct AppState {
     rt: Arc<Runtime>,
+    /// The phone link; created in `setup` once there is an app handle to emit through.
+    remote: std::sync::OnceLock<Arc<mm_remote::RemoteService>>,
+}
+
+impl AppState {
+    fn remote(&self) -> R<&Arc<mm_remote::RemoteService>> {
+        self.remote.get().ok_or_else(|| "Marsmelo is still starting".to_string())
+    }
 }
 
 type R<T> = Result<T, String>;
@@ -52,7 +60,29 @@ fn save_settings(st: State<'_, AppState>, app: AppHandle, settings: Settings) ->
         register_hotkey(&app, &settings.hotkey, Some(&old.hotkey));
     }
     let _ = app.emit("settings", &settings);
+    if let Ok(remote) = st.remote() {
+        let remote = remote.clone();
+        tauri::async_runtime::spawn(async move { remote.apply(&settings).await });
+    }
     Ok(())
+}
+
+// ------------------------------------------------------------------ phone
+
+#[tauri::command]
+async fn remote_status(st: State<'_, AppState>) -> R<Value> {
+    let remote = st.remote()?.clone();
+    let settings = st.rt.settings();
+    // Make sure the link matches the settings, then describe it.
+    remote.apply(&settings).await;
+    Ok(json!(remote.status(&settings).await))
+}
+
+/// New room and secret: every phone paired so far stops working.
+#[tauri::command]
+async fn remote_reset_pairing(st: State<'_, AppState>) -> R<()> {
+    let remote = st.remote()?.clone();
+    remote.reset_pairing(&st.rt.settings()).await.map_err(aerr)
 }
 
 #[tauri::command]
@@ -418,7 +448,7 @@ fn main() {
                 })
                 .build(),
         )
-        .manage(AppState { rt: rt.clone() })
+        .manage(AppState { rt: rt.clone(), remote: std::sync::OnceLock::new() })
         .setup(move |app| {
             let handle = app.handle().clone();
             build_windows(&handle)?;
@@ -453,6 +483,12 @@ fn main() {
                 std::thread::sleep(Duration::from_millis(400));
             });
 
+            // Phone link (off unless switched on in Settings).
+            let remote = Arc::new(mm_remote::RemoteService::new(rt.clone(), emitter(&handle), Arc::new(mm_remote::KeychainStore)));
+            let _ = app.state::<AppState>().remote.set(remote.clone());
+            let s0 = rt.settings();
+            tauri::async_runtime::spawn(async move { remote.apply(&s0).await });
+
             // Connectors and the schedule ticker.
             let rt2 = rt.clone();
             let h2 = handle.clone();
@@ -478,6 +514,8 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             app_state,
             save_settings,
+            remote_status,
+            remote_reset_pairing,
             set_api_key,
             test_key,
             list_models,

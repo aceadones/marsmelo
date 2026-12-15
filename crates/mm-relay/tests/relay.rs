@@ -22,10 +22,10 @@ async fn join(addr: std::net::SocketAddr, room: &str, role: &str) -> Result<Ws, 
 async fn next_data(ws: &mut Ws) -> String {
     loop {
         let m = tokio::time::timeout(Duration::from_secs(5), ws.next()).await.expect("timed out").unwrap().unwrap();
-        if let Message::Text(t) = m {
-            if !t.starts_with('{') {
-                return t.to_string();
-            }
+        if let Message::Text(t) = m
+            && !t.starts_with('{')
+        {
+            return t.to_string();
         }
     }
 }
@@ -33,10 +33,10 @@ async fn next_data(ws: &mut Ws) -> String {
 async fn next_presence(ws: &mut Ws) -> serde_json::Value {
     loop {
         let m = tokio::time::timeout(Duration::from_secs(5), ws.next()).await.expect("timed out").unwrap().unwrap();
-        if let Message::Text(t) = m {
-            if t.starts_with('{') {
-                return serde_json::from_str(&t).unwrap();
-            }
+        if let Message::Text(t) = m
+            && t.starts_with('{')
+        {
+            return serde_json::from_str(&t).unwrap();
         }
     }
 }

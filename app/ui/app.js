@@ -405,6 +405,7 @@ const seg=(k,opts,cur)=>`<div class="seg" data-seg="${k}">${opts.map(([v,l])=>`<
 const row=(t,sub,ctl,col)=>`<div class="row ${col?'col':''}"><div class="lbl"><b>${t}</b>${sub?`<small>${sub}</small>`:''}</div>${ctl||''}</div>`;
 async function pSettings(){
   await refreshState();
+  S.rm=await _inv('remote_status').catch(()=>null);
   const s=S.settings,st=S.st||{},p=st.permissions||{};
   const perm=(ok,label,sub,key,pane)=>row(label,sub,`<span class="badge ${ok?'ok':'warn'}">${ok?'Granted':'Needed'}</span>${ok?'':`<button class="btn sm primary" data-act="perm-grant">Grant</button>`}<button class="btn sm" data-act="perm-open" data-pane="${pane}">Open Settings</button>`);
   const agents=(st.agents||[]).map(a=>row(a.kind==='codex'?'Codex':'Claude Code',`${esc(a.path)}`,`<span class="badge">${esc(a.version||'')}</span><span class="badge ${a.signed_in?'ok':'warn'}">${a.signed_in?'Signed in':'Not signed in'}</span>`)).join('')||row('No agents found','Install Codex or Claude Code to let Marsmelo delegate coding work to them.','');
@@ -428,6 +429,15 @@ async function pSettings(){
     ${row('Max rounds','Upper limit of think-and-act cycles per task.',`<input class="input" type="number" min="1" max="200" data-s="max_rounds" data-num="1" value="${s.max_rounds}" style="width:84px">`)}
   </div>
   <h2>Instructions</h2><div class="card pad"><textarea class="textarea" data-s="custom_instructions" placeholder="Anything Marsmelo should always keep in mind — tone, apps you prefer, things to avoid.">${esc(s.custom_instructions)}</textarea></div>
+  <h2>Phone</h2><div class="card rows" id="phone">
+    ${row('Control from your phone','Send tasks, approve risky actions and watch progress from your phone. Everything is encrypted end to end.',sw('remote_enabled',s.remote_enabled))}
+    ${s.remote_enabled?`<div class="row"><div class="lbl"><b>Connection</b><small id="rm-txt">Checking…</small></div><span class="dot" id="rm-dot"></span></div>
+    ${row('Relay','The address your phone opens. Leave it for your home Wi-Fi.',`<input class="input mono" data-s="relay_url" value="${esc(s.relay_url)}" style="width:230px" spellcheck="false" autocomplete="off">`)}
+    ${row('Run the relay in Marsmelo','Turn off to use a relay you host yourself.',sw('relay_embedded',s.relay_embedded))}
+    <div class="row col" style="align-items:center;text-align:center"><div class="qr" id="rm-qr" hidden></div><div class="hint" style="color:var(--text-3);font-size:12.5px">Scan with your phone’s camera.</div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:center"><button class="btn sm" data-act="rm-copy">Copy link</button><button class="btn sm danger" data-act="rm-reset">New pairing (disconnects phones)</button></div></div>
+    <div class="row"><div class="lbl"><small>Away from home Wi-Fi? Use a Cloudflare Tunnel (<span class="mono">cloudflared tunnel --url http://127.0.0.1:8787</span>) or Tailscale, then paste its https address as the relay.</small></div></div>`:''}
+  </div>
   <h2>Agents</h2><div class="card rows">${agents}${row('Let delegated agents edit files','Off means they can only read and report back.',sw('delegate_writes',s.delegate_writes))}</div>
   <h2>Permissions</h2><div class="card rows" id="perms">
     ${perm(p.accessibility,'Accessibility','Lets Marsmelo click and type for you.','a','accessibility')}
@@ -436,8 +446,19 @@ async function pSettings(){
   <h2>Appearance</h2><div class="card rows">${row('Theme','',seg('theme',[['system','System'],['light','Light'],['dark','Dark']],s.theme||'system'))}</div>
   <h2>About</h2><div class="card rows">${row('Marsmelo',`Version ${esc(st.version||'')}`,'')}${row('Data folder',`<span class="mono sel">${esc(st.data_dir||'')}</span>`,`<button class="btn sm" data-act="reveal-data">Show in Finder</button>`)}</div></div>`;
 }
+function paintPhone(rm){
+  S.rm=rm;if(!rm||!S.settings.remote_enabled)return;
+  const d=$('#rm-dot'),t=$('#rm-txt');
+  if(d&&t){
+    const [cls,txt]=rm.note?['bad',rm.note]:!rm.connected?['warn','Connecting to the relay…']:rm.phones>0?['ok',rm.phones+(rm.phones>1?' phones':' phone')+' connected']:['ok','Ready. Scan the code below with your phone.'];
+    d.className='dot '+cls;t.textContent=txt;
+  }
+  const q=$('#rm-qr');
+  if(q&&q.dataset.link!==(rm.pairing_link||'')){q.dataset.link=rm.pairing_link||'';q.innerHTML=rm.qr_svg||'';q.hidden=!rm.qr_svg;}
+}
 AFTER.settings=tok=>{
-  pollT=setInterval(async()=>{if(S.page!=='settings')return;const s=await _inv('app_state').catch(()=>null);if(!s)return;
+  paintPhone(S.rm);
+  pollT=setInterval(async()=>{if(S.page!=='settings')return;_inv('remote_status').then(paintPhone).catch(()=>{});const s=await _inv('app_state').catch(()=>null);if(!s)return;
     const old=JSON.stringify(S.st&&S.st.permissions);S.st=s;if(JSON.stringify(s.permissions)!==old&&!document.activeElement.matches('input,textarea'))renderMain();updateFoot();},3000);
 };
 let saveT;
@@ -549,6 +570,11 @@ document.addEventListener('click',async e=>{
       const args=$('#cc-args').value.trim().split(/\s+/).filter(Boolean),env={};
       $('#cc-env').value.split('\n').forEach(l=>{const i=l.indexOf('=');if(i>0)env[l.slice(0,i).trim()]=l.slice(i+1).trim();});
       const r=await inv('save_connector',{connector:{id:0,name,kind:'mcp-stdio',command,args,env,enabled:true,created_at:0}});if(r!==ERR){toast('Connector added');renderMain();}break;}
+    case 'rm-copy':{const l=S.rm&&S.rm.pairing_link;if(!l){toast('No link yet','err');break;}
+      try{await navigator.clipboard.writeText(l);toast('Link copied');}catch(_){const t=document.createElement('textarea');t.value=l;document.body.appendChild(t);t.select();document.execCommand('copy');t.remove();toast('Link copied');}break;}
+    case 'rm-reset':{
+      if(el.dataset.arm!=='1'){el.dataset.arm='1';setTimeout(()=>{el.dataset.arm='';},2600);toast('Click again to disconnect all phones and make a new code');break;}
+      const r=await inv('remote_reset_pairing');if(r!==ERR){toast('New pairing ready');renderMain();}break;}
     case 'reveal-data':{await inv('reveal_data_dir');break;}
     case 'conn-restart':{const r=await inv('restart_connector',{id});if(r!==ERR){toast('Restarted');renderMain();}break;}
     case 'conn-del':{const r=await inv('delete_connector',{id});if(r!==ERR)renderMain();break;}
@@ -568,7 +594,11 @@ document.addEventListener('change',async e=>{
   const el=e.target;
   if(el.dataset.chg==='sch-toggle'){const r=await inv('toggle_schedule',{id:Number(el.dataset.id),enabled:el.checked});if(r!==ERR)renderMain();}
   if(el.dataset.chg==='conn-toggle'){const c=S.conn.stored.find(c=>c.id===Number(el.dataset.id));const r=await inv('save_connector',{connector:{...c,enabled:el.checked}});if(r!==ERR)renderMain();}
-  if(el.dataset.s&&el.type==='checkbox'){setSetting(el.dataset.s,el.checked,el.dataset.s==='practice');}
+  if(el.dataset.s&&el.type==='checkbox'){
+    const k=el.dataset.s;
+    if(k==='remote_enabled'||k==='relay_embedded'){S.settings[k]=el.checked;clearTimeout(saveT);const r=await inv('save_settings',{settings:S.settings});if(r!==ERR)renderMain();return;}
+    setSetting(k,el.checked,k==='practice');
+  }
 });
 document.addEventListener('input',e=>{
   const el=e.target;
