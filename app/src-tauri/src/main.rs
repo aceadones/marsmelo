@@ -37,6 +37,7 @@ async fn app_state(st: State<'_, AppState>) -> R<Value> {
         "has_key": rt.has_api_key(),
         "permissions": mm_core::desktop::permissions(),
         "running": rt.is_running(),
+        "active": rt.active_run().map(|(run_id, chat_id)| json!({"run_id": run_id, "chat_id": chat_id})),
         "agents": agents,
         "version": env!("CARGO_PKG_VERSION"),
         "data_dir": rt.data_dir,
@@ -94,6 +95,12 @@ fn open_privacy(pane: String) -> R<()> {
         .arg(format!("x-apple.systempreferences:com.apple.preference.security?{anchor}"))
         .spawn()
         .map_err(err)?;
+    Ok(())
+}
+
+#[tauri::command]
+fn reveal_data_dir(st: State<'_, AppState>) -> R<()> {
+    std::process::Command::new("open").arg(&st.rt.data_dir).spawn().map_err(err)?;
     Ok(())
 }
 
@@ -258,6 +265,12 @@ async fn save_connector(st: State<'_, AppState>, connector: Connector) -> R<Valu
     }
     st.rt.sync_connectors().await;
     Ok(json!(c))
+}
+
+#[tauri::command]
+async fn restart_connector(st: State<'_, AppState>, id: i64) -> R<()> {
+    let c = st.rt.store.list_connectors().map_err(aerr)?.into_iter().find(|c| c.id == id).ok_or("No such connector")?;
+    st.rt.connectors.restart(&c).await.map_err(aerr)
 }
 
 #[tauri::command]
@@ -490,6 +503,8 @@ fn main() {
             connectors,
             save_connector,
             delete_connector,
+            restart_connector,
+            reveal_data_dir,
             usage,
             runs,
             show_main,

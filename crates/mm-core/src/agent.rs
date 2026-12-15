@@ -122,6 +122,8 @@ pub struct Agent {
     cursor: Mutex<Option<(f64, f64)>>,
     step_no: Mutex<u32>,
     recipe: Mutex<Vec<String>>,
+    /// Risky actions already carried out in this run (by reason).
+    risky_done: Mutex<Vec<String>>,
 }
 
 fn speed(s: &str) -> MouseSpeed {
@@ -161,6 +163,7 @@ impl Agent {
             cursor: Mutex::new(None),
             step_no: Mutex::new(0),
             recipe: Mutex::new(vec![]),
+            risky_done: Mutex::new(vec![]),
         }
     }
 
@@ -289,10 +292,20 @@ impl Agent {
             }
         }
 
-        if let Some(reason) = risk(&call.name, args, label.as_deref()) {
+        if let Some(mut reason) = risk(&call.name, args, label.as_deref()) {
             let secs = self.settings.confirm_seconds.max(1);
+            // Doing the same risky thing twice in one run is usually a model
+            // looping (sending an email twice): always wait for a click then.
+            let repeat = self.risky_done.lock().unwrap().contains(&reason);
+            let key = reason.clone();
+            if repeat {
+                reason = format!("Again? {reason} (this already happened once in this task)");
+            }
             self.emit(Event::Confirm { id: index, reason: reason.clone(), seconds: secs });
-            let go = self.inbox.countdown(index, secs, self.settings.always_ask).await;
+            let go = self.inbox.countdown(index, secs, self.settings.always_ask || repeat).await;
+            if go {
+                self.risky_done.lock().unwrap().push(key);
+            }
             self.emit(Event::ConfirmResolved { id: index, approved: go });
             if !go {
                 self.emit(step(StepStatus::Cancelled, Some("cancelled by you".into())));
@@ -597,6 +610,13 @@ impl Agent {
             let mut next = String::new();
             for s in self.inbox.take_steers() {
                 next.push_str(&format!("The person adds: {s}\n\n"));
+            }
+            let done_so_far = self.recipe();
+            if !done_so_far.is_empty() {
+                next.push_str(&format!(
+                    "Done so far: {}.\nIf that completes the task, call done now. Never repeat a step that already worked.\n\n",
+                    done_so_far.join("; ")
+                ));
             }
             next.push_str(&format!("Screen now:\n{}", view.text));
             messages.push(Message::user(next));

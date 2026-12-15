@@ -1,1 +1,48 @@
-<!doctype html><html><body>loading</body></html>
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Marsmelo bar</title>
+<link rel="stylesheet" href="app.css">
+<style>
+html,body{background:transparent!important;overflow:hidden;height:auto;min-height:0}
+body{width:640px;padding:10px 12px 18px;-webkit-user-select:none}
+#card{background:var(--glass);-webkit-backdrop-filter:blur(34px) saturate(1.7);backdrop-filter:blur(34px) saturate(1.7);border:1px solid var(--glass-border);border-radius:18px;box-shadow:var(--shadow-l);overflow:hidden}
+.in-row{display:flex;align-items:center;gap:12px;padding:12px 16px 12px 14px}
+.in-row img{width:26px;height:26px;border-radius:7px;flex:none}
+.in-row input{flex:1;border:0;outline:0;background:none;font-size:17px;letter-spacing:-.01em;min-width:0;user-select:text;-webkit-user-select:text}
+.in-row input::placeholder{color:var(--text-3)}
+.in-row input:disabled{color:var(--text-2)}
+.go{width:30px;height:30px;border-radius:50%;background:var(--accent);color:var(--accent-fg);display:flex;align-items:center;justify-content:center;flex:none;transition:var(--t)}
+.go[hidden]{display:none}
+.go.stop svg{fill:currentColor;stroke:none}
+.go:hover{opacity:.85}
+#run{border-top:1px solid var(--border);padding:10px 16px 12px;display:flex;flex-direction:column;gap:8px}
+#run[hidden]{display:none}
+.cur{display:flex;align-items:center;gap:10px;font-weight:500}
+.cur span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1}
+.cost{font-style:normal;color:var(--text-3);font-size:12px;font-weight:400;font-variant-numeric:tabular-nums}
+.hist{display:flex;flex-direction:column;gap:3px;color:var(--text-3);font-size:12.5px}
+.hist div{display:flex;gap:8px;align-items:center;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.hist svg.i{width:12px;height:12px}
+.hist .failed{color:var(--bad)}
+.confirm,.ask{margin:2px 0 0}
+.sum{white-space:pre-wrap;word-break:break-word;user-select:text;-webkit-user-select:text;max-height:220px;overflow-y:auto;font-size:14px;line-height:1.55}
+.foot{display:flex;align-items:center;gap:10px;color:var(--text-3);font-size:12px}
+.foot .sp{flex:1}
+</style>
+</head>
+<body>
+<div id="card">
+  <div class="in-row" data-tauri-drag-region>
+    <img src="logo.png" alt="" data-tauri-drag-region>
+    <input id="inp" type="text" placeholder="Tell Marsmelo what to do…" autocomplete="off" spellcheck="false" autofocus>
+    <button class="go" id="go" title="Send"><svg class="i" viewBox="0 0 16 16"><path d="M8 13V3M3.5 7.5 8 3l4.5 4.5"/></svg></button>
+  </div>
+  <div id="run" hidden></div>
+</div>
+<script>if(!window.__TAURI__)document.write('<script src="dev-mock.js"><\/script>')</script>
+<script src="bar.js"></script>
+</body>
+</html>

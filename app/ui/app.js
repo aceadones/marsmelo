@@ -1,0 +1,616 @@
+(()=>{
+'use strict';
+const {invoke:_inv}=window.__TAURI__.core,{listen}=window.__TAURI__.event;
+const ERR=Symbol('err');
+const $=(s,r=document)=>r.querySelector(s);
+const $$=(s,r=document)=>[...r.querySelectorAll(s)];
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const errText=e=>typeof e==='string'?e:(e&&e.message)||JSON.stringify(e);
+const inv=(c,a)=>_inv(c,a).catch(e=>{toast(errText(e),'err');return ERR;});
+
+/* ---------- icons ---------- */
+const P={
+  chat:'<path d="M3 4.5A1.5 1.5 0 0 1 4.5 3h7A1.5 1.5 0 0 1 13 4.5v5a1.5 1.5 0 0 1-1.5 1.5H7.2L4 13.3V11a1.5 1.5 0 0 1-1-1.4z"/>',
+  clock:'<circle cx="8" cy="8" r="5.5"/><path d="M8 5v3.2l2.1 1.3"/>',
+  layers:'<path d="M8 2.5 13.5 5 8 7.5 2.5 5z"/><path d="m2.5 8 5.5 2.5L13.5 8M2.5 11 8 13.5 13.5 11"/>',
+  plug:'<path d="M6 2.5v3M10 2.5v3M4.5 5.5h7V8a3.5 3.5 0 0 1-7 0zM8 11.5v2"/>',
+  chart:'<path d="M3.5 13V8.5M8 13V3M12.5 13V6"/>',
+  sliders:'<path d="M2.5 5h6M12 5h1.5M2.5 11H4M7.5 11h6"/><circle cx="10" cy="5" r="1.6"/><circle cx="5.7" cy="11" r="1.6"/>',
+  x:'<path d="m4 4 8 8M12 4l-8 8"/>',
+  check:'<path d="m3.5 8.5 3 3 6-7"/>',
+  dash:'<path d="M4.5 8h7"/>',
+  plus:'<path d="M8 3v10M3 8h10"/>',
+  up:'<path d="M8 13V3M3.5 7.5 8 3l4.5 4.5"/>',
+  stop:'<rect x="4" y="4" width="8" height="8" rx="1.8"/>',
+  edit:'<path d="M9.5 3.5l3 3M3 13l.6-2.9 7.7-7.7 2.3 2.3-7.7 7.7z"/>',
+  trash:'<path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.5 8h6l.5-8"/>',
+  search:'<circle cx="7" cy="7" r="4"/><path d="m10 10 3 3"/>',
+  shield:'<path d="M8 2.5 3.5 4v4c0 2.6 1.8 4.4 4.5 5.5 2.7-1.1 4.5-2.9 4.5-5.5V4z"/>',
+  hand:'<path d="M5.5 8V4.5a1 1 0 0 1 2 0V7M7.5 7V3.5a1 1 0 0 1 2 0V7m0 0V4.5a1 1 0 0 1 2 0V9a4 4 0 0 1-4 4h-.3A3 3 0 0 1 4.5 11.4L3 9.2a1 1 0 0 1 1.6-1.1L5.5 9"/>',
+  spark:'<path d="M8 2.5v3M8 10.5v3M2.5 8h3M10.5 8h3M4.5 4.5l1.8 1.8M9.7 9.7l1.8 1.8M11.5 4.5 9.7 6.3M6.3 9.7l-1.8 1.8"/>',
+  refresh:'<path d="M13 8a5 5 0 1 1-1.6-3.7M13 2.8v2.5h-2.5"/>',
+  slash:'<circle cx="8" cy="8" r="5"/><path d="m4.5 11.5 7-7"/>',
+  term:'<path d="m4 5.5 3 2.5-3 2.5M8.5 11h3.5"/>',
+  mem:'<path d="M5 3.5h6a1 1 0 0 1 1 1V13l-4-2.5L4 13V4.5a1 1 0 0 1 1-1z"/>',
+  cursor:'<path d="M4 2.8v9l2.4-2.2 1.6 3.6 1.7-.8-1.6-3.5 3.3-.2z"/>',
+  eye:'<path d="M1.8 8S4 3.8 8 3.8 14.2 8 14.2 8 12 12.2 8 12.2 1.8 8 1.8 8z"/><circle cx="8" cy="8" r="1.8"/>',
+  chev:'<path d="m6 4 4 4-4 4"/>'
+};
+const ic=n=>`<svg class="i" viewBox="0 0 16 16">${P[n]||''}</svg>`;
+
+/* ---------- format ---------- */
+const nf=n=>{n=Number(n)||0;const a=Math.abs(n);if(a>=1e9)return(n/1e9).toFixed(1).replace(/\.0$/,'')+'B';if(a>=1e6)return(n/1e6).toFixed(1).replace(/\.0$/,'')+'M';if(a>=1e4)return Math.round(n/1e3)+'k';if(a>=1e3)return(n/1e3).toFixed(1).replace(/\.0$/,'')+'k';return String(Math.round(n));};
+const money=n=>{n=Number(n)||0;return '$'+(n===0?'0.00':n<0.01?n.toFixed(4):n<1?n.toFixed(3):n.toFixed(2));};
+const dur=s=>{s=Math.max(0,Math.round(s));const h=Math.floor(s/3600),m=Math.floor(s%3600/60),r=s%60;return h?`${h}h ${m}m`:m?`${m}m ${String(r).padStart(2,'0')}s`:`${r}s`;};
+const until=ts=>{if(!ts)return '';const d=ts-Date.now()/1000;if(d<=0)return 'now';const h=Math.floor(d/3600),m=Math.floor(d%3600/60);return h>=24?`${Math.floor(h/24)}d ${h%24}h`:h?`${h}h ${m}m`:`${Math.max(1,m)}m`;};
+const ago=ts=>{if(!ts)return 'never';const d=Date.now()/1000-ts;if(d<60)return 'just now';if(d<3600)return Math.floor(d/60)+'m ago';if(d<86400)return Math.floor(d/3600)+'h ago';return Math.floor(d/86400)+'d ago';};
+const when=ts=>ts?new Date(ts*1000).toLocaleString([],{weekday:'short',month:'short',day:'numeric',hour:'numeric',minute:'2-digit'}):'—';
+const cap=s=>String(s||'').replace(/^./,c=>c.toUpperCase());
+const provName=p=>({claude:'Claude',codex:'Codex',openrouter:'OpenRouter'}[p]||cap(p));
+
+/* ---------- state ---------- */
+const S={st:null,settings:{},chats:[],page:'home',chatId:null,msgs:[],R:null,pending:false,collapsed:false,tok:0};
+const PAGES=[['home','Chats','chat'],['routines','Routines','clock'],['memory','Memory','layers'],['connectors','Connectors','plug'],['usage','Usage','chart'],['settings','Settings','sliders']];
+const TITLES={routines:'Routines',memory:'Memory',connectors:'Connectors',usage:'Usage',settings:'Settings'};
+const view=$('#view');
+
+/* ---------- toast / modal ---------- */
+function toast(msg,kind){
+  const t=document.createElement('div');t.className='toast'+(kind==='err'?' err':'');t.textContent=msg;
+  $('#toasts').appendChild(t);
+  setTimeout(()=>{t.classList.add('out');setTimeout(()=>t.remove(),300);},kind==='err'?5000:2200);
+}
+function modal(html,cls=''){
+  const root=$('#modal-root');
+  root.innerHTML=`<div class="scrim" data-act="scrim"><div class="modal ${cls}">${html}</div></div>`;
+  return root.firstElementChild;
+}
+function closeModal(){$('#modal-root').innerHTML='';clearInterval(S.obPoll);}
+
+/* ---------- theme / foot ---------- */
+function applyTheme(){const t=S.settings.theme;if(t==='light'||t==='dark')document.documentElement.dataset.theme=t;else delete document.documentElement.dataset.theme;}
+function updateFoot(){
+  const run=S.R&&!S.R.fin;
+  const need=S.st&&S.st.permissions&&!(S.st.permissions.accessibility&&S.st.permissions.screen_recording)&&!S.settings.practice;
+  const d=$('#st-dot');
+  d.className='dot '+(run?'pulse':need?'warn':'ok');
+  $('#st-text').textContent=run?'Working':need?'Needs permission':'Ready';
+  $('#st-practice').hidden=!S.settings.practice;
+}
+async function refreshState(){
+  const s=await inv('app_state');if(s===ERR)return;
+  S.st=s;S.settings=s.settings;applyTheme();updateFoot();
+  if(s.running&&!S.R)S.R=newR({run_id:0,chat_id:S.chatId,task:'',brain:s.settings.brain_model,desktop:'mac'});
+}
+
+/* ---------- sidebar ---------- */
+function renderNav(){
+  $('#nav').innerHTML=PAGES.map(([p,l,i])=>`<button data-act="nav" data-p="${p}" class="${S.page===p&&(p!=='home'||S.chatId==null)?'on':''}">${ic(i)}${l}</button>`).join('');
+}
+function renderChats(){
+  const el=$('#chats');
+  if(!S.chats.length){el.innerHTML='<div class="empty-mini">No tasks yet.</div>';return;}
+  el.innerHTML=S.chats.map(c=>`<div class="chat-item ${S.page==='home'&&S.chatId===c.id?'on':''}" data-act="chat" data-id="${c.id}" title="${esc(c.title)}"><span class="t">${esc(c.title||'Untitled')}</span><button class="x" data-act="chat-del" data-id="${c.id}" title="Delete">${ic('x')}</button></div>`).join('');
+}
+async function loadChats(){const c=await inv('chats');if(c!==ERR){S.chats=c.slice().sort((a,b)=>b.updated_at-a.updated_at);renderChats();}}
+function setTitle(){
+  const t=$('#title');
+  if(S.page!=='home')t.textContent=TITLES[S.page]||'';
+  else{const c=S.chats.find(c=>c.id===S.chatId);t.textContent=c?c.title:'';}
+}
+
+/* ---------- routing ---------- */
+async function navigate(page,chatId=null){
+  S.page=page;S.chatId=page==='home'?chatId:null;
+  if(page==='home'){S.msgs=[];if(chatId!=null)await refreshMsgs();}
+  renderNav();renderChats();renderMain();
+}
+let pollT;
+async function renderMain(){
+  const tok=++S.tok;setTitle();clearInterval(pollT);
+  view.style.overflow=(S.page==='home'&&hasThread())?'hidden':'';
+  view.scrollTop=0;
+  const fn={home:pHome,routines:pRoutines,memory:pMemory,connectors:pConnectors,usage:pUsage,settings:pSettings}[S.page];
+  const html=await fn(tok);
+  if(tok!==S.tok||html==null)return;
+  if(typeof html==='string')view.innerHTML=html;
+  const after=AFTER[S.page];if(after)after(tok);
+}
+const AFTER={};
+const hasThread=()=>S.chatId!=null||S.msgs.length>0||!!S.R;
+
+/* ---------- composer ---------- */
+const running=()=>!!(S.R&&!S.R.fin);
+function compBox(ph){
+  return `<div class="comp-box"><textarea id="cin" rows="1" placeholder="${esc(ph)}" spellcheck="true"></textarea><button class="send" id="send" data-act="send" title="Send">${ic('up')}</button></div>`;
+}
+function bindComposer(){
+  const t=$('#cin');if(!t)return;
+  t.addEventListener('input',()=>{autogrow();updateSend();});
+  t.addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();doSend();}});
+  updateSend();t.focus();
+}
+function autogrow(){const t=$('#cin');if(!t)return;t.style.height='auto';t.style.height=Math.min(t.scrollHeight,220)+'px';}
+function updateSend(){
+  const b=$('#send'),t=$('#cin');if(!b||!t)return;
+  const has=t.value.trim().length>0,run=running();
+  t.placeholder=run?'Steer the task… (Enter to send)':(S.chatId!=null?'Reply or give a new task…':'Describe a task…');
+  if(run&&!has){b.className='send stop';b.dataset.act='stop';b.innerHTML=ic('stop');b.title='Stop';b.disabled=false;}
+  else{b.className='send';b.dataset.act='send';b.innerHTML=ic('up');b.title=run?'Steer':'Send';b.disabled=!has;}
+}
+async function doSend(){
+  const t=$('#cin');if(!t)return;const text=t.value.trim();if(!text)return;
+  if(running()){
+    const r=await inv('control',{c:{type:'steer',text}});
+    if(r!==ERR){S.R.lines.push({k:'steer',text});paintRun();}
+    t.value='';autogrow();updateSend();return;
+  }
+  t.value='';autogrow();
+  S.pending=true;
+  const wasGreeting=!hasThread();
+  S.msgs.push({id:'tmp'+Date.now(),role:'user',content:text,created_at:Date.now()/1000,tmp:true});
+  if(!wasGreeting)renderThread(true);
+  const r=await inv('run_task',{task:text,chatId:S.chatId});
+  if(r===ERR){S.pending=false;S.msgs.pop();if(wasGreeting)renderMain();else renderThread();setTimeout(()=>{const t2=$('#cin');if(t2){t2.value=text;autogrow();updateSend();}},60);return;}
+  if(S.chatId==null)S.chatId=r;
+  if(!S.R)S.R=newR({run_id:0,chat_id:r,task:text,brain:S.settings.brain_model,desktop:S.settings.practice?'practice':'mac'});
+  if(!$('#thread'))renderMain();else{renderThread(true);updateSend();}
+  loadChats().then(()=>{renderNav();setTitle();});
+  updateFoot();
+}
+
+/* ---------- home / chat ---------- */
+const GREET=()=>{const h=new Date().getHours();return h<5?'Good evening':h<12?'Good morning':h<18?'Good afternoon':'Good evening';};
+const CHIPS=['Write a new email to sam@example.com saying hi','Open Safari and go to apple.com','Remember that I prefer short replies'];
+function modelLabel(){const s=S.settings;if(s.provider==='demo')return 'Offline demo';return (s.brain_model||'No model').replace(/^.*\//,'');}
+async function pHome(){
+  if(!hasThread()){
+    return `<div class="home"><div class="greet">${GREET()}<small>What should I do?</small></div>
+      <div class="composer">${compBox('Describe a task…')}</div>
+      <div class="chips-row">${CHIPS.map(c=>`<button class="chip btnlike" data-act="chip" data-t="${esc(c)}">${esc(c)}</button>`).join('')}</div>
+      <div class="home-meta">
+        <button class="pill" data-act="nav" data-p="settings" title="Change model">${ic('spark')}<span class="tx">${esc(modelLabel())}</span></button>
+        <button class="pill ${S.settings.practice?'on':''}" data-act="toggle-practice" title="Run in a safe practice desktop instead of your Mac">${ic('shield')}<span>Practice mode</span></button>
+        <span>⌥Space opens the command bar anywhere</span>
+      </div></div>`;
+  }
+  return `<div class="chat-wrap"><div class="view-in" id="scroller"><div class="thread" id="thread"></div></div><div class="composer">${compBox('Reply or give a new task…')}</div></div>`;
+}
+AFTER.home=()=>{bindComposer();if(!hasThread())return;renderThread(true);};
+
+async function refreshMsgs(){
+  if(S.chatId==null)return;
+  const m=await inv('messages',{chatId:S.chatId});
+  if(m!==ERR)S.msgs=m;
+}
+function msgHTML(m){
+  if(m.role==='user')return `<div class="msg user">${esc(m.content)}</div>`;
+  const me=m.meta;let meta='';
+  if(me){
+    const bits=[`<span class="sd ${esc(me.status)}"></span><span>${esc(cap(String(me.status).replace('_',' ')))}</span>`];
+    if(me.steps!=null)bits.push(`${me.steps} step${me.steps===1?'':'s'}`);
+    if(me.ms!=null)bits.push((me.ms/1000).toFixed(1)+'s');
+    if(me.cost_usd)bits.push(money(me.cost_usd));
+    meta=`<div class="meta-line">${bits.join('<span>·</span>')}</div>`;
+  }
+  return `<div class="msg-wrap"><div class="msg asst">${esc(m.content)}</div>${meta}</div>`;
+}
+function renderThread(forceBottom){
+  const th=$('#thread');if(!th)return;
+  const sc=$('#scroller');
+  const near=forceBottom||sc.scrollHeight-sc.scrollTop-sc.clientHeight<140;
+  const keep=S.R&&S.R.el;if(keep&&keep.parentNode)keep.remove();
+  th.innerHTML=S.msgs.map(msgHTML).join('');
+  if(S.R&&(S.R.chatId===S.chatId||S.R.chatId==null||S.chatId==null)){th.appendChild(runEl());paintRun(true);}
+  if(near)sc.scrollTop=sc.scrollHeight;
+}
+
+/* ---------- run state ---------- */
+function newR(p){
+  return {runId:p.run_id,chatId:p.chat_id,task:p.task,brain:p.brain,desktop:p.desktop,t0:Date.now(),steps:[],idx:{},app:'',win:'',status:'Starting…',lines:[],openText:false,cost:0,delegates:{},fin:null,el:null};
+}
+function runEl(){
+  const R=S.R;if(R.el)return R.el;
+  const el=document.createElement('div');el.className='run';
+  el.innerHTML='<div class="rc-head"></div><div class="rc-seen"></div><div class="rc-steps"></div><div class="rc-status"></div><div class="rc-lines"></div><div class="rc-del"></div><div class="rc-block"></div>';
+  R.el=el;return el;
+}
+let paintQ=0;
+function paintRun(now){
+  if(now){doPaint();return;}
+  if(paintQ)return;paintQ=requestAnimationFrame(()=>{paintQ=0;doPaint();});
+}
+const STEP_IC={ok:'check',failed:'x',skipped:'dash',cancelled:'slash'};
+function doPaint(){
+  const R=S.R;if(!R||!R.el)return;
+  const el=R.el;
+  const sc=$('#scroller');const near=sc?sc.scrollHeight-sc.scrollTop-sc.clientHeight<160:false;
+  $('.rc-head',el).innerHTML=`<div class="spin"></div><b>${esc(modelLabel())}</b><span>· ${R.desktop==='practice'?'Practice desktop':'Your Mac'}</span><span class="sp"></span><span class="tm">${dur((Date.now()-R.t0)/1000)}</span><span>${money(R.cost)}</span>`;
+  $('.rc-seen',el).innerHTML=R.app?`${ic('eye')}<span>Seeing <b style="color:var(--text);font-weight:500">${esc(R.app)}</b>${R.win?' — '+esc(R.win):''}${R.elements?` <span style="color:var(--text-3)">· ${R.elements} elements</span>`:''}</span>`:'';
+  $('.rc-steps',el).innerHTML=R.steps.map(s=>`<div class="stp ${esc(s.status)}"><div class="ic">${s.status==='running'?'<div class="spin"></div>':ic(STEP_IC[s.status]||'dash')}</div><div class="lb"><span>${esc(s.label)}</span>${s.detail?`<div class="dt">${esc(s.detail)}</div>`:''}</div></div>`).join('');
+  $('.rc-status',el).innerHTML=R.status&&!R.steps.some(s=>s.status==='running')?`<div class="spin"></div><span>${esc(R.status)}</span>`:'';
+  $('.rc-status',el).style.display=$('.rc-status',el).innerHTML?'':'none';
+  $('.rc-lines',el).innerHTML=R.lines.map(l=>`<div class="ln ${l.k}">${l.k==='note'?esc(l.text):esc(l.text)}</div>`).join('');
+  const dl=$('.rc-del',el);const keys=Object.keys(R.delegates);
+  dl.innerHTML=keys.map(k=>`<details class="delegate" ${R.delegates[k].open?'open':''} data-k="${esc(k)}"><summary>${ic('term')}<span>${esc(cap(k))} output</span></summary><pre>${esc(R.delegates[k].text)}</pre></details>`).join('');
+  if(near&&sc)sc.scrollTop=sc.scrollHeight;
+}
+setInterval(()=>{const R=S.R;if(R&&R.el&&!R.fin){const t=$('.tm',R.el);if(t)t.textContent=dur((Date.now()-R.t0)/1000);}},500);
+document.addEventListener('toggle',e=>{const d=e.target;if(d.classList&&d.classList.contains('delegate')&&S.R&&S.R.delegates[d.dataset.k])S.R.delegates[d.dataset.k].open=d.open;},true);
+
+function blockAdd(node){const R=S.R;runEl();$('.rc-block',R.el).appendChild(node);const sc=$('#scroller');if(sc&&sc.scrollHeight-sc.scrollTop-sc.clientHeight<260)requestAnimationFrame(()=>sc.scrollTop=sc.scrollHeight);}
+function showConfirm(p){
+  const R=S.R;const auto=!S.settings.always_ask;
+  const d=document.createElement('div');d.className='confirm';d.dataset.id=p.id;
+  d.innerHTML=`<div class="lead">${auto?'Going ahead in '+p.seconds+'s':'Needs your approval'}</div><div class="why">${esc(p.reason)}</div>${auto?`<div class="c-bar"><i style="animation-duration:${p.seconds}s"></i></div>`:''}<div class="c-actions"><button class="btn sm primary" data-act="approve" data-id="${p.id}">${auto?'Do it now':'Approve'}</button><button class="btn sm" data-act="cancel" data-id="${p.id}">Cancel</button></div>`;
+  R.confirmEl=d;blockAdd(d);
+}
+function showAsk(p){
+  const R=S.R;const d=document.createElement('div');d.className='ask';
+  d.innerHTML=`<div class="q">${esc(p.question)}</div><div class="row2"><input class="input" id="ask-in" placeholder="Your answer…" autocomplete="off"><button class="btn sm primary" data-act="answer">Send</button></div>`;
+  R.askEl=d;blockAdd(d);setTimeout(()=>{const i=$('#ask-in');i&&i.focus();},50);
+}
+function onMM(p){
+  if(p.type==='run_started'){
+    const mineHere=S.pending;S.pending=false;
+    const prev=S.R;S.R=newR(p);
+    if(prev&&prev.el&&!prev.fin)S.R.el=prev.el;
+    updateFoot();
+    if(S.page==='home'&&(S.chatId==null||S.chatId===p.chat_id||!mineHere)){
+      const changed=S.chatId!==p.chat_id;
+      S.chatId=p.chat_id;
+      if(changed&&!mineHere)S.msgs=[{id:'tmp',role:'user',content:p.task,created_at:Date.now()/1000,tmp:true}];
+      loadChats().then(()=>{renderNav();setTitle();});
+      if(!$('#thread'))renderMain();else renderThread(true);
+      if(changed&&!mineHere)refreshMsgs().then(()=>{if(!S.msgs.some(m=>m.role==='user'&&m.content===p.task))S.msgs.push({id:'tmp',role:'user',content:p.task,tmp:true});renderThread(true);});
+    }
+    return;
+  }
+  const R=S.R;if(!R)return;
+  switch(p.type){
+    case 'status':R.status=p.text;break;
+    case 'screen':R.app=p.app;R.win=p.window;R.elements=p.elements;break;
+    case 'thinking':R.status='Thinking…';break;
+    case 'brain_reply':R.status='';break;
+    case 'text':{
+      const last=R.lines[R.lines.length-1];
+      if(R.openText&&last&&last.k==='text')last.text+=p.text;else R.lines.push({k:'text',text:p.text});
+      R.openText=true;break;}
+    case 'say':R.lines.push({k:'say',text:p.text});R.openText=false;break;
+    case 'step':{
+      let s=R.steps[R.idx[p.index]];
+      if(!s){s={};R.idx[p.index]=R.steps.length;R.steps.push(s);}
+      Object.assign(s,{label:p.label,status:p.status,detail:p.detail,tool:p.tool});
+      R.openText=false;if(p.status==='running')R.status='';break;}
+    case 'confirm':showConfirm(p);break;
+    case 'confirm_resolved':
+      if(R.confirmEl){R.confirmEl.remove();R.confirmEl=null;}
+      R.lines.push({k:'note',text:p.approved?'Approved — continuing':'Cancelled'});break;
+    case 'ask_user':showAsk(p);break;
+    case 'paused':{
+      const d=document.createElement('div');d.className='paused';d.innerHTML=`<div class="spin"></div><span>Paused${p.reason?' — '+esc(p.reason):''}. Marsmelo will continue when you stop.</span>`;
+      R.pausedEl=d;blockAdd(d);break;}
+    case 'resumed':if(R.pausedEl){R.pausedEl.remove();R.pausedEl=null;}break;
+    case 'remembered':toast('Remembered: '+p.content);break;
+    case 'learned':toast('Learned a routine: '+((p.skill&&p.skill.name)||p.skill||''));break;
+    case 'delegate':{const d=R.delegates[p.agent]||(R.delegates[p.agent]={text:'',open:true});d.text+=(d.text?'\n':'')+p.text;break;}
+    case 'usage':R.cost=p.cost_usd||0;break;
+    case 'finished':return onFinished(p);
+  }
+  paintRun();
+}
+async function onFinished(p){
+  const R=S.R;if(!R)return;
+  R.fin=p;R.confirmEl&&R.confirmEl.remove();R.askEl&&R.askEl.remove();R.pausedEl&&R.pausedEl.remove();
+  const cid=R.chatId;
+  updateFoot();updateSend();
+  if(S.page==='home'&&S.chatId===cid){
+    await refreshMsgs();
+    const last=S.msgs[S.msgs.length-1];
+    if(!last||last.role!=='assistant'||last.tmp)S.msgs.push({id:'tmp-a',role:'assistant',content:p.summary||({stopped:'Stopped.',failed:'The task failed.',gave_up:'I could not finish this.'}[p.status]||'Done.'),meta:{status:p.status,steps:p.steps,cost_usd:p.cost_usd,ms:p.ms},created_at:Date.now()/1000});
+    else if(last&&!last.meta)last.meta={status:p.status,steps:p.steps,cost_usd:p.cost_usd,ms:p.ms};
+  }
+  S.R=null;
+  if(S.page==='home'&&S.chatId===cid){renderThread(true);updateSend();const ci=$('#cin');ci&&ci.focus();}
+  loadChats().then(()=>setTitle());updateFoot();
+  refreshState();
+}
+
+/* ---------- pages: routines ---------- */
+async function pRoutines(){
+  const list=await inv('schedules');if(list===ERR)return '';
+  return `<div class="page"><h1>Routines</h1><p class="sub">Have Marsmelo do a task on a schedule — every morning, every Monday, or once in 20 minutes.</p>
+  <div class="card pad"><div class="field"><label>Name</label><input class="input" id="sc-name" placeholder="Morning news"></div>
+  <div class="field"><label>When</label><input class="input" id="sc-spec" placeholder="every day at 9am" autocomplete="off"><div class="hint" id="sc-prev">Try “every monday at 10am”, “every 2h”, “in 20m” or “tomorrow 8am”.</div></div>
+  <div class="field"><label>What to do</label><textarea class="textarea" id="sc-task" placeholder="Open Safari and read me the top headlines"></textarea></div>
+  <button class="btn primary" data-act="sch-add">${ic('plus')}Add routine</button></div>
+  <h2>Scheduled</h2>
+  <div class="card">${list.length?list.map(s=>`<div class="item"><div class="body"><div class="tt">${esc(s.name)} <span class="badge">${esc(s.human||s.spec)}</span></div><div class="ss">${esc(s.task)}</div><div class="ss" style="color:var(--text-3)">${s.enabled?'Next '+esc(when(s.next_run)):'Paused'} · Last ${esc(s.last_run?ago(s.last_run):'never')}${s.last_status?` · ${esc(s.last_status)}`:''}</div></div>
+    <label class="switch"><input type="checkbox" data-chg="sch-toggle" data-id="${s.id}" ${s.enabled?'checked':''}><i></i></label>
+    <button class="icon-btn" data-act="sch-del" data-id="${s.id}" title="Delete">${ic('trash')}</button></div>`).join(''):`<div class="empty">${ic('clock')}<b>No routines yet</b>Add one above and it will run on its own.</div>`}</div></div>`;
+}
+let prevT;
+function previewSpec(){
+  const v=$('#sc-spec').value.trim(),p=$('#sc-prev'),i=$('#sc-spec');
+  clearTimeout(prevT);
+  if(!v){p.textContent='Try “every monday at 10am”, “every 2h”, “in 20m” or “tomorrow 8am”.';p.className='hint';i.classList.remove('bad');return;}
+  prevT=setTimeout(async()=>{
+    try{const r=await _inv('preview_schedule',{spec:v});if($('#sc-spec').value.trim()!==v)return;p.className='hint';p.textContent=`${r.human} · next run ${when(r.next)}`;i.classList.remove('bad');}
+    catch(e){if($('#sc-spec').value.trim()!==v)return;p.className='hint bad';p.textContent=errText(e);i.classList.add('bad');}
+  },250);
+}
+
+/* ---------- memory ---------- */
+async function pMemory(){
+  const [mem,sk]=await Promise.all([inv('memories'),inv('skills')]);if(mem===ERR||sk===ERR)return '';
+  const sect=(kind,title,ph)=>{const l=mem.filter(m=>m.kind===kind);return `<h2>${title}</h2><div class="card">${l.length?l.map(m=>`<div class="item" data-mid="${m.id}"><div class="body"><div class="tt mc">${esc(m.content)}</div><div class="ss">${m.uses?`Used ${m.uses}×`:'Not used yet'}${m.source?` · from ${esc(m.source)}`:''}</div></div><div class="acts"><button class="icon-btn" data-act="mem-edit" data-id="${m.id}" title="Edit">${ic('edit')}</button><button class="icon-btn" data-act="mem-del" data-id="${m.id}" title="Delete">${ic('trash')}</button></div></div>`).join(''):`<div class="empty" style="padding:22px"><b>Nothing here yet</b></div>`}
+    <div class="addrow"><input class="input" data-addk="${kind}" placeholder="${ph}"><button class="btn" data-act="mem-add" data-k="${kind}">${ic('plus')}Add</button></div></div>`;};
+  return `<div class="page"><h1>Memory</h1><p class="sub">What Marsmelo knows about you. It also learns by itself from finished tasks: facts you mention and routines that worked are saved here, and you can edit or delete anything.</p>
+  ${sect('user','About you','e.g. I prefer short replies')}${sect('note','Notes','e.g. Sam’s email is sam@example.com')}
+  <h2>Learned routines</h2><div class="card">${sk.length?sk.map(s=>{let steps=[];try{steps=JSON.parse(s.steps_json)||[];}catch{}return `<div class="item"><div class="body"><div class="tt">${esc(s.name)}</div><div class="ss">When: ${esc(s.trigger)} · used ${s.uses}×${s.uses?`, ${s.successes} worked`:''}</div><div class="chips">${steps.map((t,i)=>`<span class="chip">${i+1}. ${esc(t)}</span>`).join('')}</div></div><div class="acts"><button class="icon-btn" data-act="skill-del" data-id="${s.id}" title="Forget">${ic('trash')}</button></div></div>`;}).join(''):`<div class="empty">${ic('spark')}<b>No routines learned yet</b>After a task goes well, Marsmelo can remember how it did it and reuse it next time.</div>`}</div></div>`;
+}
+function inlineEdit(el,init,save){
+  const i=document.createElement('input');i.className='input';i.value=init;
+  el.replaceWith(i);i.focus();i.select();
+  let done=false;const fin=ok=>{if(done)return;done=true;if(ok&&i.value.trim()&&i.value.trim()!==init)save(i.value.trim());else save(null);};
+  i.addEventListener('keydown',e=>{if(e.key==='Enter')fin(true);if(e.key==='Escape')fin(false);});
+  i.addEventListener('blur',()=>fin(true));
+}
+
+/* ---------- connectors ---------- */
+async function pConnectors(){
+  const r=await inv('connectors');if(r===ERR)return '';
+  S.conn=r;
+  const stat=id=>(r.status||[]).find(s=>s.id===id)||{};
+  const cats={};r.presets.forEach(p=>(cats[p.category||'Other']=cats[p.category||'Other']||[]).push(p));
+  return `<div class="page"><h1>Connectors</h1><p class="sub">Give Marsmelo extra tools — files, GitHub, search — through MCP servers that run on your Mac.</p>
+  <h2>Installed</h2><div class="card">${r.stored.length?r.stored.map(c=>{const s=stat(c.id);const dot=!c.enabled?'':s.error?'bad':s.running?'ok':'warn';return `<div class="item"><span class="dot ${dot}" style="margin-top:7px"></span><div class="body"><div class="tt">${esc(c.name)}</div><div class="ss mono">${esc([c.command,...(c.args||[])].join(' '))}</div>${s.error?`<div class="ss" style="color:var(--bad);margin-top:3px">${esc(s.error)}</div>`:''}${(s.tools||[]).length?`<div class="chips">${s.tools.slice(0,10).map(t=>`<span class="chip">${esc(t)}</span>`).join('')}${s.tools.length>10?`<span class="chip">+${s.tools.length-10}</span>`:''}</div>`:''}</div>
+    <label class="switch"><input type="checkbox" data-chg="conn-toggle" data-id="${c.id}" ${c.enabled?'checked':''}><i></i></label><button class="icon-btn" data-act="conn-restart" data-id="${c.id}" title="Restart">${ic('spark')}</button><button class="icon-btn" data-act="conn-del" data-id="${c.id}" title="Remove">${ic('trash')}</button></div>`;}).join(''):`<div class="empty">${ic('plug')}<b>Nothing connected</b>Pick one below to get started.</div>`}</div>
+  <h2>Add</h2>${Object.entries(cats).map(([k,l])=>`<div class="cat" style="margin:14px 2px 8px">${esc(k)}</div><div class="grid" style="grid-template-columns:repeat(auto-fill,minmax(220px,1fr))">${l.map(p=>`<div class="card preset" data-act="preset" data-id="${esc(p.id)}"><b>${esc(p.name)}</b><span>${esc(p.description)}</span></div>`).join('')}</div>`).join('')}
+  <h2>Custom</h2><div class="card pad"><div class="grid g2"><div class="field"><label>Name</label><input class="input" id="cc-name" placeholder="My server"></div><div class="field"><label>Command</label><input class="input mono" id="cc-cmd" placeholder="npx"></div></div>
+  <div class="field"><label>Arguments (space-separated)</label><input class="input mono" id="cc-args" placeholder="-y my-mcp-server --flag"></div>
+  <div class="field"><label>Environment (one KEY=VALUE per line)</label><textarea class="textarea mono" id="cc-env" style="min-height:64px" placeholder="API_KEY=…"></textarea></div>
+  <button class="btn primary" data-act="custom-save">${ic('plus')}Add connector</button></div></div>`;
+}
+function openPreset(id){
+  const p=S.conn.presets.find(p=>p.id===id);if(!p)return;
+  const needPath=(p.args||[]).some(a=>a.includes('{path}'));
+  modal(`<div class="modal-h">${esc(p.name)}</div><div class="modal-b"><p style="margin-bottom:14px">${esc(p.description)}</p>
+    ${needPath?`<div class="field"><label>Folder path</label><input class="input mono" id="pr-path" placeholder="/Users/you/Documents" autocomplete="off"></div>`:''}
+    ${(p.env_keys||[]).map(k=>`<div class="field"><label>${esc(k)}</label><input class="input mono" type="password" data-env="${esc(k)}" autocomplete="off"></div>`).join('')}
+    ${!needPath&&!(p.env_keys||[]).length?'<div class="hint" style="color:var(--text-3)">Nothing else needed.</div>':''}</div>
+    <div class="modal-f"><button class="btn ghost" data-act="close-modal">Cancel</button><button class="btn primary" data-act="preset-save" data-id="${esc(p.id)}">Add ${esc(p.name)}</button></div>`);
+}
+
+/* ---------- usage ---------- */
+async function pUsage(){
+  const [u,runs]=await Promise.all([inv('usage'),inv('runs')]);if(u===ERR||runs===ERR)return '';
+  const L=u.local||{},M=u.marsmelo||{},O=u.openrouter;
+  const wins=(L.windows||[]).map(w=>`<div class="card pad"><div style="display:flex;justify-content:space-between;align-items:baseline;margin-bottom:10px"><b style="font-weight:500">${esc(provName(w.provider))} <span style="color:var(--text-2);font-weight:400">· ${esc(w.label)}</span></b><span style="font-size:20px;font-weight:600;letter-spacing:-.02em">${Math.round(w.used_percent)}%</span></div><div class="bar-track"><i style="width:${Math.min(100,w.used_percent)}%"></i></div><div style="margin-top:8px;color:var(--text-3);font-size:12.5px">${w.resets_at?'Resets in '+until(w.resets_at):'No reset time'}</div></div>`).join('');
+  const toks=L.tokens||[];
+  const spend=['today','week','month'].map(k=>{const m=M[k]||{};return `<div class="card pad stat"><span>${cap(k==='today'?'Today':k==='week'?'This week':'This month')}</span><b>${money(m.cost_usd)}</b><span>${m.runs||0} run${m.runs===1?'':'s'} · ${nf(m.tokens_in)} in / ${nf(m.tokens_out)} out</span></div>`;}).join('');
+  const orBox=O?`<div class="card pad"><div style="display:flex;justify-content:space-between;align-items:baseline"><b style="font-weight:500">OpenRouter credit ${O.label?`<span style="color:var(--text-3);font-weight:400">· ${esc(O.label)}</span>`:''}</b><span style="font-size:20px;font-weight:600;letter-spacing:-.02em">${O.limit_remaining!=null?money(O.limit_remaining)+' left':O.limit==null?'No limit':''}</span></div>${O.limit?`<div class="bar-track" style="margin-top:10px"><i style="width:${Math.min(100,(O.usage||0)/O.limit*100)}%"></i></div>`:''}<div style="margin-top:8px;color:var(--text-3);font-size:12.5px">Used ${money(O.usage)}${O.limit?' of '+money(O.limit):''}</div></div>`:'';
+  return `<div class="page"><div style="display:flex;align-items:center;gap:12px"><h1 style="flex:1">Usage</h1><button class="btn sm" data-act="usage-refresh">${ic('refresh')}Refresh</button></div><p class="sub">Your limits and spend, in one place.</p>
+  <h2>Limits</h2>${wins?`<div class="grid g2">${wins}</div>`:`<div class="card"><div class="empty">${ic('chart')}<b>No limit data yet</b>Limits appear once Claude Code or Codex has been used on this Mac.</div></div>`}
+  <h2>Marsmelo spend</h2><div class="grid g3">${spend}</div>
+  ${orBox?`<h2>Credit</h2>${orBox}`:''}
+  <h2>Tokens</h2><div class="card" style="overflow:hidden">${toks.length?`<table class="table"><tr><th>Provider</th><th>Period</th><th class="n">Input</th><th class="n">Output</th><th class="n">Cache read</th><th class="n">Cache write</th><th class="n">Sessions</th></tr>${toks.map(t=>`<tr><td class="tx">${esc(provName(t.provider))}</td><td>${esc(t.period)}</td><td class="n">${nf(t.input)}</td><td class="n">${nf(t.output)}</td><td class="n">${nf(t.cache_read)}</td><td class="n">${nf(t.cache_write)}</td><td class="n">${t.sessions}</td></tr>`).join('')}</table>`:`<div class="empty"><b>No token data</b></div>`}</div>
+  ${(L.notes||[]).length?`<div style="margin-top:10px;color:var(--text-3);font-size:12.5px">${L.notes.map(n=>`<div>${esc(n)}</div>`).join('')}</div>`:''}
+  <h2>Recent runs</h2><div class="card" style="overflow:hidden">${runs.length?`<table class="table"><tr><th>Task</th><th>Status</th><th>Model</th><th class="n">Steps</th><th class="n">Cost</th><th>When</th></tr>${runs.slice(0,25).map(r=>`<tr><td class="tx" title="${esc(r.task)}">${esc(r.task)}</td><td><span class="badge ${r.status==='done'||r.status==='answered'?'ok':r.status==='failed'||r.status==='gave_up'?'bad':''}">${esc(r.status)}</span></td><td class="tx" style="max-width:160px;color:var(--text-2)">${esc((r.model||'').replace(/^.*\//,''))}</td><td class="n">${r.steps}</td><td class="n">${money(r.cost_usd)}</td><td>${esc(ago(r.started_at))}</td></tr>`).join('')}</table>`:`<div class="empty"><b>No runs yet</b></div>`}</div></div>`;
+}
+
+/* ---------- settings ---------- */
+const sw=(k,on)=>`<label class="switch"><input type="checkbox" data-s="${k}" ${on?'checked':''}><i></i></label>`;
+const seg=(k,opts,cur)=>`<div class="seg" data-seg="${k}">${opts.map(([v,l])=>`<button data-v="${v}" class="${cur===v?'on':''}">${l}</button>`).join('')}</div>`;
+const row=(t,sub,ctl,col)=>`<div class="row ${col?'col':''}"><div class="lbl"><b>${t}</b>${sub?`<small>${sub}</small>`:''}</div>${ctl||''}</div>`;
+async function pSettings(){
+  await refreshState();
+  const s=S.settings,st=S.st||{},p=st.permissions||{};
+  const perm=(ok,label,sub,key,pane)=>row(label,sub,`<span class="badge ${ok?'ok':'warn'}">${ok?'Granted':'Needed'}</span>${ok?'':`<button class="btn sm primary" data-act="perm-grant">Grant</button>`}<button class="btn sm" data-act="perm-open" data-pane="${pane}">Open Settings</button>`);
+  const agents=(st.agents||[]).map(a=>row(a.kind==='codex'?'Codex':'Claude Code',`${esc(a.path)}`,`<span class="badge">${esc(a.version||'')}</span><span class="badge ${a.signed_in?'ok':'warn'}">${a.signed_in?'Signed in':'Not signed in'}</span>`)).join('')||row('No agents found','Install Codex or Claude Code to let Marsmelo delegate coding work to them.','');
+  return `<div class="page"><h1>Settings</h1><p class="sub">Changes save automatically.</p>
+  <h2>Model</h2><div class="card rows">
+    ${row('Provider','Where Marsmelo’s thinking comes from.',seg('provider',[['openrouter','OpenRouter'],['openai-compatible','Custom API'],['demo','Offline demo']],s.provider))}
+    ${s.provider!=='demo'?row('API key',st.has_key?'A key is saved in your Keychain.':'Paste a key to get started.',`<div style="display:flex;gap:8px;align-items:center"><input class="input" id="keyin" type="password" placeholder="${st.has_key?'••••••••••••':'sk-or-…'}" style="width:200px" autocomplete="off"><button class="btn sm primary" data-act="key-save">Save</button>${st.has_key?'<button class="btn sm" data-act="key-remove">Remove</button><button class="btn sm" data-act="key-test">Test</button>':''}</div>`)+`<div class="row" id="key-res" hidden></div>`:''}
+    ${s.provider==='openai-compatible'?row('Base URL','Any OpenAI-compatible endpoint.',`<input class="input mono" data-s="base_url" value="${esc(s.base_url)}" style="width:260px">`):''}
+    ${s.provider!=='demo'?row('Brain model','The main model that decides what to do.',`<div style="display:flex;gap:8px"><input class="input mono" data-s="brain_model" id="brain" value="${esc(s.brain_model)}" style="width:240px"><button class="btn sm" data-act="browse-models">${ic('search')}Browse</button></div>`):''}
+    ${row('Fast mode','Prefer speed over depth: fewer checks, quicker replies.',sw('fast_mode',s.fast_mode))}
+    ${s.provider!=='demo'?`<details class="row col" style="padding:0"><summary style="padding:13px 18px;cursor:pointer;color:var(--text-2);list-style:none;display:flex;gap:8px;align-items:center">${ic('chev')}More models (optional)</summary><div style="padding:0 18px 16px;display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px">${[['checker_model','Checker'],['grounder_model','Grounder'],['locator_model','Locator']].map(([k,l])=>`<div class="field" style="margin:0"><label>${l}</label><input class="input mono" data-s="${k}" value="${esc(s[k])}" placeholder="default"></div>`).join('')}</div></details>`:''}
+  </div>
+  <h2>Behaviour</h2><div class="card rows">
+    ${row('Mouse speed','How fast Marsmelo’s pointer moves.',seg('mouse_speed',[['slow','Slow'],['normal','Normal'],['fast','Fast'],['instant','Instant']],s.mouse_speed))}
+    ${row('Move the pointer','Show Marsmelo’s own cursor so you can follow along.',sw('move_pointer',s.move_pointer))}
+    ${row('Confirm countdown','Seconds to wait before risky actions go ahead.',`<div style="display:flex;gap:10px;align-items:center"><input class="range" type="range" min="1" max="10" step="1" data-s="confirm_seconds" data-num="1" value="${s.confirm_seconds}"><b id="cs-v" style="width:28px">${s.confirm_seconds}s</b></div>`)}
+    ${row('Always ask first','Never auto-proceed: risky actions wait for your approval.',sw('always_ask',s.always_ask))}
+    ${row('Pause when I move the mouse','Take-over protection: your hand always wins.',sw('takeover',s.takeover))}
+    ${row('Practice mode','Work in a safe practice desktop instead of your Mac.',sw('practice',s.practice))}
+    ${row('Learn from tasks','Remember facts and routines after tasks finish.',sw('learn',s.learn))}
+    ${row('Max rounds','Upper limit of think-and-act cycles per task.',`<input class="input" type="number" min="1" max="200" data-s="max_rounds" data-num="1" value="${s.max_rounds}" style="width:84px">`)}
+  </div>
+  <h2>Instructions</h2><div class="card pad"><textarea class="textarea" data-s="custom_instructions" placeholder="Anything Marsmelo should always keep in mind — tone, apps you prefer, things to avoid.">${esc(s.custom_instructions)}</textarea></div>
+  <h2>Agents</h2><div class="card rows">${agents}${row('Let delegated agents edit files','Off means they can only read and report back.',sw('delegate_writes',s.delegate_writes))}</div>
+  <h2>Permissions</h2><div class="card rows" id="perms">
+    ${perm(p.accessibility,'Accessibility','Lets Marsmelo click and type for you.','a','accessibility')}
+    ${perm(p.screen_recording,'Screen Recording','Lets Marsmelo see what is on screen.','s','screen')}</div>
+  <h2>Shortcut</h2><div class="card rows">${row('Command bar','Open the command bar from anywhere.',`<input class="input mono" data-s="hotkey" value="${esc(s.hotkey)}" style="width:150px">`)}</div>
+  <h2>Appearance</h2><div class="card rows">${row('Theme','',seg('theme',[['system','System'],['light','Light'],['dark','Dark']],s.theme||'system'))}</div>
+  <h2>About</h2><div class="card rows">${row('Marsmelo',`Version ${esc(st.version||'')}`,'')}${row('Data folder',`<span class="mono sel">${esc(st.data_dir||'')}</span>`,`<button class="btn sm" data-act="reveal-data">Show in Finder</button>`)}</div></div>`;
+}
+AFTER.settings=tok=>{
+  pollT=setInterval(async()=>{if(S.page!=='settings')return;const s=await _inv('app_state').catch(()=>null);if(!s)return;
+    const old=JSON.stringify(S.st&&S.st.permissions);S.st=s;if(JSON.stringify(s.permissions)!==old&&!document.activeElement.matches('input,textarea'))renderMain();updateFoot();},3000);
+};
+let saveT;
+function queueSave(){clearTimeout(saveT);saveT=setTimeout(async()=>{const r=await inv('save_settings',{settings:S.settings});if(r!==ERR)toast('Saved');updateFoot();},450);}
+function setSetting(k,v,rerender){
+  S.settings[k]=v;if(k==='theme')applyTheme();queueSave();
+  if(rerender){const y=view.scrollTop;renderMain().then(()=>{view.scrollTop=y;});}
+}
+async function openModels(){
+  const m=modal(`<div class="modal-h">Choose a model</div><div class="modal-b" style="padding-bottom:6px"><input class="input" id="mq" placeholder="Search models…" autocomplete="off"><div class="model-list" id="ml"><div class="empty">Loading…</div></div></div><div class="modal-f"><span style="color:var(--text-3);font-size:12px">Prices per million tokens</span><span class="sp"></span><button class="btn" data-act="close-modal">Close</button></div>`,'wide');
+  const load=async q=>{
+    const l=await inv('list_models',{filter:q||''});const box=$('#ml');if(!box)return;
+    if(l===ERR){box.innerHTML='<div class="empty"><b>Could not load models</b></div>';return;}
+    box.innerHTML=l.length?l.slice(0,200).map(x=>`<div class="model-row ${x.id===S.settings.brain_model?'sel':''}" data-act="pick-model" data-id="${esc(x.id)}"><div class="nm"><b>${esc(x.name||x.id)}</b><small>${esc(x.id)}${x.context?' · '+nf(x.context)+' ctx':''}</small></div>${x.free?'<span class="badge inv">Free</span>':`<span class="badge">$${x.prompt_per_m} / $${x.completion_per_m}</span>`}${x.image_input?'<span class="badge">Vision</span>':''}${x.tools?'<span class="badge">Tools</span>':''}</div>`).join(''):'<div class="empty"><b>No matches</b></div>';
+  };
+  let t;$('#mq').addEventListener('input',e=>{clearTimeout(t);t=setTimeout(()=>load(e.target.value),220);});
+  $('#mq').focus();load('');
+}
+
+/* ---------- onboarding ---------- */
+const OB={step:0};
+function openOnboarding(){OB.step=0;renderOB();}
+function renderOB(){
+  clearInterval(S.obPoll);
+  const dots=`<div class="dots">${[0,1,2].map(i=>`<i class="${i===OB.step?'on':''}"></i>`).join('')}</div>`;
+  const p=(S.st&&S.st.permissions)||{};
+  let body='',foot='';
+  if(OB.step===0){
+    body=`<div class="ob"><img class="ob-logo" src="logo.png" alt=""><h3>Welcome to Marsmelo</h3><p>Tell it what you want, in words or by voice, and it does it on your Mac while you watch — opening apps, clicking, typing, filling in forms.</p>
+    <ul><li>${ic('shield')}<span><b style="color:var(--text)">Risky actions wait.</b> Sending, deleting or paying shows a countdown first, and you can cancel or approve it at any moment.</span></li>
+    <li>${ic('hand')}<span><b style="color:var(--text)">Your hand always wins.</b> Move your mouse and Marsmelo pauses right away.</span></li>
+    <li>${ic('cursor')}<span><b style="color:var(--text)">You can follow along.</b> Marsmelo’s own cursor shows exactly what it is doing.</span></li></ul></div>`;
+    foot=`${dots}<span class="sp"></span><button class="btn primary" data-act="ob-next">Continue</button>`;
+  }else if(OB.step===1){
+    body=`<div class="ob"><h3>Two permissions</h3><p>macOS asks you to allow these once. Marsmelo only uses them while a task is running.</p><div class="card rows" style="margin-top:14px;color:var(--text)">
+      ${row('Accessibility','Click and type for you.',`<span class="badge ${p.accessibility?'ok':'warn'}">${p.accessibility?'Granted':'Needed'}</span>${p.accessibility?'':`<button class="btn sm primary" data-act="perm-grant">Grant</button><button class="btn sm" data-act="perm-open" data-pane="accessibility">Open</button>`}`)}
+      ${row('Screen Recording','See what is on screen.',`<span class="badge ${p.screen_recording?'ok':'warn'}">${p.screen_recording?'Granted':'Needed'}</span>${p.screen_recording?'':`<button class="btn sm primary" data-act="perm-grant">Grant</button><button class="btn sm" data-act="perm-open" data-pane="screen">Open</button>`}`)}</div>
+      <p style="margin-top:12px;font-size:12.5px;color:var(--text-3)">This page re-checks every couple of seconds. You can also skip and try practice mode first.</p></div>`;
+    foot=`${dots}<span class="sp"></span><button class="btn ghost" data-act="ob-back">Back</button><button class="btn primary" data-act="ob-next">${p.accessibility&&p.screen_recording?'Continue':'Skip for now'}</button>`;
+    S.obPoll=setInterval(async()=>{const s=await _inv('app_state').catch(()=>null);if(!s)return;const o=JSON.stringify(S.st&&S.st.permissions);S.st=s;S.settings=s.settings;if(JSON.stringify(s.permissions)!==o&&OB.step===1)renderOB();},2000);
+  }else{
+    body=`<div class="ob"><h3>Pick a brain</h3><p>Paste an OpenRouter key to use a real model, or look around first with the offline demo.</p>
+    <div class="field" style="margin-top:14px"><label>OpenRouter API key</label><input class="input" id="ob-key" type="password" placeholder="sk-or-…" autocomplete="off"></div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn" data-act="ob-demo">Use offline demo</button><button class="pill ${S.settings.practice?'on':''}" data-act="ob-practice" style="padding:7px 14px">${ic('shield')}Practice mode: ${S.settings.practice?'on':'off'}</button></div>
+    <p style="margin-top:12px;font-size:12.5px;color:var(--text-3)">Practice mode runs tasks in a safe sandbox desktop instead of your Mac.</p></div>`;
+    foot=`${dots}<span class="sp"></span><button class="btn ghost" data-act="ob-back">Back</button><button class="btn primary" data-act="ob-finish">Finish</button>`;
+  }
+  const keep=$('#ob-key')&&$('#ob-key').value;
+  const inner=`<div class="modal-b" style="padding-top:22px">${body}</div><div class="modal-f">${foot}</div>`;
+  const ex=$('#modal-root .modal.ob-m');
+  if(ex)ex.innerHTML=inner;else modal(inner,'ob-m');
+  if(keep&&$('#ob-key'))$('#ob-key').value=keep;
+}
+
+/* ---------- events ---------- */
+async function newTask(){
+  if(S.page==='home'&&S.chatId==null&&!hasThread()){const t=$('#cin');t&&t.focus();return;}
+  await navigate('home',null);
+}
+document.addEventListener('click',async e=>{
+  const el=e.target.closest('[data-act]');if(!el)return;
+  const a=el.dataset.act,id=el.dataset.id!=null?Number(el.dataset.id):null;
+  if(a==='scrim'){if(e.target===el&&!$('.ob'))closeModal();return;}
+  switch(a){
+    case 'toggle-side':S.collapsed=!S.collapsed;$('#app').classList.toggle('collapsed',S.collapsed);break;
+    case 'new':newTask();break;
+    case 'nav':navigate(el.dataset.p,null);break;
+    case 'chat':if(e.target.closest('input'))break;navigate('home',id);break;
+    case 'chat-del':{e.stopPropagation();const c=S.chats.find(c=>c.id===id);
+      if(el.dataset.arm!=='1'){el.dataset.arm='1';el.style.color='var(--bad)';setTimeout(()=>{el.dataset.arm='';el.style.color='';},2200);toast('Click × again to delete “'+(c?c.title:'')+'”');break;}
+      const r=await inv('delete_chat',{chatId:id});if(r===ERR)break;
+      if(S.chatId===id){S.msgs=[];S.chatId=null;}
+      await loadChats();renderNav();renderMain();break;}
+    case 'send':doSend();break;
+    case 'stop':inv('control',{c:{type:'stop'}});break;
+    case 'chip':{const t=$('#cin');if(t){t.value=el.dataset.t;autogrow();updateSend();t.focus();}break;}
+    case 'toggle-practice':{S.settings.practice=!S.settings.practice;queueSave();renderMain();updateFoot();break;}
+    case 'approve':inv('control',{c:{type:'approve',id}});break;
+    case 'cancel':inv('control',{c:{type:'cancel',id}});break;
+    case 'answer':{const i=$('#ask-in');if(i&&i.value.trim()){const t=i.value.trim();await inv('control',{c:{type:'answer',text:t}});S.R.askEl&&S.R.askEl.remove();S.R.askEl=null;S.R.lines.push({k:'steer',text:t});paintRun();}break;}
+    case 'close-modal':closeModal();break;
+    case 'perm-grant':{const r=await inv('request_permissions');if(r!==ERR){S.st.permissions=r;updateFoot();OB.step===1&&$('.ob')?renderOB():S.page==='settings'&&renderMain();}break;}
+    case 'perm-open':inv('open_privacy',{pane:el.dataset.pane});break;
+    case 'key-save':{const v=$('#keyin').value.trim();if(!v){toast('Paste a key first','err');break;}const r=await inv('set_api_key',{key:v});if(r!==ERR){toast('Key saved');renderMain();}break;}
+    case 'key-remove':{const r=await inv('set_api_key',{key:null});if(r!==ERR){toast('Key removed');renderMain();}break;}
+    case 'key-test':{const r=await inv('test_key');if(r===ERR)break;const d=(r&&r.data)||r||{};const b=$('#key-res');
+      b.hidden=false;b.innerHTML=`<div class="lbl"><b>Key works</b><small>${d.limit_remaining!=null?money(d.limit_remaining)+' credit remaining':d.limit==null?'No spending limit':''}${d.usage!=null?' · '+money(d.usage)+' used':''}</small></div>`;break;}
+    case 'browse-models':openModels();break;
+    case 'pick-model':{setSetting('brain_model',el.dataset.id);const b=$('#brain');if(b)b.value=el.dataset.id;closeModal();break;}
+    case 'mem-add':{const i=$(`[data-addk="${el.dataset.k}"]`);if(!i.value.trim())break;const r=await inv('add_memory',{kind:el.dataset.k,content:i.value.trim()});if(r!==ERR)renderMain();break;}
+    case 'mem-edit':{const it=el.closest('.item');const tt=$('.mc',it);inlineEdit(tt,tt.textContent,async v=>{if(v){const r=await inv('update_memory',{id,content:v});if(r!==ERR)toast('Saved');}renderMain();});break;}
+    case 'mem-del':{const r=await inv('delete_memory',{id});if(r!==ERR)renderMain();break;}
+    case 'skill-del':{const r=await inv('delete_skill',{id});if(r!==ERR)renderMain();break;}
+    case 'sch-add':{
+      const name=$('#sc-name').value.trim(),spec=$('#sc-spec').value.trim(),task=$('#sc-task').value.trim();
+      if(!name||!spec||!task){toast('Fill in name, when and what to do','err');break;}
+      const r=await inv('add_schedule',{name,spec,task});if(r!==ERR){toast('Routine added');renderMain();}break;}
+    case 'sch-del':{const r=await inv('delete_schedule',{id});if(r!==ERR)renderMain();break;}
+    case 'preset':openPreset(el.dataset.id);break;
+    case 'preset-save':{
+      const p=S.conn.presets.find(p=>p.id===el.dataset.id);const pe=$('#pr-path');
+      if(pe&&!pe.value.trim()){toast('Enter a folder path','err');break;}
+      const env={};$$('[data-env]').forEach(i=>{if(i.value)env[i.dataset.env]=i.value;});
+      const missing=(p.env_keys||[]).filter(k=>!env[k]);if(missing.length){toast('Missing '+missing.join(', '),'err');break;}
+      const conn={id:0,name:p.name,kind:'mcp-stdio',command:p.command,args:(p.args||[]).map(x=>x.replace('{path}',pe?pe.value.trim():'')),env,enabled:true,created_at:0};
+      const r=await inv('save_connector',{connector:conn});if(r!==ERR){closeModal();toast(p.name+' added');renderMain();}break;}
+    case 'custom-save':{
+      const name=$('#cc-name').value.trim(),command=$('#cc-cmd').value.trim();if(!name||!command){toast('Name and command are required','err');break;}
+      const args=$('#cc-args').value.trim().split(/\s+/).filter(Boolean),env={};
+      $('#cc-env').value.split('\n').forEach(l=>{const i=l.indexOf('=');if(i>0)env[l.slice(0,i).trim()]=l.slice(i+1).trim();});
+      const r=await inv('save_connector',{connector:{id:0,name,kind:'mcp-stdio',command,args,env,enabled:true,created_at:0}});if(r!==ERR){toast('Connector added');renderMain();}break;}
+    case 'reveal-data':{await inv('reveal_data_dir');break;}
+    case 'conn-restart':{const r=await inv('restart_connector',{id});if(r!==ERR){toast('Restarted');renderMain();}break;}
+    case 'conn-del':{const r=await inv('delete_connector',{id});if(r!==ERR)renderMain();break;}
+    case 'usage-refresh':renderMain();break;
+    case 'ob-next':OB.step++;renderOB();break;
+    case 'ob-back':OB.step--;renderOB();break;
+    case 'ob-demo':{S.settings.provider='demo';await inv('save_settings',{settings:S.settings});toast('Offline demo on');break;}
+    case 'ob-practice':S.settings.practice=!S.settings.practice;renderOB();updateFoot();break;
+    case 'ob-finish':{
+      const k=$('#ob-key')&&$('#ob-key').value.trim();
+      if(k){const r=await inv('set_api_key',{key:k});if(r===ERR)break;S.settings.provider='openrouter';}
+      S.settings.onboarded=true;const r=await inv('save_settings',{settings:S.settings});if(r===ERR)break;
+      closeModal();await refreshState();if(S.page==='home')renderMain();break;}
+  }
+});
+document.addEventListener('change',async e=>{
+  const el=e.target;
+  if(el.dataset.chg==='sch-toggle'){const r=await inv('toggle_schedule',{id:Number(el.dataset.id),enabled:el.checked});if(r!==ERR)renderMain();}
+  if(el.dataset.chg==='conn-toggle'){const c=S.conn.stored.find(c=>c.id===Number(el.dataset.id));const r=await inv('save_connector',{connector:{...c,enabled:el.checked}});if(r!==ERR)renderMain();}
+  if(el.dataset.s&&el.type==='checkbox'){setSetting(el.dataset.s,el.checked,el.dataset.s==='practice');}
+});
+document.addEventListener('input',e=>{
+  const el=e.target;
+  if(el.id==='sc-spec')previewSpec();
+  if(el.dataset&&el.dataset.s&&el.type!=='checkbox'){
+    const v=el.dataset.num?Number(el.value):el.value;
+    if(el.dataset.s==='confirm_seconds'){const o=$('#cs-v');if(o)o.textContent=v+'s';}
+    setSetting(el.dataset.s,v);
+  }
+});
+document.addEventListener('click',e=>{
+  const b=e.target.closest('.seg button');if(!b)return;
+  const k=b.parentNode.dataset.seg;setSetting(k,b.dataset.v,k==='provider'||k==='theme'?true:false);
+  if(k!=='provider'&&k!=='theme')$$('button',b.parentNode).forEach(x=>x.classList.toggle('on',x===b));
+});
+document.addEventListener('keydown',e=>{
+  const mod=e.metaKey||e.ctrlKey;
+  if(mod&&e.key==='n'){e.preventDefault();newTask();}
+  else if(mod&&e.key==='k'){e.preventDefault();if(S.page!=='home')navigate('home',S.chatId).then(()=>$('#cin')&&$('#cin').focus());else{const t=$('#cin');t&&t.focus();}}
+  else if(mod&&e.key===','){e.preventDefault();navigate('settings');}
+  else if(e.key==='Escape'){
+    if($('.scrim')&&!$('.ob')){closeModal();return;}
+    const n=Date.now();if(running()&&n-(S.lastEsc||0)<600){inv('control',{c:{type:'stop'}});toast('Stopping…');}S.lastEsc=n;
+  }
+  if(e.key==='Enter'&&e.target.id==='ask-in'){e.preventDefault();$('[data-act=answer]').click();}
+  if(e.key==='Enter'&&e.target.matches('[data-addk]')){$(`[data-act=mem-add][data-k="${e.target.dataset.addk}"]`).click();}
+});
+document.addEventListener('dblclick',e=>{
+  const it=e.target.closest('.chat-item');if(!it||e.target.closest('.x'))return;
+  const id=Number(it.dataset.id),c=S.chats.find(c=>c.id===id);if(!c)return;
+  const sp=$('.t',it);if(!sp)return;
+  inlineEdit(sp,c.title,async v=>{if(v){const r=await inv('rename_chat',{chatId:id,title:v});if(r!==ERR)c.title=v;}renderChats();setTitle();});
+});
+window.addEventListener('focus',()=>{if(S.page==='settings')return;refreshState();});
+
+/* ---------- boot ---------- */
+listen('mm',e=>onMM(e.payload||{}));
+listen('mm-error',e=>{toast(errText(e.payload),'err');if(S.R&&!S.R.fin){S.R.lines.push({k:'note',text:errText(e.payload)});paintRun();}});
+listen('settings',e=>{S.settings=e.payload;applyTheme();updateFoot();});
+(async()=>{
+  await refreshState();await loadChats();renderNav();renderMain();
+  if(S.st&&S.st.running&&S.R)updateFoot();
+  if(S.st&&!S.settings.onboarded)openOnboarding();
+})();
+})();

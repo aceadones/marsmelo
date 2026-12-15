@@ -1,1 +1,70 @@
-<!doctype html><html><body>loading</body></html>
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Marsmelo overlay</title>
+<style>
+:root{color-scheme:light}
+html,body{margin:0;width:100%;height:100%;background:transparent!important;overflow:hidden;pointer-events:none;user-select:none;-webkit-user-select:none;font:12.5px/1.3 -apple-system,"SF Pro Text",system-ui,sans-serif}
+#stage{position:fixed;inset:0;transition:opacity .5s}
+#stage.off{opacity:0}
+#cur{position:absolute;left:0;top:0;will-change:transform;opacity:0;transition:opacity .25s}
+#cur.on{opacity:1}
+#cur svg{display:block;width:26px;height:26px;filter:drop-shadow(0 2px 3px rgba(0,0,0,.35)) drop-shadow(0 6px 10px rgba(0,0,0,.18));transform-origin:4px 3px;transition:transform .12s}
+#cur.press svg{transform:scale(.88)}
+#lab{position:absolute;left:20px;top:22px;max-width:320px;padding:5px 11px;border-radius:99px;background:rgba(20,20,20,.62);color:#fff;border:1px solid rgba(255,255,255,.22);-webkit-backdrop-filter:blur(14px) saturate(1.6);backdrop-filter:blur(14px) saturate(1.6);box-shadow:0 4px 14px rgba(0,0,0,.25);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;opacity:0;transition:opacity .2s;font-weight:500}
+#lab.on{opacity:1}
+.ripple{position:absolute;width:12px;height:12px;margin:-6px 0 0 -6px;border-radius:50%;border:2px solid #fff;box-shadow:0 0 0 1.5px rgba(0,0,0,.55),0 0 14px rgba(255,255,255,.6);animation:rip .6s ease-out forwards}
+@keyframes rip{to{transform:scale(4.5);opacity:0}}
+.hl{position:absolute;border-radius:10px;border:2px solid #fff;box-shadow:0 0 0 2px rgba(0,0,0,.55),0 0 0 6px rgba(255,255,255,.14),0 0 24px rgba(255,255,255,.55);opacity:0;animation:hl 1.2s ease-out forwards}
+.hl span{position:absolute;left:-2px;top:-26px;padding:2px 9px;border-radius:99px;background:rgba(20,20,20,.7);color:#fff;font-size:11.5px;white-space:nowrap;border:1px solid rgba(255,255,255,.2)}
+@keyframes hl{0%{opacity:0;transform:scale(1.04)}15%{opacity:1;transform:scale(1)}70%{opacity:1}100%{opacity:0}}
+</style>
+</head>
+<body>
+<div id="stage">
+  <div id="cur">
+    <svg viewBox="0 0 26 26"><path d="M4.2 2.6 L4.2 19.6 L8.6 15.6 L11.6 22.4 L14.6 21 L11.7 14.5 L17.6 14.2 Z" fill="#fff" stroke="#151515" stroke-width="1.5" stroke-linejoin="round"/></svg>
+    <div id="lab"></div>
+  </div>
+</div>
+<script>if(!window.__TAURI__)document.write('<script src="dev-mock.js"><\/script>')</script>
+<script>
+(()=>{
+const {listen}=window.__TAURI__.event;
+const stage=document.getElementById('stage'),cur=document.getElementById('cur'),lab=document.getElementById('lab');
+let tx=-100,ty=-100,x=-100,y=-100,raf=0,hideT=0,first=true;
+function loop(){
+  const dx=tx-x,dy=ty-y;
+  if(Math.abs(dx)<.15&&Math.abs(dy)<.15){x=tx;y=ty;raf=0;}
+  else{const k=Math.min(1,dx*dx+dy*dy>90000?.22:.3);x+=dx*k;y+=dy*k;raf=requestAnimationFrame(loop);}
+  cur.style.transform=`translate3d(${x}px,${y}px,0)`;
+}
+function go(nx,ny){tx=nx;ty=ny;if(first){x=nx;y=ny;first=false;}if(!raf)raf=requestAnimationFrame(loop);}
+function ripple(){const r=document.createElement('div');r.className='ripple';r.style.left=tx+'px';r.style.top=ty+'px';stage.appendChild(r);setTimeout(()=>r.remove(),700);}
+function label(t){if(!t){lab.classList.remove('on');return;}lab.textContent=t;lab.classList.add('on');}
+function show(){clearTimeout(hideT);stage.classList.remove('off');}
+listen('mm',e=>{
+  const p=e.payload||{};
+  switch(p.type){
+    case 'run_started':show();first=true;label('');break;
+    case 'step':if(p.status==='running')label(p.label);break;
+    case 'cursor':
+      show();
+      if(p.phase==='hide'){cur.classList.remove('on');label('');break;}
+      cur.classList.add('on');go(p.x,p.y);
+      if(p.phase==='click'){cur.classList.add('press');setTimeout(()=>cur.classList.remove('press'),160);ripple();}
+      break;
+    case 'highlight':{
+      show();const r=p.rect||{};const d=document.createElement('div');d.className='hl';
+      d.style.cssText=`left:${r.x}px;top:${r.y}px;width:${r.w}px;height:${r.h}px`;
+      if(p.label){const s=document.createElement('span');s.textContent=p.label;d.appendChild(s);}
+      stage.appendChild(d);setTimeout(()=>d.remove(),1300);break;}
+    case 'finished':
+      label('');hideT=setTimeout(()=>{stage.classList.add('off');cur.classList.remove('on');},500);break;
+  }
+});
+})();
+</script>
+</body>
+</html>

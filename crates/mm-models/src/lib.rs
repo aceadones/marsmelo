@@ -392,7 +392,18 @@ impl Brain for OpenAiCompat {
 
     async fn chat(&self, req: ChatRequest, on_event: &(dyn Fn(StreamEvent) + Send + Sync)) -> Result<ChatResponse> {
         let started = Instant::now();
-        let resp = self.post("/chat/completions").json(&self.body(&req, true)).send().await.context("model request")?;
+        let mut req = req;
+        let mut resp = self.post("/chat/completions").json(&self.body(&req, true)).send().await.context("model request")?;
+        if resp.status() == reqwest::StatusCode::BAD_REQUEST && req.no_reasoning {
+            // Some models refuse to run with thinking off: retry once with it on.
+            let v: Value = resp.json().await.unwrap_or(Value::Null);
+            let msg = error_text(&v).to_lowercase();
+            if !msg.contains("reasoning") {
+                bail!("{} error (400 Bad Request): {}", self.label, error_text(&v));
+            }
+            req.no_reasoning = false;
+            resp = self.post("/chat/completions").json(&self.body(&req, true)).send().await.context("model request")?;
+        }
         let status = resp.status();
         if !status.is_success() {
             let v: Value = resp.json().await.unwrap_or(Value::Null);

@@ -88,6 +88,7 @@ impl Default for Settings {
 struct ActiveRun {
     inbox: Arc<Inbox>,
     run_id: i64,
+    chat_id: Option<i64>,
 }
 
 pub struct Runtime {
@@ -255,7 +256,7 @@ impl Runtime {
                 let _ = self.store.finish_run(run_id, "failed", "Another task is running", 0, 0.0, 0, 0);
                 bail!("Marsmelo is already working on a task");
             }
-            *a = Some(ActiveRun { inbox: inbox.clone(), run_id });
+            *a = Some(ActiveRun { inbox: inbox.clone(), run_id, chat_id });
         }
         struct Clear<'a>(&'a Mutex<Option<ActiveRun>>);
         impl Drop for Clear<'_> {
@@ -334,6 +335,11 @@ impl Runtime {
 
     pub fn active_run_id(&self) -> Option<i64> {
         self.active.lock().unwrap().as_ref().map(|a| a.run_id)
+    }
+
+    /// (run id, chat id) of the task in progress, if any.
+    pub fn active_run(&self) -> Option<(i64, Option<i64>)> {
+        self.active.lock().unwrap().as_ref().map(|a| (a.run_id, a.chat_id))
     }
 
     /// Run any schedules that are due (one at a time, only when idle).

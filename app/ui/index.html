@@ -1,1 +1,37 @@
-<!doctype html><html><body>loading</body></html>
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Marsmelo</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<div class="app" id="app">
+  <aside class="sidebar">
+    <div class="side-top" data-tauri-drag-region>
+      <button class="icon-btn" data-act="toggle-side" title="Hide sidebar"><svg class="i" viewBox="0 0 16 16"><rect x="2" y="3" width="12" height="10" rx="2.5"/><path d="M6 3v10"/></svg></button>
+    </div>
+    <div class="brand"><img src="logo.png" alt="">Marsmelo</div>
+    <button class="side-new" data-act="new"><svg class="i" viewBox="0 0 16 16"><path d="M8 3v10M3 8h10"/></svg>New task<kbd>⌘N</kbd></button>
+    <nav class="nav" id="nav"></nav>
+    <div class="side-label">Recent</div>
+    <div class="chat-list" id="chats"></div>
+    <div class="side-foot"><span class="dot" id="st-dot"></span><span id="st-text">Ready</span><span style="flex:1"></span><span class="badge" id="st-practice" hidden>Practice</span></div>
+  </aside>
+  <main class="main">
+    <div class="main-top" data-tauri-drag-region>
+      <button class="icon-btn tog-main" data-act="toggle-side" title="Show sidebar"><svg class="i" viewBox="0 0 16 16"><rect x="2" y="3" width="12" height="10" rx="2.5"/><path d="M6 3v10"/></svg></button>
+      <div class="title" id="title" data-tauri-drag-region></div>
+      <div class="spacer" data-tauri-drag-region></div>
+      <div id="top-right"></div>
+    </div>
+    <div class="view" id="view"></div>
+  </main>
+</div>
+<div class="toasts" id="toasts"></div>
+<div id="modal-root"></div>
+<script>if(!window.__TAURI__)document.write('<script src="dev-mock.js"><\/script>')</script>
+<script src="app.js"></script>
+</body>
+</html>

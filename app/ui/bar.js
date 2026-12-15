@@ -1,0 +1,109 @@
+(()=>{
+const {invoke}=window.__TAURI__.core,{listen}=window.__TAURI__.event;
+const $=s=>document.querySelector(s);
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const inp=$('#inp'),go=$('#go'),run=$('#run');
+const I={ok:'<svg class="i" viewBox="0 0 16 16"><path d="m3.5 8.5 3 3 6-7"/></svg>',x:'<svg class="i" viewBox="0 0 16 16"><path d="m4 4 8 8M12 4l-8 8"/></svg>',dash:'<svg class="i" viewBox="0 0 16 16"><path d="M4 8h8"/></svg>'};
+let st=null,lastEsc=0,theme='system';
+function applyTheme(t){theme=t||'system';if(t==='light'||t==='dark')document.documentElement.dataset.theme=t;else delete document.documentElement.dataset.theme;}
+invoke('app_state').then(s=>applyTheme(s.settings.theme)).catch(()=>{});
+listen('settings',e=>applyTheme(e.payload&&e.payload.theme));
+
+function fresh(){return {steps:[],map:{},label:'Starting…',cost:0,confirm:null,ask:null,fin:null,paused:null};}
+function setRunning(on){
+  go.classList.toggle('stop',on);
+  go.innerHTML=on?'<svg class="i" viewBox="0 0 16 16"><rect x="4" y="4" width="8" height="8" rx="1.8"/></svg>':'<svg class="i" viewBox="0 0 16 16"><path d="M8 13V3M3.5 7.5 8 3l4.5 4.5"/></svg>';
+  go.title=on?'Stop':'Send';
+}
+function paint(){
+  if(!st){run.hidden=true;run.innerHTML='';return;}
+  run.hidden=false;
+  let h='';
+  if(st.fin){
+    const f=st.fin;
+    h+=`<div class="sum">${esc(f.summary||({stopped:'Stopped.',failed:'Something went wrong.',gave_up:'I could not finish this.'}[f.status]||'Done.'))}</div>`;
+    h+=`<div class="foot"><span>${esc(f.status)} · ${f.steps??0} steps · ${((f.ms||0)/1000).toFixed(1)}s${f.cost_usd?' · $'+Number(f.cost_usd).toFixed(4):''}</span><span class="sp"></span><button class="btn sm" data-a="open">Open in Marsmelo</button></div>`;
+  }else{
+    h+=`<div class="cur"><div class="spin"></div><span>${esc(st.paused?'Paused — '+st.paused:st.label)}</span><em class="cost">${st.cost?'$'+st.cost.toFixed(4):''}</em></div>`;
+    const last=st.steps.slice(-5,-1);
+    if(last.length)h+=`<div class="hist">${last.map(s=>`<div class="${s.status}">${s.status==='ok'?I.ok:s.status==='failed'?I.x:I.dash}<span>${esc(s.label)}</span></div>`).join('')}</div>`;
+    if(st.confirm){
+      const c=st.confirm;
+      h+=`<div class="confirm"><div class="why">${esc(c.reason)}</div>${c.auto?`<div class="c-bar"><i style="animation-duration:${c.seconds}s"></i></div>`:''}<div class="c-actions"><button class="btn sm primary" data-a="approve">${c.auto?'Do it now':'Approve'}</button><button class="btn sm" data-a="cancel">Cancel</button></div></div>`;
+    }
+    if(st.ask){
+      h+=`<div class="ask"><div class="q">${esc(st.ask)}</div><div class="row2"><input class="input" id="ask-in" placeholder="Your answer…" autocomplete="off"><button class="btn sm primary" data-a="answer">Send</button></div></div>`;
+    }
+  }
+  // preserve ask input value/focus across repaints
+  const ai=$('#ask-in'),av=ai&&ai.value,hadFocus=ai&&document.activeElement===ai;
+  run.innerHTML=h;
+  const ni=$('#ask-in');if(ni){if(av)ni.value=av;if(hadFocus||!ai)ni.focus();}
+}
+let alwaysAsk=false;
+invoke('app_state').then(s=>{alwaysAsk=!!s.settings.always_ask;}).catch(()=>{});
+
+function submit(){
+  const t=inp.value.trim();
+  if(!t||st&&!st.fin)return;
+  st=fresh();setRunning(true);inp.disabled=true;paint();
+  invoke('run_task',{task:t,chatId:null}).catch(e=>{
+    st={...fresh(),fin:{status:'failed',summary:String(e),steps:0,ms:0}};setRunning(false);inp.disabled=false;paint();
+  });
+}
+go.onclick=()=>{if(st&&!st.fin)invoke('control',{c:{type:'stop'}});else submit();};
+inp.addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.isComposing){e.preventDefault();submit();}});
+document.addEventListener('keydown',e=>{
+  if(e.key!=='Escape')return;
+  const running=st&&!st.fin;
+  if(!running){invoke('hide_bar');return;}
+  const n=Date.now();if(n-lastEsc<600)invoke('control',{c:{type:'stop'}});lastEsc=n;
+});
+run.addEventListener('click',e=>{
+  const b=e.target.closest('[data-a]');if(!b)return;
+  const a=b.dataset.a;
+  if(a==='open')invoke('show_main');
+  if(a==='approve'&&st.confirm)invoke('control',{c:{type:'approve',id:st.confirm.id}});
+  if(a==='cancel'&&st.confirm)invoke('control',{c:{type:'cancel',id:st.confirm.id}});
+  if(a==='answer')sendAnswer();
+});
+run.addEventListener('keydown',e=>{if(e.key==='Enter'&&e.target.id==='ask-in')sendAnswer();});
+function sendAnswer(){const i=$('#ask-in');if(!i||!i.value.trim())return;invoke('control',{c:{type:'answer',text:i.value.trim()}});st.ask=null;paint();}
+
+listen('bar-open',()=>{
+  if(st&&st.fin){st=null;setRunning(false);inp.disabled=false;inp.value='';paint();}
+  inp.focus();inp.select();
+});
+listen('mm',e=>{
+  const p=e.payload||{};
+  if(p.type==='run_started'){
+    if(!st||st.fin)st=fresh();
+    setRunning(true);inp.disabled=true;if(!inp.value)inp.value=p.task||'';
+  }
+  if(!st)return;
+  switch(p.type){
+    case 'status':st.label=p.text;break;
+    case 'thinking':st.label='Thinking…';break;
+    case 'step':{
+      let s=st.map[p.index];
+      if(!s){s={};st.map[p.index]=s;st.steps.push(s);}
+      Object.assign(s,{label:p.label,status:p.status});
+      if(p.status==='running')st.label=p.label;
+      break;}
+    case 'confirm':st.confirm={id:p.id,reason:p.reason,seconds:p.seconds,auto:!alwaysAsk};break;
+    case 'confirm_resolved':st.confirm=null;break;
+    case 'ask_user':st.ask=p.question;break;
+    case 'paused':st.paused=p.reason||'paused';break;
+    case 'resumed':st.paused=null;break;
+    case 'usage':st.cost=p.cost_usd||0;break;
+    case 'finished':
+      st.fin=p;st.confirm=null;st.ask=null;setRunning(false);inp.disabled=false;inp.value='';break;
+  }
+  paint();
+});
+listen('mm-error',e=>{
+  if(st&&!st.fin){st.fin={status:'failed',summary:String(e.payload),steps:0,ms:0};setRunning(false);inp.disabled=false;paint();}
+});
+new ResizeObserver(()=>invoke('bar_resize',{height:Math.ceil(document.body.scrollHeight)}).catch(()=>{})).observe(document.body);
+setRunning(false);inp.focus();
+})();
