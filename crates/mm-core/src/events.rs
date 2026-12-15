@@ -1,0 +1,80 @@
+//! Events the agent sends to the UI, and controls the UI sends back.
+
+use mm_ax::Rect;
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Event {
+    RunStarted { run_id: i64, chat_id: Option<i64>, task: String, brain: String, desktop: String },
+    Status { text: String },
+    Screen { app: String, window: Option<String>, elements: usize, ms: u64 },
+    Thinking { round: u32 },
+    BrainReply { ms: u64, first_token_ms: Option<u64>, steps: usize },
+    Text { text: String },
+    Step { index: u32, tool: String, label: String, status: StepStatus, detail: Option<String> },
+    Cursor { x: f64, y: f64, phase: CursorPhase },
+    Highlight { rect: Rect, label: String },
+    Confirm { id: u32, reason: String, seconds: u32 },
+    ConfirmResolved { id: u32, approved: bool },
+    Say { text: String },
+    AskUser { question: String },
+    Paused { reason: String },
+    Resumed,
+    Remembered { kind: String, content: String },
+    Learned { skill: String },
+    Delegate { agent: String, text: String },
+    Usage { tokens_in: u64, tokens_out: u64, cost_usd: f64 },
+    Finished { run_id: i64, status: RunStatus, summary: String, steps: u32, cost_usd: f64, ms: u64 },
+}
+
+#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum StepStatus {
+    Running,
+    Ok,
+    Failed,
+    Skipped,
+    Cancelled,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum CursorPhase {
+    Move,
+    Click,
+    Hide,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum RunStatus {
+    Done,
+    Answered,
+    Stopped,
+    Failed,
+    GaveUp,
+}
+
+impl RunStatus {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            RunStatus::Done => "done",
+            RunStatus::Answered => "answered",
+            RunStatus::Stopped => "stopped",
+            RunStatus::Failed => "failed",
+            RunStatus::GaveUp => "gave_up",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Control {
+    Stop,
+    Approve { id: u32 },
+    Cancel { id: u32 },
+    Answer { text: String },
+    /// Extra instruction typed while the agent works ("actually use Gmail").
+    Steer { text: String },
+}

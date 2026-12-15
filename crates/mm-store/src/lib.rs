@@ -1,14 +1,810 @@
-pub fn add(left: u64, right: u64) -> u64 {
-    left + right
+//! Local SQLite store for Marsmelo: chats, memory, skills, schedules, runs, settings, connectors.
+
+use anyhow::{Context, Result, anyhow, bail};
+use chrono::{DateTime, Local};
+use rusqlite::{Connection, OptionalExtension, Row, params};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::str::FromStr;
+use std::sync::{Arc, Mutex, MutexGuard};
+
+mod memory;
+pub mod schedule;
+mod text;
+
+pub use schedule::Spec;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Chat {
+    pub id: i64,
+    pub title: String,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Message {
+    pub id: i64,
+    pub chat_id: i64,
+    pub role: String,
+    pub content: String,
+    pub meta: Option<serde_json::Value>,
+    pub created_at: i64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MemoryKind {
+    User,
+    Note,
+}
+
+impl MemoryKind {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            MemoryKind::User => "user",
+            MemoryKind::Note => "note",
+        }
+    }
+}
+
+impl FromStr for MemoryKind {
+    type Err = anyhow::Error;
+    fn from_str(s: &str) -> Result<Self> {
+        match s.trim().to_lowercase().as_str() {
+            "user" => Ok(MemoryKind::User),
+            "note" => Ok(MemoryKind::Note),
+            other => bail!("unknown memory kind \"{other}\" (expected user or note)"),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Memory {
+    pub id: i64,
+    pub kind: MemoryKind,
+    pub content: String,
+    pub source: String,
+    pub uses: i64,
+    pub created_at: i64,
+    pub last_used: Option<i64>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Skill {
+    pub id: i64,
+    pub name: String,
+    pub trigger: String,
+    pub steps_json: String,
+    pub uses: i64,
+    pub successes: i64,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Schedule {
+    pub id: i64,
+    pub name: String,
+    pub task: String,
+    pub spec: String,
+    pub human: String,
+    pub enabled: bool,
+    pub next_run: Option<i64>,
+    pub last_run: Option<i64>,
+    pub last_status: Option<String>,
+    pub created_at: i64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Run {
+    pub id: i64,
+    pub chat_id: Option<i64>,
+    pub task: String,
+    pub provider: String,
+    pub model: String,
+    pub status: String,
+    pub summary: String,
+    pub steps: i64,
+    pub cost_usd: f64,
+    pub tokens_in: i64,
+    pub tokens_out: i64,
+    pub started_at: i64,
+    pub finished_at: Option<i64>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SpendSummary {
+    pub days: i64,
+    pub runs: i64,
+    pub cost_usd: f64,
+    pub tokens_in: i64,
+    pub tokens_out: i64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Connector {
+    pub id: i64,
+    pub name: String,
+    /// "mcp-stdio" | "agent"
+    pub kind: String,
+    pub command: String,
+    pub args: Vec<String>,
+    pub env: BTreeMap<String, String>,
+    pub enabled: bool,
+    pub created_at: i64,
+}
+
+const MIGRATIONS: &[&str] = &[r#"
+CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE chats (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    title TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+CREATE TABLE messages (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    chat_id INTEGER NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+    role TEXT NOT NULL,
+    content TEXT NOT NULL,
+    meta TEXT,
+    created_at INTEGER NOT NULL
+);
+CREATE INDEX idx_messages_chat ON messages(chat_id, id);
+CREATE TABLE memories (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind TEXT NOT NULL,
+    content TEXT NOT NULL,
+    norm TEXT NOT NULL,
+    source TEXT NOT NULL DEFAULT '',
+    uses INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    last_used INTEGER
+);
+CREATE INDEX idx_memories_kind_norm ON memories(kind, norm);
+CREATE TABLE skills (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    trigger TEXT NOT NULL,
+    norm_trigger TEXT NOT NULL UNIQUE,
+    steps_json TEXT NOT NULL,
+    uses INTEGER NOT NULL DEFAULT 0,
+    successes INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+CREATE TABLE schedules (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    task TEXT NOT NULL,
+    spec TEXT NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    next_run INTEGER,
+    last_run INTEGER,
+    last_status TEXT,
+    created_at INTEGER NOT NULL
+);
+CREATE TABLE runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    chat_id INTEGER REFERENCES chats(id) ON DELETE SET NULL,
+    task TEXT NOT NULL,
+    provider TEXT NOT NULL,
+    model TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'running',
+    summary TEXT NOT NULL DEFAULT '',
+    steps INTEGER NOT NULL DEFAULT 0,
+    cost_usd REAL NOT NULL DEFAULT 0,
+    tokens_in INTEGER NOT NULL DEFAULT 0,
+    tokens_out INTEGER NOT NULL DEFAULT 0,
+    started_at INTEGER NOT NULL,
+    finished_at INTEGER
+);
+CREATE INDEX idx_runs_started ON runs(started_at);
+CREATE TABLE connectors (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL UNIQUE,
+    kind TEXT NOT NULL,
+    command TEXT NOT NULL,
+    args TEXT NOT NULL DEFAULT '[]',
+    env TEXT NOT NULL DEFAULT '{}',
+    enabled INTEGER NOT NULL DEFAULT 1,
+    created_at INTEGER NOT NULL
+);
+"#];
+
+pub(crate) fn now_ts() -> i64 {
+    Local::now().timestamp()
+}
+
+#[derive(Clone)]
+pub struct Store {
+    conn: Arc<Mutex<Connection>>,
+}
+
+impl Store {
+    pub fn open(path: &std::path::Path) -> Result<Store> {
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
+        }
+        let conn = Connection::open(path).with_context(|| format!("opening {}", path.display()))?;
+        conn.query_row("PRAGMA journal_mode=WAL", [], |r| r.get::<_, String>(0))?;
+        Self::init(conn)
+    }
+
+    pub fn open_in_memory() -> Result<Store> {
+        Self::init(Connection::open_in_memory()?)
+    }
+
+    fn init(mut conn: Connection) -> Result<Store> {
+        conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        conn.pragma_update(None, "foreign_keys", true)?;
+        migrate(&mut conn)?;
+        Ok(Store { conn: Arc::new(Mutex::new(conn)) })
+    }
+
+    pub(crate) fn lock(&self) -> MutexGuard<'_, Connection> {
+        self.conn.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    // ---------- settings ----------
+
+    pub fn get_setting(&self, key: &str) -> Result<Option<String>> {
+        Ok(self
+            .lock()
+            .query_row("SELECT value FROM settings WHERE key=?1", [key], |r| r.get(0))
+            .optional()?)
+    }
+
+    pub fn set_setting(&self, key: &str, value: &str) -> Result<()> {
+        self.lock().execute(
+            "INSERT INTO settings(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            params![key, value],
+        )?;
+        Ok(())
+    }
+
+    // ---------- chats ----------
+
+    pub fn create_chat(&self, title: &str) -> Result<Chat> {
+        let now = now_ts();
+        let c = self.lock();
+        c.execute(
+            "INSERT INTO chats(title,created_at,updated_at) VALUES(?1,?2,?2)",
+            params![title, now],
+        )?;
+        Ok(Chat { id: c.last_insert_rowid(), title: title.to_string(), created_at: now, updated_at: now })
+    }
+
+    pub fn list_chats(&self, limit: usize) -> Result<Vec<Chat>> {
+        let c = self.lock();
+        let mut st = c.prepare(
+            "SELECT id,title,created_at,updated_at FROM chats ORDER BY updated_at DESC, id DESC LIMIT ?1",
+        )?;
+        let rows = st.query_map([limit as i64], |r| {
+            Ok(Chat { id: r.get(0)?, title: r.get(1)?, created_at: r.get(2)?, updated_at: r.get(3)? })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn rename_chat(&self, id: i64, title: &str) -> Result<()> {
+        self.lock().execute("UPDATE chats SET title=?2 WHERE id=?1", params![id, title])?;
+        Ok(())
+    }
+
+    pub fn delete_chat(&self, id: i64) -> Result<()> {
+        let mut c = self.lock();
+        let tx = c.transaction()?;
+        tx.execute("DELETE FROM messages WHERE chat_id=?1", [id])?;
+        tx.execute("DELETE FROM chats WHERE id=?1", [id])?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn add_message(
+        &self,
+        chat_id: i64,
+        role: &str,
+        content: &str,
+        meta: Option<&serde_json::Value>,
+    ) -> Result<Message> {
+        let now = now_ts();
+        let meta_text = meta.map(serde_json::to_string).transpose()?;
+        let mut c = self.lock();
+        let tx = c.transaction()?;
+        let bumped = tx.execute("UPDATE chats SET updated_at=?2 WHERE id=?1", params![chat_id, now])?;
+        if bumped == 0 {
+            bail!("chat {chat_id} not found");
+        }
+        tx.execute(
+            "INSERT INTO messages(chat_id,role,content,meta,created_at) VALUES(?1,?2,?3,?4,?5)",
+            params![chat_id, role, content, meta_text, now],
+        )?;
+        let id = tx.last_insert_rowid();
+        tx.commit()?;
+        Ok(Message {
+            id,
+            chat_id,
+            role: role.to_string(),
+            content: content.to_string(),
+            meta: meta.cloned(),
+            created_at: now,
+        })
+    }
+
+    pub fn messages(&self, chat_id: i64) -> Result<Vec<Message>> {
+        let c = self.lock();
+        let mut st = c.prepare(
+            "SELECT id,chat_id,role,content,meta,created_at FROM messages WHERE chat_id=?1 ORDER BY id ASC",
+        )?;
+        let rows = st.query_map([chat_id], |r| {
+            let meta: Option<String> = r.get(4)?;
+            Ok(Message {
+                id: r.get(0)?,
+                chat_id: r.get(1)?,
+                role: r.get(2)?,
+                content: r.get(3)?,
+                meta: meta.and_then(|s| serde_json::from_str(&s).ok()),
+                created_at: r.get(5)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    // ---------- schedules ----------
+
+    pub fn add_schedule(&self, name: &str, task: &str, spec: &str) -> Result<Schedule> {
+        let parsed = schedule::parse(spec)?;
+        let now = Local::now();
+        let next = schedule::next_after(&parsed, now);
+        if next.is_none() {
+            bail!("that time is already in the past: {parsed}");
+        }
+        let canonical = parsed.canonical();
+        let c = self.lock();
+        c.execute(
+            "INSERT INTO schedules(name,task,spec,enabled,next_run,created_at) VALUES(?1,?2,?3,1,?4,?5)",
+            params![name, task, canonical, next.map(|d| d.timestamp()), now.timestamp()],
+        )?;
+        get_schedule(&c, c.last_insert_rowid())
+    }
+
+    pub fn list_schedules(&self) -> Result<Vec<Schedule>> {
+        let c = self.lock();
+        let mut st = c.prepare(&format!("{SCHEDULE_SELECT} ORDER BY id ASC"))?;
+        let rows = st.query_map([], schedule_row)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn set_schedule_enabled(&self, id: i64, enabled: bool) -> Result<()> {
+        let c = self.lock();
+        if enabled {
+            let s = get_schedule(&c, id)?;
+            let next = schedule::parse(&s.spec)
+                .ok()
+                .and_then(|sp| schedule::next_after(&sp, Local::now()))
+                .map(|d| d.timestamp());
+            c.execute("UPDATE schedules SET enabled=1,next_run=?2 WHERE id=?1", params![id, next])?;
+        } else {
+            c.execute("UPDATE schedules SET enabled=0 WHERE id=?1", [id])?;
+        }
+        Ok(())
+    }
+
+    pub fn delete_schedule(&self, id: i64) -> Result<()> {
+        self.lock().execute("DELETE FROM schedules WHERE id=?1", [id])?;
+        Ok(())
+    }
+
+    pub fn due_schedules(&self, now: DateTime<Local>) -> Result<Vec<Schedule>> {
+        let c = self.lock();
+        let mut st = c.prepare(&format!(
+            "{SCHEDULE_SELECT} WHERE enabled=1 AND next_run IS NOT NULL AND next_run<=?1 ORDER BY next_run ASC, id ASC"
+        ))?;
+        let rows = st.query_map([now.timestamp()], schedule_row)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn mark_schedule_ran(&self, id: i64, now: DateTime<Local>, status: &str) -> Result<()> {
+        let c = self.lock();
+        let s = get_schedule(&c, id)?;
+        let spec = schedule::parse(&s.spec)?;
+        match schedule::next_after(&spec, now) {
+            Some(next) => c.execute(
+                "UPDATE schedules SET last_run=?2,last_status=?3,next_run=?4 WHERE id=?1",
+                params![id, now.timestamp(), status, next.timestamp()],
+            )?,
+            None => c.execute(
+                "UPDATE schedules SET last_run=?2,last_status=?3,next_run=NULL,enabled=0 WHERE id=?1",
+                params![id, now.timestamp(), status],
+            )?,
+        };
+        Ok(())
+    }
+
+    // ---------- runs ----------
+
+    pub fn start_run(&self, chat_id: Option<i64>, task: &str, provider: &str, model: &str) -> Result<i64> {
+        let c = self.lock();
+        c.execute(
+            "INSERT INTO runs(chat_id,task,provider,model,status,started_at) VALUES(?1,?2,?3,?4,'running',?5)",
+            params![chat_id, task, provider, model, now_ts()],
+        )?;
+        Ok(c.last_insert_rowid())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn finish_run(
+        &self,
+        id: i64,
+        status: &str,
+        summary: &str,
+        steps: i64,
+        cost_usd: f64,
+        tokens_in: i64,
+        tokens_out: i64,
+    ) -> Result<()> {
+        let n = self.lock().execute(
+            "UPDATE runs SET status=?2,summary=?3,steps=?4,cost_usd=?5,tokens_in=?6,tokens_out=?7,finished_at=?8 WHERE id=?1",
+            params![id, status, summary, steps, cost_usd, tokens_in, tokens_out, now_ts()],
+        )?;
+        if n == 0 {
+            bail!("run {id} not found");
+        }
+        Ok(())
+    }
+
+    pub fn list_runs(&self, limit: usize) -> Result<Vec<Run>> {
+        let c = self.lock();
+        let mut st = c.prepare(
+            "SELECT id,chat_id,task,provider,model,status,summary,steps,cost_usd,tokens_in,tokens_out,started_at,finished_at
+             FROM runs ORDER BY started_at DESC, id DESC LIMIT ?1",
+        )?;
+        let rows = st.query_map([limit as i64], |r| {
+            Ok(Run {
+                id: r.get(0)?,
+                chat_id: r.get(1)?,
+                task: r.get(2)?,
+                provider: r.get(3)?,
+                model: r.get(4)?,
+                status: r.get(5)?,
+                summary: r.get(6)?,
+                steps: r.get(7)?,
+                cost_usd: r.get(8)?,
+                tokens_in: r.get(9)?,
+                tokens_out: r.get(10)?,
+                started_at: r.get(11)?,
+                finished_at: r.get(12)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn spend_summary(&self, days: i64) -> Result<SpendSummary> {
+        let since = now_ts() - days.max(0) * 86_400;
+        let (runs, cost_usd, tokens_in, tokens_out) = self.lock().query_row(
+            "SELECT COUNT(*), COALESCE(SUM(cost_usd),0.0), COALESCE(SUM(tokens_in),0), COALESCE(SUM(tokens_out),0)
+             FROM runs WHERE started_at>=?1",
+            [since],
+            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, f64>(1)?, r.get::<_, i64>(2)?, r.get::<_, i64>(3)?)),
+        )?;
+        Ok(SpendSummary { days, runs, cost_usd, tokens_in, tokens_out })
+    }
+
+    // ---------- connectors ----------
+
+    pub fn upsert_connector(&self, cn: &Connector) -> Result<Connector> {
+        if cn.name.trim().is_empty() {
+            bail!("connector name is empty");
+        }
+        let args = serde_json::to_string(&cn.args)?;
+        let env = serde_json::to_string(&cn.env)?;
+        let c = self.lock();
+        let id = if cn.id == 0 {
+            c.execute(
+                "INSERT INTO connectors(name,kind,command,args,env,enabled,created_at) VALUES(?1,?2,?3,?4,?5,?6,?7)
+                 ON CONFLICT(name) DO UPDATE SET kind=excluded.kind,command=excluded.command,
+                   args=excluded.args,env=excluded.env,enabled=excluded.enabled",
+                params![cn.name, cn.kind, cn.command, args, env, cn.enabled, now_ts()],
+            )?;
+            c.query_row("SELECT id FROM connectors WHERE name=?1", [&cn.name], |r| r.get::<_, i64>(0))?
+        } else {
+            let n = c.execute(
+                "UPDATE connectors SET name=?2,kind=?3,command=?4,args=?5,env=?6,enabled=?7 WHERE id=?1",
+                params![cn.id, cn.name, cn.kind, cn.command, args, env, cn.enabled],
+            )?;
+            if n == 0 {
+                bail!("connector {} not found", cn.id);
+            }
+            cn.id
+        };
+        Ok(c.query_row(&format!("{CONNECTOR_SELECT} WHERE id=?1"), [id], connector_row)?)
+    }
+
+    pub fn list_connectors(&self) -> Result<Vec<Connector>> {
+        let c = self.lock();
+        let mut st = c.prepare(&format!("{CONNECTOR_SELECT} ORDER BY id ASC"))?;
+        let rows = st.query_map([], connector_row)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn delete_connector(&self, id: i64) -> Result<()> {
+        self.lock().execute("DELETE FROM connectors WHERE id=?1", [id])?;
+        Ok(())
+    }
+}
+
+fn migrate(conn: &mut Connection) -> Result<()> {
+    let v: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    if v as usize > MIGRATIONS.len() {
+        bail!("database schema v{v} is newer than this build supports (v{})", MIGRATIONS.len());
+    }
+    for (i, sql) in MIGRATIONS.iter().enumerate().skip(v as usize) {
+        let tx = conn.transaction()?;
+        tx.execute_batch(sql)?;
+        tx.pragma_update(None, "user_version", (i + 1) as i64)?;
+        tx.commit()?;
+    }
+    Ok(())
+}
+
+const SCHEDULE_SELECT: &str =
+    "SELECT id,name,task,spec,enabled,next_run,last_run,last_status,created_at FROM schedules";
+
+fn schedule_row(r: &Row<'_>) -> rusqlite::Result<Schedule> {
+    let spec: String = r.get(3)?;
+    let human = schedule::parse(&spec).map(|s| s.to_string()).unwrap_or_else(|_| spec.clone());
+    Ok(Schedule {
+        id: r.get(0)?,
+        name: r.get(1)?,
+        task: r.get(2)?,
+        spec,
+        human,
+        enabled: r.get(4)?,
+        next_run: r.get(5)?,
+        last_run: r.get(6)?,
+        last_status: r.get(7)?,
+        created_at: r.get(8)?,
+    })
+}
+
+fn get_schedule(c: &Connection, id: i64) -> Result<Schedule> {
+    c.query_row(&format!("{SCHEDULE_SELECT} WHERE id=?1"), [id], schedule_row)
+        .optional()?
+        .ok_or_else(|| anyhow!("schedule {id} not found"))
+}
+
+const CONNECTOR_SELECT: &str = "SELECT id,name,kind,command,args,env,enabled,created_at FROM connectors";
+
+fn connector_row(r: &Row<'_>) -> rusqlite::Result<Connector> {
+    let args: String = r.get(4)?;
+    let env: String = r.get(5)?;
+    Ok(Connector {
+        id: r.get(0)?,
+        name: r.get(1)?,
+        kind: r.get(2)?,
+        command: r.get(3)?,
+        args: serde_json::from_str(&args).unwrap_or_default(),
+        env: serde_json::from_str(&env).unwrap_or_default(),
+        enabled: r.get(6)?,
+        created_at: r.get(7)?,
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chrono::{Duration, TimeZone};
+
+    fn store() -> Store {
+        Store::open_in_memory().unwrap()
+    }
 
     #[test]
-    fn it_works() {
-        let result = add(2, 2);
-        assert_eq!(result, 4);
+    fn store_is_send_sync_clone() {
+        fn check<T: Send + Sync + Clone>() {}
+        check::<Store>();
+    }
+
+    #[test]
+    fn open_creates_dirs_and_persists() {
+        let dir = std::env::temp_dir().join(format!("mm-store-test-{}-{}", std::process::id(), now_ts()));
+        let path = dir.join("nested/db.sqlite");
+        {
+            let s = Store::open(&path).unwrap();
+            s.set_setting("k", "v").unwrap();
+        }
+        let s = Store::open(&path).unwrap();
+        assert_eq!(s.get_setting("k").unwrap().as_deref(), Some("v"));
+        let v: i64 = s.lock().query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+        assert_eq!(v as usize, MIGRATIONS.len());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn settings_roundtrip() {
+        let s = store();
+        assert_eq!(s.get_setting("a").unwrap(), None);
+        s.set_setting("a", "1").unwrap();
+        s.set_setting("a", "2").unwrap();
+        assert_eq!(s.get_setting("a").unwrap().as_deref(), Some("2"));
+    }
+
+    #[test]
+    fn chats_and_messages() {
+        let s = store();
+        let a = s.create_chat("first").unwrap();
+        let b = s.create_chat("second").unwrap();
+        // make `a` clearly older, then add a message to bump it
+        s.lock().execute("UPDATE chats SET updated_at=updated_at-100", []).unwrap();
+        assert_eq!(s.list_chats(10).unwrap()[0].id, b.id);
+        let meta = serde_json::json!({"tool": "click"});
+        let m = s.add_message(a.id, "user", "hello", Some(&meta)).unwrap();
+        s.add_message(a.id, "assistant", "hi", None).unwrap();
+        assert_eq!(m.meta.as_ref(), Some(&meta));
+        let chats = s.list_chats(10).unwrap();
+        assert_eq!(chats[0].id, a.id, "message bumps chat to the top");
+        assert_eq!(s.list_chats(1).unwrap().len(), 1);
+        let msgs = s.messages(a.id).unwrap();
+        assert_eq!(msgs.len(), 2);
+        assert_eq!(msgs[0].content, "hello");
+        assert_eq!(msgs[0].meta.as_ref(), Some(&meta));
+        assert!(msgs[1].meta.is_none());
+        s.rename_chat(a.id, "renamed").unwrap();
+        assert_eq!(s.list_chats(10).unwrap()[0].title, "renamed");
+        s.delete_chat(a.id).unwrap();
+        assert!(s.messages(a.id).unwrap().is_empty());
+        assert_eq!(s.list_chats(10).unwrap().len(), 1);
+        assert!(s.add_message(a.id, "user", "x", None).is_err());
+    }
+
+    #[test]
+    fn schedule_due_and_mark_flow() {
+        let s = store();
+        let sc = s.add_schedule("Standup", "open slack", "every 30m").unwrap();
+        assert!(sc.enabled);
+        assert_eq!(sc.human, "Every 30 minutes");
+        assert_eq!(sc.spec, "every 30m");
+        let next = sc.next_run.unwrap();
+        assert!((next - (now_ts() + 1800)).abs() <= 2);
+
+        let now = Local::now();
+        assert!(s.due_schedules(now).unwrap().is_empty());
+        let later = now + Duration::minutes(31);
+        let due = s.due_schedules(later).unwrap();
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].id, sc.id);
+
+        s.mark_schedule_ran(sc.id, later, "ok").unwrap();
+        assert!(s.due_schedules(later).unwrap().is_empty());
+        let after = &s.list_schedules().unwrap()[0];
+        assert_eq!(after.last_run, Some(later.timestamp()));
+        assert_eq!(after.last_status.as_deref(), Some("ok"));
+        assert_eq!(after.next_run, Some((later + Duration::minutes(30)).timestamp()));
+
+        // disabled schedules are never due; re-enabling recomputes next_run from now
+        s.set_schedule_enabled(sc.id, false).unwrap();
+        assert!(s.due_schedules(later + Duration::days(1)).unwrap().is_empty());
+        s.set_schedule_enabled(sc.id, true).unwrap();
+        let re = &s.list_schedules().unwrap()[0];
+        assert!(re.enabled);
+        assert!((re.next_run.unwrap() - (now_ts() + 1800)).abs() <= 2);
+
+        s.delete_schedule(sc.id).unwrap();
+        assert!(s.list_schedules().unwrap().is_empty());
+    }
+
+    #[test]
+    fn once_schedule_finishes_and_disables() {
+        let s = store();
+        let sc = s.add_schedule("Remind", "ping", "in 20m").unwrap();
+        assert!(sc.spec.starts_with("once "));
+        assert!(sc.human.starts_with("Once on "));
+        let fire = Local.timestamp_opt(sc.next_run.unwrap(), 0).unwrap();
+        assert_eq!(s.due_schedules(fire).unwrap().len(), 1);
+        s.mark_schedule_ran(sc.id, fire, "ok").unwrap();
+        let after = &s.list_schedules().unwrap()[0];
+        assert!(!after.enabled);
+        assert_eq!(after.next_run, None);
+        assert!(s.due_schedules(fire + Duration::days(1)).unwrap().is_empty());
+    }
+
+    #[test]
+    fn schedule_validation() {
+        let s = store();
+        assert!(s.add_schedule("x", "y", "whenever").is_err());
+        assert!(s.add_schedule("x", "y", "once 2001-01-01 09:00").is_err());
+        let sc = s.add_schedule("x", "y", "every monday at 10am").unwrap();
+        assert_eq!(sc.human, "Mondays at 10:00 AM");
+        assert_eq!(sc.spec, "mon 10:00");
+    }
+
+    #[test]
+    fn runs_and_spend() {
+        let s = store();
+        let chat = s.create_chat("c").unwrap();
+        let r1 = s.start_run(Some(chat.id), "task one", "anthropic", "sonnet").unwrap();
+        let r2 = s.start_run(None, "task two", "openai", "gpt").unwrap();
+        let old = s.start_run(None, "ancient", "openai", "gpt").unwrap();
+        s.finish_run(r1, "done", "did it", 5, 0.25, 1000, 200).unwrap();
+        s.finish_run(r2, "failed", "oops", 2, 0.10, 500, 50).unwrap();
+        s.finish_run(old, "done", "old", 1, 9.0, 9000, 900).unwrap();
+        s.lock()
+            .execute("UPDATE runs SET started_at=?2 WHERE id=?1", params![old, now_ts() - 10 * 86_400])
+            .unwrap();
+
+        let runs = s.list_runs(10).unwrap();
+        assert_eq!(runs.len(), 3);
+        assert_eq!(runs[0].id, r2, "newest first");
+        let first = runs.iter().find(|r| r.id == r1).unwrap();
+        assert_eq!(first.status, "done");
+        assert_eq!(first.chat_id, Some(chat.id));
+        assert!(first.finished_at.is_some());
+        assert_eq!(s.list_runs(1).unwrap().len(), 1);
+
+        let sum = s.spend_summary(7).unwrap();
+        assert_eq!(sum.runs, 2);
+        assert!((sum.cost_usd - 0.35).abs() < 1e-9);
+        assert_eq!((sum.tokens_in, sum.tokens_out), (1500, 250));
+        let all = s.spend_summary(30).unwrap();
+        assert_eq!(all.runs, 3);
+        assert!((all.cost_usd - 9.35).abs() < 1e-9);
+
+        // deleting a chat keeps its runs
+        s.delete_chat(chat.id).unwrap();
+        assert_eq!(s.list_runs(10).unwrap().len(), 3);
+    }
+
+    #[test]
+    fn connectors_upsert() {
+        let s = store();
+        let mut env = BTreeMap::new();
+        env.insert("TOKEN".to_string(), "abc".to_string());
+        let c = Connector {
+            id: 0,
+            name: "fs".into(),
+            kind: "mcp-stdio".into(),
+            command: "npx".into(),
+            args: vec!["-y".into(), "server-fs".into()],
+            env,
+            enabled: true,
+            created_at: 0,
+        };
+        let saved = s.upsert_connector(&c).unwrap();
+        assert!(saved.id > 0);
+        assert_eq!(saved.args, c.args);
+        assert_eq!(saved.env.get("TOKEN").map(String::as_str), Some("abc"));
+        assert!(saved.created_at > 0);
+
+        let mut upd = saved.clone();
+        upd.enabled = false;
+        upd.command = "node".into();
+        let again = s.upsert_connector(&upd).unwrap();
+        assert_eq!(again.id, saved.id);
+        assert!(!again.enabled);
+        assert_eq!(again.command, "node");
+
+        // inserting by an existing name updates instead of failing
+        let by_name = s.upsert_connector(&Connector { command: "bun".into(), ..c.clone() }).unwrap();
+        assert_eq!(by_name.id, saved.id);
+        assert_eq!(by_name.command, "bun");
+        assert_eq!(s.list_connectors().unwrap().len(), 1);
+
+        let other = s
+            .upsert_connector(&Connector { name: "claude".into(), kind: "agent".into(), ..c })
+            .unwrap();
+        assert_eq!(s.list_connectors().unwrap().len(), 2);
+        s.delete_connector(other.id).unwrap();
+        assert_eq!(s.list_connectors().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn memory_kind_parse() {
+        assert_eq!("user".parse::<MemoryKind>().unwrap(), MemoryKind::User);
+        assert_eq!("Note".parse::<MemoryKind>().unwrap(), MemoryKind::Note);
+        assert!("x".parse::<MemoryKind>().is_err());
+        assert_eq!(serde_json::to_string(&MemoryKind::User).unwrap(), "\"user\"");
     }
 }
