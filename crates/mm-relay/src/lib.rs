@@ -204,6 +204,7 @@ const INDEX: &str = include_str!("../web/index.html");
 const CSS: &str = include_str!("../web/phone.css");
 const JS: &str = include_str!("../web/phone.js");
 const MANIFEST: &str = include_str!("../web/manifest.webmanifest");
+const MMCRYPTO: &str = include_str!("../web/mmcrypto.js");
 const SW: &str = include_str!("../web/sw.js");
 const ICON_SVG: &str = include_str!("../web/icon.svg");
 const ICON_192: &[u8] = include_bytes!("../web/icon-192.png");
@@ -263,6 +264,7 @@ pub fn router_with(state: AppState) -> Router {
         .route("/", get(|| async { asset("text/html; charset=utf-8", INDEX, "no-cache") }))
         .route("/phone.css", get(|| async { asset("text/css; charset=utf-8", CSS, "no-cache") }))
         .route("/phone.js", get(|| async { asset("text/javascript; charset=utf-8", JS, "no-cache") }))
+        .route("/mmcrypto.js", get(|| async { asset("text/javascript; charset=utf-8", MMCRYPTO, "no-cache") }))
         .route("/manifest.webmanifest", get(|| async { asset("application/manifest+json", MANIFEST, "no-cache") }))
         .route(
             "/sw.js",
