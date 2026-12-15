@@ -2,7 +2,7 @@
 //! look again, until `done`. Steps that send, delete, buy or post wait for a
 //! short countdown the person can cancel; real mouse movement pauses the run.
 
-use crate::desktop::{Desktop, View};
+use crate::desktop::{Desktop, ScreenUpdate, View, screen_update};
 use crate::events::{Control, CursorPhase, Event, RunStatus, StepStatus};
 use crate::tools::{self, describe, risk};
 use crate::{Runtime, Settings};
@@ -126,6 +126,19 @@ pub struct Agent {
     recipe: Mutex<Vec<String>>,
     /// Risky actions already carried out in this run (by reason).
     risky_done: Mutex<Vec<String>>,
+}
+
+/// Replace every full screen list in the history with a short note.
+fn omit_old_screens(messages: &mut [Message]) {
+    for m in messages.iter_mut().skip(1) {
+        if m.role == mm_models::Role::User {
+            let t = m.text();
+            let at = ["Screen:\n", "Screen now:\n"].iter().filter_map(|k| t.find(k)).min();
+            if let Some(i) = at {
+                *m = Message::user(format!("{}(older screen omitted)", &t[..i]));
+            }
+        }
+    }
 }
 
 fn speed(s: &str) -> MouseSpeed {
@@ -617,15 +630,6 @@ impl Agent {
                 return finish(RunStatus::Stopped, "Stopped.".into(), steps, usage);
             }
 
-            // Old screens cost tokens and confuse ids: drop them from history.
-            for m in messages.iter_mut().skip(1) {
-                if m.role == mm_models::Role::User {
-                    let t = m.text();
-                    if let Some(i) = t.find("Screen") {
-                        *m = Message::user(format!("{}(older screen omitted)", &t[..i]));
-                    }
-                }
-            }
             messages.push(Message::assistant(
                 (!resp.text.is_empty()).then(|| resp.text.clone()),
                 results.iter().map(|(c, _)| c.clone()).collect(),
@@ -633,10 +637,14 @@ impl Agent {
             for (c, r) in &results {
                 messages.push(Message::tool(&c.id, r.text.clone()));
             }
-            view = match self.look().await {
-                Ok(v) => v,
-                Err(e) => return finish(RunStatus::Failed, format!("{e:#}"), steps, usage),
-            };
+            let before = std::mem::replace(
+                &mut view,
+                match self.look().await {
+                    Ok(v) => v,
+                    Err(e) => return finish(RunStatus::Failed, format!("{e:#}"), steps, usage),
+                },
+            );
+            let update = if self.settings.screen_diff { screen_update(Some(&before), &view) } else { ScreenUpdate::Full };
             let mut next = String::new();
             for s in self.inbox.take_steers() {
                 next.push_str(&format!("The person adds: {s}\n\n"));
@@ -648,7 +656,16 @@ impl Agent {
                     done_so_far.join("; ")
                 ));
             }
-            next.push_str(&format!("Screen now:\n{}", view.text));
+            match update {
+                ScreenUpdate::Full => {
+                    // A new full list replaces the old ones: they cost tokens and confuse ids.
+                    omit_old_screens(&mut messages);
+                    next.push_str(&format!("Screen now:\n{}", view.text));
+                }
+                ScreenUpdate::Diff(d) => {
+                    next.push_str(&format!("Screen changes (same window, ids unchanged):\n{d}"));
+                }
+            }
             messages.push(Message::user(next));
         }
         let _ = started;

@@ -73,6 +73,8 @@ pub struct Settings {
     pub notify: bool,
     /// Tidy memory (merge repeats, drop stale notes) when idle.
     pub dream: bool,
+    /// After the first round, send the model only what changed on screen.
+    pub screen_diff: bool,
 }
 
 impl Default for Settings {
@@ -106,6 +108,7 @@ impl Default for Settings {
             relay_embedded: true,
             notify: true,
             dream: true,
+            screen_diff: true,
         }
     }
 }
@@ -263,6 +266,11 @@ impl Runtime {
 
     pub fn desktop(&self, s: &Settings) -> Arc<dyn Desktop> {
         if s.practice { self.practice_desktop.clone() } else { self.mac_desktop.clone() }
+    }
+
+    /// Messages sent in practice mode: (to, subject, body).
+    pub fn practice_sent(&self) -> Vec<(String, String, String)> {
+        self.practice_desktop.sent.lock().unwrap().clone()
     }
 
     pub fn practice_log(&self) -> Vec<String> {

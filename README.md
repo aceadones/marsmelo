@@ -43,17 +43,19 @@ Click the mic in the composer or command bar, or hold ⌥⇧Space anywhere and t
 Speech is transcribed on the Mac (Apple SpeechAnalyzer, falling back to on-device
 SFSpeechRecognizer); audio never leaves the computer.
 
-## Models (measured 16 Dec 2026, practice email task, includes a 3 s safety countdown)
+## Models (practice email task; `marsmelo bench`, 1 s safety countdown, mean of 3 runs, 16 Dec 2026)
 
 | Model | Result | Time | Cost |
 |---|---|---|---|
-| `deepseek/deepseek-v4.1-flash-1214` (default) | done, batches steps | 8.9 s | $0.005 |
-| `google/gemma-4-26b-a4b-it` | done | 10.9 s | $0.0015 |
-| `qwen/qwen3.5-9b` | done | 17 s | $0.0006 |
-| `scaledown/toolcall-fast:free` | done | 27 s | free |
-| `nvidia/nemotron-3.5-lightning:free` | looped (now guarded) | – | free |
+| `deepseek/deepseek-v4.1-flash-1214` (default) | 3/3 done, 4 rounds | 3.7 s | $0.003 |
+| `google/gemma-4-26b-a4b-it` | 3/3 done, 3 rounds | 3.5 s | $0.0003 |
+| `qwen/qwen3.5-9b` | done (older run, 3 s countdown) | 17 s | $0.0006 |
+| `scaledown/toolcall-fast:free` | done (older run, 3 s countdown) | 27 s | free |
+| `nvidia/nemotron-3.5-lightning:free` | looped (now guarded; older run) | – | free |
 
-Each model round takes 0.5–1.5 s with DeepSeek Flash. Keys live in the macOS Keychain
+Measure your own with `marsmelo bench --models a,b --runs 3`. See `docs/SPEED.md`.
+
+Each model round takes 0.6–0.9 s with DeepSeek Flash. Keys live in the macOS Keychain
 (or `OPENROUTER_API_KEY`), never in files.
 
 ## Safety

@@ -20,6 +20,7 @@ USAGE:
   marsmelo schedule [list | add <name> <spec> <task> | rm <id> | tick]
   marsmelo runs                                                Recent runs and spend
   marsmelo mcp                                                 Serve Marsmelo's tools over MCP (stdio)
+  marsmelo bench [--models a,b] [--runs N] [--task \"...\"]      Time models on the practice email task
   marsmelo models [filter]                                     OpenRouter models with tool calling
 
 ENV:
@@ -244,6 +245,7 @@ async fn main() -> Result<()> {
             let tools = Arc::new(mm_core::mcp_server::MarsmeloTools { rt: rt.clone() });
             mm_mcp::serve_stdio("marsmelo", env!("CARGO_PKG_VERSION"), tools).await?;
         }
+        "bench" => bench(&args).await?,
         "models" => {
             let Some(k) = rt.api_key() else { bail!("no OpenRouter key: set OPENROUTER_API_KEY or add one in the app") };
             let filter = args.get(1).map(|f| f.to_lowercase()).unwrap_or_default();
@@ -256,5 +258,126 @@ async fn main() -> Result<()> {
         }
         other => bail!("unknown command '{other}'. Try: marsmelo help"),
     }
+    Ok(())
+}
+
+const BENCH_TASK: &str = "write a new email to sam@example.com with subject Lunch and body See you at 1, then send it";
+const BENCH_MODELS: &str = "deepseek/deepseek-v4.1-flash-1214,google/gemma-4-26b-a4b-it";
+
+#[derive(Default)]
+struct BenchRun {
+    ok: bool,
+    rounds: u32,
+    total_ms: u64,
+    turn_ms: Vec<u64>,
+    first_token_ms: Vec<u64>,
+    tokens_in: u64,
+    tokens_out: u64,
+    cost: f64,
+}
+
+/// One run of the task in practice mode on a fresh runtime (nothing is saved to the user's data).
+async fn bench_once(model: &str, task: &str, diff: bool) -> Result<BenchRun> {
+    static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let dir = std::env::temp_dir().join(format!("marsmelo-bench-{}-{}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::SeqCst)));
+    let rt = Runtime::open(&dir)?;
+    if !rt.has_api_key() {
+        bail!("no OpenRouter key: set OPENROUTER_API_KEY");
+    }
+    let mut s = rt.settings();
+    s.practice = true;
+    s.brain_model = model.into();
+    s.confirm_seconds = 1;
+    s.mouse_speed = "instant".into();
+    s.learn = false;
+    s.screen_diff = diff;
+    let log = Arc::new(std::sync::Mutex::new(BenchRun::default()));
+    let l = log.clone();
+    let emit: mm_core::agent::Emit = Arc::new(move |e| {
+        let mut r = l.lock().unwrap();
+        match e {
+            Event::Thinking { round } => r.rounds = round,
+            Event::BrainReply { ms, first_token_ms, .. } => {
+                r.turn_ms.push(ms);
+                if let Some(f) = first_token_ms {
+                    r.first_token_ms.push(f);
+                }
+            }
+            _ => {}
+        }
+    });
+    let started = std::time::Instant::now();
+    let out = rt.run_task_with(task, None, emit, Some(s)).await;
+    let total_ms = started.elapsed().as_millis() as u64;
+    let sent = rt.practice_sent();
+    let _ = std::fs::remove_dir_all(&dir);
+    let out = out?;
+    let mut r = std::mem::take(&mut *log.lock().unwrap());
+    r.total_ms = total_ms;
+    r.tokens_in = out.usage.input_tokens;
+    r.tokens_out = out.usage.output_tokens;
+    r.cost = out.usage.cost_usd;
+    let finished = matches!(out.status, mm_core::events::RunStatus::Done | mm_core::events::RunStatus::Answered);
+    r.ok = finished
+        && if task == BENCH_TASK {
+            let want = |s: &str, w: &str| s.trim().trim_end_matches('.') == w;
+            matches!(sent.as_slice(), [(to, subject, body)] if want(to, "sam@example.com") && want(subject, "Lunch") && want(body, "See you at 1"))
+        } else {
+            !sent.is_empty()
+        };
+    Ok(r)
+}
+
+fn avg(v: &[u64]) -> f64 {
+    if v.is_empty() { 0.0 } else { v.iter().sum::<u64>() as f64 / v.len() as f64 }
+}
+
+async fn bench(args: &[String]) -> Result<()> {
+    let models: Vec<String> = opt(args, "--models").unwrap_or_else(|| BENCH_MODELS.into()).split(',').map(|m| m.trim().to_string()).filter(|m| !m.is_empty()).collect();
+    let runs: u32 = opt(args, "--runs").and_then(|r| r.parse().ok()).unwrap_or(1).max(1);
+    let task = opt(args, "--task").unwrap_or_else(|| BENCH_TASK.into());
+    let diff = !flag(args, "--no-diff");
+    // A safety stop so a loop of runs cannot spend more than this many dollars.
+    let max_cost: f64 = opt(args, "--max-cost").and_then(|c| c.parse().ok()).unwrap_or(0.10);
+    if models.is_empty() {
+        bail!("usage: marsmelo bench [--models a,b] [--runs N] [--task \"...\"]");
+    }
+    println!("{:<44} {:>7} {:>6} {:>7} {:>8} {:>9} {:>11} {:>9}", "model", "success", "rounds", "total s", "turn ms", "1st tok ms", "tokens in/out", "cost $");
+    let mut spent = 0.0;
+    'models: for m in &models {
+        let mut all: Vec<BenchRun> = vec![];
+        for _ in 0..runs {
+            if spent >= max_cost {
+                eprintln!("stopping: spent ${spent:.4}, over the --max-cost of ${max_cost}");
+                break 'models;
+            }
+            match bench_once(m, &task, diff).await {
+                Ok(r) => {
+                    spent += r.cost;
+                    all.push(r);
+                }
+                Err(e) => eprintln!("{m}: run failed: {e:#}"),
+            }
+        }
+        if all.is_empty() {
+            println!("{m:<44} {:>7}", "error");
+            continue;
+        }
+        let n = all.len() as f64;
+        let ok = all.iter().filter(|r| r.ok).count();
+        let turns: Vec<u64> = all.iter().flat_map(|r| r.turn_ms.clone()).collect();
+        let firsts: Vec<u64> = all.iter().flat_map(|r| r.first_token_ms.clone()).collect();
+        println!(
+            "{m:<44} {:>7} {:>6.1} {:>7.1} {:>8.0} {:>9.0} {:>11} {:>9.5}",
+            format!("{ok}/{}", all.len()),
+            all.iter().map(|r| r.rounds as f64).sum::<f64>() / n,
+            all.iter().map(|r| r.total_ms as f64).sum::<f64>() / n / 1000.0,
+            avg(&turns),
+            avg(&firsts),
+            format!("{:.0}/{:.0}", all.iter().map(|r| r.tokens_in as f64).sum::<f64>() / n, all.iter().map(|r| r.tokens_out as f64).sum::<f64>() / n),
+            all.iter().map(|r| r.cost).sum::<f64>() / n,
+        );
+    }
+    println!("(averages per run; {} run(s) per model; screen diffs {}; spent ${spent:.5})", runs, if diff { "on" } else { "off" });
     Ok(())
 }
