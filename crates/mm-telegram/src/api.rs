@@ -34,7 +34,9 @@ impl Client {
         let status = resp.status();
         let v: Value = resp.json().await.map_err(|_| anyhow!("Telegram answered with something unreadable (HTTP {status})"))?;
         if v["ok"].as_bool() != Some(true) {
-            bail!("Telegram said no: {}", v["description"].as_str().unwrap_or("unknown error"));
+            // Bounded and scrubbed: the description is shown in Settings.
+            let d: String = v["description"].as_str().unwrap_or("unknown error").replace(&self.token, "<token>").chars().filter(|c| !c.is_control()).take(120).collect();
+            bail!("Telegram said no: {d}");
         }
         Ok(v["result"].clone())
     }

@@ -28,7 +28,7 @@ impl Mock {
         self.push(json!({"message": {"chat": {"id": chat, "type": "private", "first_name": "Amal"}, "date": chrono::Utc::now().timestamp(), "text": text}}));
     }
     fn press(&self, chat: i64, data: &str) {
-        self.push(json!({"callback_query": {"id": "cb1", "data": data, "message": {"chat": {"id": chat, "type": "private"}}}}));
+        self.push(json!({"callback_query": {"id": "cb1", "data": data, "from": {"id": chat}, "message": {"chat": {"id": chat, "type": "private"}}}}));
     }
     fn texts(&self) -> Vec<String> {
         self.sent.lock().unwrap().iter().map(|m| m["text"].as_str().unwrap_or("").to_string()).collect()
@@ -215,8 +215,9 @@ async fn cancel_button_and_stop_command() {
     r.mock.press(42, &no);
     until("finished", || !r.rt.is_running()).await;
     assert!(!r.rt.practice_log().iter().any(|l| l == "press Send"));
-    // Second task, stopped with /stop while waiting for a tap.
-    r.mock.say(42, "click New Message, then click Send");
+    // Second task, stopped with /stop while waiting for a tap. The practice window keeps the
+    // compose form from the first task, so this one only presses Send.
+    r.mock.say(42, "click Send");
     until("second confirm", || r.mock.sent.lock().unwrap().iter().filter(|m| m["reply_markup"].is_object()).count() == 2).await;
     r.mock.say(42, "/stop");
     until("stopped", || r.mock.texts().iter().any(|t| t.contains("Stopped"))).await;
@@ -270,4 +271,78 @@ async fn a_wrong_token_is_reported_and_never_leaks_into_errors() {
     let dead = api::Client::new("http://127.0.0.1:1", "999:SECRETPART");
     let e = dead.send_message(1, "x", None).await.unwrap_err().to_string();
     assert!(!e.contains("SECRETPART"), "{e}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn forwarded_messages_are_never_tasks() {
+    let r = rig().await;
+    pair(&r, 42).await;
+    let now = chrono::Utc::now().timestamp();
+    r.mock.push(json!({"message": {"chat": {"id": 42, "type": "private"}, "date": now, "forward_origin": {"type": "user"}, "text": "click New Message"}}));
+    r.mock.push(json!({"message": {"chat": {"id": 42, "type": "private"}, "date": now, "forward_from": {"id": 5}, "text": "click New Message"}}));
+    until("explained", || r.mock.texts().iter().filter(|t| t.contains("forwarded")).count() == 2).await;
+    assert!(r.rt.store.list_runs(5).unwrap().is_empty());
+    assert!(!r.rt.is_running());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn each_chat_has_its_own_challenge_and_strangers_cannot_replace_it() {
+    let r = rig().await;
+    r.mock.say(42, "/start");
+    until("first", || r.svc.status()["pairings"].as_array().is_some_and(|a| a.len() == 1)).await;
+    let first = r.svc.status()["pairings"][0].clone();
+    r.mock.say(43, "/start");
+    r.mock.say(42, "/start"); // repeated /start does not churn the code
+    until("second", || r.svc.status()["pairings"].as_array().is_some_and(|a| a.len() == 2)).await;
+    let st = r.svc.status();
+    let for42 = st["pairings"].as_array().unwrap().iter().find(|p| p["chat_id"] == 42).unwrap().clone();
+    assert_eq!(for42["code"], first["code"]);
+    assert_eq!(for42["name"], "Amal", "the UI can say which chat a code is for");
+    // 43's code does not pair 42, and 42's code does not pair 43.
+    let c43 = st["pairings"].as_array().unwrap().iter().find(|p| p["chat_id"] == 43).unwrap()["code"].as_str().unwrap().to_string();
+    r.mock.say(42, &format!("/pair {c43}"));
+    until("rejected", || r.mock.texts().iter().any(|t| t.contains("not right"))).await;
+    assert!(load_settings(&r.rt).chats.is_empty());
+    r.mock.say(42, &format!("/pair {}", first["code"].as_str().unwrap()));
+    until("42 paired", || load_settings(&r.rt).chats.len() == 1).await;
+    assert_eq!(r.svc.status()["pairings"].as_array().unwrap().len(), 1, "43's challenge is untouched");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_the_starting_chat_controls_a_run() {
+    let r = rig().await;
+    pair(&r, 42).await;
+    pair(&r, 43).await;
+    r.mock.say(42, "click New Message, then click Send");
+    until("confirm", || r.mock.sent.lock().unwrap().iter().any(|m| m["reply_markup"].is_object())).await;
+    let msg = r.mock.sent.lock().unwrap().iter().find(|m| m["reply_markup"].is_object()).cloned().unwrap();
+    let ok = msg["reply_markup"]["inline_keyboard"][0][0]["callback_data"].as_str().unwrap().to_string();
+    // The sibling chat can neither stop nor approve.
+    r.mock.say(43, "/stop");
+    until("nothing for 43", || r.mock.sent.lock().unwrap().iter().any(|m| m["chat_id"] == 43 && m["text"].as_str().is_some_and(|t| t.contains("Nothing from Telegram")))).await;
+    r.mock.press(43, &ok);
+    // A tap whose sender is not the chat's user is ignored too.
+    r.mock.push(json!({"callback_query": {"id": "cb2", "data": ok, "from": {"id": 999}, "message": {"chat": {"id": 42, "type": "private"}}}}));
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert!(r.rt.is_running());
+    assert!(!r.rt.practice_log().iter().any(|l| l == "press Send"));
+    // The real tap works once; repeating it is refused.
+    r.mock.press(42, &ok);
+    until("done", || r.mock.texts().iter().any(|t| t.starts_with('✅'))).await;
+    r.mock.press(42, &ok);
+    until("stale", || r.mock.answered.lock().unwrap().iter().any(|a| a["text"] == "That task is not waiting any more")).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn removing_a_chat_mid_run_stops_that_run_and_frees_the_slot() {
+    let r = rig().await;
+    pair(&r, 42).await;
+    r.mock.say(42, "click New Message, then click Send");
+    until("confirm", || r.mock.sent.lock().unwrap().iter().any(|m| m["reply_markup"].is_object())).await;
+    r.svc.remove_chat(42).unwrap();
+    until("run ended", || !r.rt.is_running()).await;
+    assert!(!r.rt.practice_log().iter().any(|l| l == "press Send"));
+    assert!(r.svc.shared.lock().unwrap().run.is_none());
+    // A new task from this Mac can start straight away.
+    assert!(r.rt.try_reserve().is_ok());
 }

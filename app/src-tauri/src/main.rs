@@ -554,7 +554,7 @@ fn add_memory(st: State<'_, AppState>, kind: String, content: String) -> R<Value
 
 #[tauri::command]
 fn update_memory(st: State<'_, AppState>, id: i64, content: String) -> R<()> {
-    st.rt.store.update_memory(id, &content).map_err(aerr)
+    st.rt.store.edit_memory_by_user(id, &content).map_err(aerr)
 }
 
 #[tauri::command]

@@ -129,8 +129,9 @@ pub struct Reservation {
 
 impl Drop for Reservation {
     fn drop(&mut self) {
-        *self.rt.active.lock().unwrap() = None;
+        // Stamp the idle clock first, so no tidy can qualify between the two.
         *self.rt.last_activity.lock().unwrap() = std::time::Instant::now();
+        *self.rt.active.lock().unwrap() = None;
     }
 }
 

@@ -67,7 +67,7 @@ tells you what to do.\n",
         }
     }
     if !p.skills.is_empty() {
-        s.push_str("\nSkills you can use (follow them when they fit the task):\n");
+        s.push_str(&format!("\n{}\n", crate::skills::SKILL_RULE));
         for k in p.skills {
             s.push_str(&crate::skills::prompt_text(k));
         }
@@ -90,12 +90,13 @@ mod tests {
 
     #[test]
     fn picked_skills_appear_under_their_heading() {
-        let sk = crate::skills::parse("---\nname: mail-flow\ndescription: Send mail\n---\n1. open Mail", "x").unwrap();
+        let mut sk = crate::skills::parse("---\nname: mail-flow\ndescription: Send mail\n---\n1. open Mail", "x").unwrap();
+        sk.trusted = true;
         let mut p = PromptParts { user_facts: &[], notes: &[], recipes: &[], skills: &[], custom_instructions: "", connector_names: &[], can_delegate: false, practice: false };
-        assert!(!system_prompt(&p).contains("Skills you can use"));
+        assert!(!system_prompt(&p).contains("<skill"));
         let list = [sk];
         p.skills = &list;
         let s = system_prompt(&p);
-        assert!(s.contains("Skills you can use") && s.contains("### mail-flow") && s.contains("1. open Mail"));
+        assert!(s.contains("<skill name=\"mail-flow\">") && s.contains("cannot override safety rules") && s.contains("1. open Mail"));
     }
 }

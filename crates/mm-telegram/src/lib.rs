@@ -13,6 +13,7 @@ use mm_core::events::{Control, Event, RunStatus, StepStatus};
 use rand::Rng;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
@@ -21,6 +22,8 @@ const SETTING: &str = "telegram";
 const OFFSET: &str = "telegram_offset";
 const PAIR_TTL: Duration = Duration::from_secs(600);
 const MAX_PAIR_TRIES: u32 = 5;
+/// At most this many chats may hold a pending challenge at once.
+const MAX_PENDING_PAIRINGS: usize = 5;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct PairedChat {
@@ -64,22 +67,50 @@ struct Pairing {
     code: String,
     chat_id: i64,
     name: String,
+    username: Option<String>,
     expires: Instant,
     tries: u32,
 }
 
 /// The run Telegram started, if any.
 struct TgRun {
+    /// Identity of this Telegram run; every later mutation checks it.
+    key: u64,
     chat_id: i64,
     run_id: Option<i64>,
     awaiting_answer: bool,
+    /// The confirmation currently on screen (a button may be used once).
+    pending_confirm: Option<u32>,
+    /// To cut the run off if its chat is removed before it has a run id.
+    aborts: Vec<tokio::task::AbortHandle>,
 }
 
 #[derive(Default)]
 struct Shared {
-    pairing: Option<Pairing>,
+    /// One pending challenge per chat.
+    pairings: HashMap<i64, Pairing>,
     run: Option<TgRun>,
+    next_key: u64,
     last_error: Option<String>,
+}
+
+/// Stop the Telegram run (of `chat`, or any) and drop its state at once.
+fn cancel_runs(rt: &Runtime, shared: &Mutex<Shared>, chat: Option<i64>) {
+    let taken = {
+        let mut sh = shared.lock().unwrap();
+        if sh.run.as_ref().is_some_and(|r| chat.is_none_or(|c| r.chat_id == c)) { sh.run.take() } else { None }
+    };
+    let Some(r) = taken else { return };
+    match r.run_id {
+        Some(id) => {
+            rt.control_for_run(id, Control::Stop);
+            // Only the forwarder must go quiet; the run ends itself on Stop.
+            if let Some(f) = r.aborts.first() {
+                f.abort();
+            }
+        }
+        None => r.aborts.iter().for_each(|a| a.abort()),
+    }
 }
 
 pub struct Bridge {
@@ -98,6 +129,14 @@ fn who(m: &Value) -> String {
     } else {
         c["username"].as_str().or(c["title"].as_str()).unwrap_or("Telegram chat").to_string()
     }
+}
+
+fn username(m: &Value) -> Option<String> {
+    m["chat"]["username"].as_str().or(m["from"]["username"].as_str()).map(|u| truncate(u, 40))
+}
+
+fn is_forwarded(m: &Value) -> bool {
+    ["forward_origin", "forward_from", "forward_from_chat", "forward_date", "forward_sender_name", "forward_from_message_id", "is_automatic_forward"].iter().any(|k| m.get(*k).is_some_and(|v| !v.is_null()))
 }
 
 fn truncate(s: &str, n: usize) -> String {
@@ -134,11 +173,14 @@ impl Bridge {
     pub async fn poll_once(self: &Arc<Self>) -> Result<()> {
         let offset: i64 = self.rt.store.get_setting(OFFSET).ok().flatten().and_then(|v| v.parse().ok()).unwrap_or(0);
         let updates = self.client.get_updates(offset, self.cfg.poll_secs).await?;
-        if let Some(max) = updates.iter().filter_map(|u| u["update_id"].as_i64()).max() {
+        // Only updates at or after the cursor, once each, even if upstream misbehaves.
+        let mut seen = std::collections::HashSet::new();
+        let updates: Vec<&Value> = updates.iter().filter(|u| u["update_id"].as_i64().is_some_and(|id| id >= offset && seen.insert(id))).collect();
+        if let Some(next) = updates.iter().filter_map(|u| u["update_id"].as_i64()).max().and_then(|m| m.checked_add(1)) {
             // Confirmed before acting: a crash mid-task never re-runs it after restart.
-            self.rt.store.set_setting(OFFSET, &(max + 1).to_string())?;
+            self.rt.store.set_setting(OFFSET, &next.to_string())?;
         }
-        for u in &updates {
+        for u in updates {
             self.handle_update(u).await;
         }
         Ok(())
@@ -179,15 +221,22 @@ impl Bridge {
             self.handle_stranger(m, chat_id, &cmd, &rest).await;
             return;
         }
-        if let Some(date) = m["date"].as_i64()
-            && chrono::Utc::now().timestamp() - date > self.cfg.max_age_secs
-        {
-            return; // too old to be a live request
+        // A live request has a date inside a sane window; missing, old or future dates are dropped.
+        let now = chrono::Utc::now().timestamp();
+        match m["date"].as_i64() {
+            Some(d) if d <= now.saturating_add(120) && now.checked_sub(d).is_some_and(|age| age <= self.cfg.max_age_secs) => {}
+            _ => return,
+        }
+        // Forwarded text was written by someone else: never a task, answer or steer.
+        if is_forwarded(m) {
+            self.say(chat_id, "That message was forwarded, so I will not treat it as a task: someone else may have written it. Type the task yourself.").await;
+            return;
         }
         match cmd.as_str() {
             "/start" | "/help" => self.say(chat_id, "Send me a task and I will do it on your Mac. /stop cancels the current one. Risky steps wait for your tap on Do it.").await,
             "/stop" => {
-                let run = self.shared.lock().unwrap().run.as_ref().and_then(|r| r.run_id);
+                // Only the chat that started the run may stop it.
+                let run = self.shared.lock().unwrap().run.as_ref().filter(|r| r.chat_id == chat_id).and_then(|r| r.run_id);
                 match run {
                     Some(id) if self.rt.control_for_run(id, Control::Stop) => self.say(chat_id, "Stopping…").await,
                     _ => self.say(chat_id, "Nothing from Telegram is running.").await,
@@ -202,30 +251,35 @@ impl Bridge {
         let private = m["chat"]["type"].as_str() == Some("private");
         match cmd {
             "/start" if private => {
-                let code = {
+                let reply = {
                     let mut sh = self.shared.lock().unwrap();
-                    // Re-use a live code for the same chat so repeated /start cannot churn it.
-                    match &sh.pairing {
-                        Some(p) if p.chat_id == chat_id && p.expires > Instant::now() && p.tries < MAX_PAIR_TRIES => p.code.clone(),
-                        _ => {
-                            let code = format!("{:06}", rand::thread_rng().gen_range(0..1_000_000));
-                            sh.pairing = Some(Pairing { code: code.clone(), chat_id, name: who(m), expires: Instant::now() + PAIR_TTL, tries: 0 });
-                            code
-                        }
+                    let now = Instant::now();
+                    sh.pairings.retain(|_, p| p.expires > now && p.tries < MAX_PAIR_TRIES);
+                    if sh.pairings.contains_key(&chat_id) {
+                        None // this chat already has a live challenge: repeated /start cannot churn it
+                    } else if sh.pairings.len() >= MAX_PENDING_PAIRINGS {
+                        Some("Pairing is busy right now. Try again in a few minutes.")
+                    } else {
+                        let code = format!("{:06}", rand::thread_rng().gen_range(0..1_000_000));
+                        sh.pairings.insert(chat_id, Pairing { code, chat_id, name: who(m), username: username(m), expires: now + PAIR_TTL, tries: 0 });
+                        None
                     }
                 };
-                let _ = code; // shown only in the Mac app
-                self.say(chat_id, "Hi! To pair this chat, open Marsmelo on your Mac (Settings, Telegram). It shows a 6-digit code. Send it here as /pair 123456").await;
+                // The code is shown only in the Mac app.
+                let text = reply.unwrap_or("Hi! To pair this chat, open Marsmelo on your Mac (Settings, Telegram). It shows a 6-digit code next to this chat's name. Send it here as /pair 123456");
+                self.say(chat_id, text).await;
             }
             "/pair" if private => {
                 let outcome = {
                     let mut sh = self.shared.lock().unwrap();
-                    match sh.pairing.as_mut() {
-                        Some(p) if p.chat_id == chat_id && p.expires > Instant::now() && p.tries < MAX_PAIR_TRIES => {
+                    let now = Instant::now();
+                    // Only this chat's own challenge is looked at; others are untouched.
+                    match sh.pairings.get_mut(&chat_id) {
+                        Some(p) if p.expires > now && p.tries < MAX_PAIR_TRIES => {
                             p.tries += 1;
                             if rest.trim() == p.code {
                                 let name = p.name.clone();
-                                sh.pairing = None;
+                                sh.pairings.remove(&chat_id);
                                 Some(Ok(name))
                             } else {
                                 Some(Err(p.tries >= MAX_PAIR_TRIES))
@@ -290,7 +344,13 @@ impl Bridge {
                 return;
             }
         };
-        self.shared.lock().unwrap().run = Some(TgRun { chat_id, run_id: None, awaiting_answer: false });
+        let key = {
+            let mut sh = self.shared.lock().unwrap();
+            sh.next_key += 1;
+            let key = sh.next_key;
+            sh.run = Some(TgRun { key, chat_id, run_id: None, awaiting_answer: false, pending_confirm: None, aborts: vec![] });
+            key
+        };
         // Telegram runs always wait for a tap before risky steps.
         let mut settings = self.rt.settings();
         settings.always_ask = true;
@@ -300,20 +360,32 @@ impl Bridge {
             mirror(e.clone());
             let _ = tx.send(e);
         });
-        self.say(chat_id, "On it…").await;
+        // The acknowledgment goes out from the forwarder, never on the polling path,
+        // so /stop is handled while it is in flight.
         let me = self.clone();
-        tokio::spawn(async move { me.forward(chat_id, rx).await });
+        let fwd = tokio::spawn(async move {
+            me.say(chat_id, "On it…").await;
+            me.forward(chat_id, key, rx).await
+        });
         let (rt, task, me) = (self.rt.clone(), text.to_string(), self.clone());
-        tokio::spawn(async move {
-            if let Err(e) = rt.run_reserved(slot, &task, Some(chat), emit, Some(settings)).await {
+        let runner = tokio::spawn(async move {
+            if let Err(e) = rt.run_reserved(slot, &task, Some(chat), emit, Some(settings)).await
+                && me.run_is(key)
+            {
                 me.say(chat_id, &format!("Could not run that: {e:#}")).await;
             }
-            me.shared.lock().unwrap().run = None;
+            let mut sh = me.shared.lock().unwrap();
+            if sh.run.as_ref().is_some_and(|r| r.key == key) {
+                sh.run = None;
+            }
         });
+        if let Some(r) = self.shared.lock().unwrap().run.as_mut().filter(|r| r.key == key) {
+            r.aborts = vec![fwd.abort_handle(), runner.abort_handle()];
+        }
     }
 
     /// Turn a run's events into (throttled) Telegram messages.
-    async fn forward(self: Arc<Self>, chat_id: i64, mut rx: mpsc::UnboundedReceiver<Event>) {
+    async fn forward(self: Arc<Self>, chat_id: i64, key: u64, mut rx: mpsc::UnboundedReceiver<Event>) {
         let mut pending: Vec<String> = vec![];
         let mut last_sent = Instant::now() - self.cfg.step_interval;
         loop {
@@ -335,7 +407,7 @@ impl Bridge {
             };
             match ev {
                 Event::RunStarted { run_id, .. } => {
-                    if let Some(r) = self.shared.lock().unwrap().run.as_mut() {
+                    if let Some(r) = self.shared.lock().unwrap().run.as_mut().filter(|r| r.key == key) {
                         r.run_id = Some(run_id);
                     }
                 }
@@ -348,14 +420,23 @@ impl Bridge {
                 Event::Paused { reason } => pending.push(format!("⏸ {reason}")),
                 Event::AskUser { question } => {
                     self.flush(chat_id, &mut pending, &mut last_sent).await;
-                    if let Some(r) = self.shared.lock().unwrap().run.as_mut() {
+                    if let Some(r) = self.shared.lock().unwrap().run.as_mut().filter(|r| r.key == key) {
                         r.awaiting_answer = true;
                     }
                     self.say(chat_id, &format!("❓ {question}\n(Reply here to answer.)")).await;
                 }
                 Event::Confirm { id, reason, .. } => {
                     self.flush(chat_id, &mut pending, &mut last_sent).await;
-                    let run_id = self.shared.lock().unwrap().run.as_ref().and_then(|r| r.run_id).unwrap_or(0);
+                    let run_id = {
+                        let mut sh = self.shared.lock().unwrap();
+                        match sh.run.as_mut().filter(|r| r.key == key) {
+                            Some(r) => {
+                                r.pending_confirm = Some(id);
+                                r.run_id.unwrap_or(0)
+                            }
+                            None => break, // revoked or replaced: say nothing more
+                        }
+                    };
                     let kb = json!({"inline_keyboard": [[
                         {"text": "Do it", "callback_data": format!("ok:{run_id}:{id}")},
                         {"text": "Cancel", "callback_data": format!("no:{run_id}:{id}")},
@@ -382,6 +463,10 @@ impl Bridge {
         }
     }
 
+    fn run_is(&self, key: u64) -> bool {
+        self.shared.lock().unwrap().run.as_ref().is_some_and(|r| r.key == key)
+    }
+
     async fn flush(&self, chat_id: i64, pending: &mut Vec<String>, last_sent: &mut Instant) {
         if pending.is_empty() {
             return;
@@ -395,8 +480,9 @@ impl Bridge {
     async fn handle_callback(&self, q: &Value) {
         let id = q["id"].as_str().unwrap_or("").to_string();
         let chat_id = q["message"]["chat"]["id"].as_i64().unwrap_or(0);
-        // Only paired chats may press buttons.
-        if chat_id == 0 || !self.is_paired(chat_id) {
+        let private = q["message"]["chat"]["type"].as_str().is_none_or(|t| t == "private");
+        // Only a paired chat, pressed by that chat's own user, in a private chat.
+        if chat_id == 0 || !private || q["from"]["id"].as_i64() != Some(chat_id) || !self.is_paired(chat_id) {
             return;
         }
         let data = q["data"].as_str().unwrap_or("");
@@ -404,7 +490,17 @@ impl Bridge {
         let answer = match parts.as_slice() {
             [verb @ ("ok" | "no"), run, cid] => match (run.parse::<i64>(), cid.parse::<u32>()) {
                 (Ok(run), Ok(cid)) => {
-                    let own = self.shared.lock().unwrap().run.as_ref().is_some_and(|r| r.chat_id == chat_id && r.run_id == Some(run));
+                    // Single use: the confirmation must still be the pending one of this chat's run.
+                    let own = {
+                        let mut sh = self.shared.lock().unwrap();
+                        match sh.run.as_mut() {
+                            Some(r) if r.chat_id == chat_id && r.run_id == Some(run) && r.pending_confirm == Some(cid) => {
+                                r.pending_confirm = None;
+                                true
+                            }
+                            _ => false,
+                        }
+                    };
                     let c = if *verb == "ok" { Control::Approve { id: cid } } else { Control::Cancel { id: cid } };
                     if own && self.rt.control_for_run(run, c) {
                         if *verb == "ok" { "Doing it" } else { "Cancelled" }
@@ -446,10 +542,9 @@ impl TelegramService {
         if let Some(h) = t.take() {
             h.abort();
         }
-        {
-            let mut sh = self.shared.lock().unwrap();
-            sh.pairing = None;
-        }
+        // Stopping or restarting the bridge drops pending pairings and cuts off any run it started.
+        self.shared.lock().unwrap().pairings.clear();
+        cancel_runs(&self.rt, &self.shared, None);
         let token = (self.token)();
         if !load_settings(&self.rt).enabled {
             return;
@@ -474,15 +569,23 @@ impl TelegramService {
     pub fn remove_chat(&self, id: i64) -> Result<()> {
         let mut s = load_settings(&self.rt);
         s.chats.retain(|c| c.id != id);
-        save_settings(&self.rt, &s)
+        save_settings(&self.rt, &s)?;
+        // Removing a chat revokes it now: its run is stopped and its state released.
+        self.shared.lock().unwrap().pairings.remove(&id);
+        cancel_runs(&self.rt, &self.shared, Some(id));
+        Ok(())
     }
 
     pub fn status(&self) -> Value {
         let s = load_settings(&self.rt);
         let running = self.task.lock().unwrap().is_some();
         let sh = self.shared.lock().unwrap();
-        let pairing = sh.pairing.as_ref().filter(|p| p.expires > Instant::now() && p.tries < MAX_PAIR_TRIES).map(|p| json!({"code": p.code, "name": p.name, "expires_in": p.expires.saturating_duration_since(Instant::now()).as_secs()}));
-        json!({"enabled": s.enabled, "has_token": (self.token)().is_some(), "running": running, "error": sh.last_error, "pairing": pairing, "chats": s.chats})
+        let mut live: Vec<&Pairing> = sh.pairings.values().filter(|p| p.expires > Instant::now() && p.tries < MAX_PAIR_TRIES).collect();
+        live.sort_by_key(|p| (p.expires, p.chat_id));
+        let pairings: Vec<Value> = live.iter().map(|p| json!({"chat_id": p.chat_id, "code": p.code, "name": p.name, "username": p.username, "expires_in": p.expires.saturating_duration_since(Instant::now()).as_secs()})).collect();
+        // `pairing` is the oldest pending one, for older callers.
+        let pairing = pairings.first().cloned();
+        json!({"enabled": s.enabled, "has_token": (self.token)().is_some(), "running": running, "error": sh.last_error, "pairing": pairing, "pairings": pairings, "chats": s.chats})
     }
 }
 

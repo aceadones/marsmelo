@@ -12,6 +12,7 @@ use mm_models::{Brain, ChatRequest, Message};
 use mm_store::Memory;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::Duration;
 
 pub const IDLE_SECS: u64 = 10 * 60;
@@ -95,6 +96,7 @@ pub fn apply(rt: &Runtime, ops: &Ops) -> Result<DreamLog> {
             changes.push(format!("Merged {} notes into: {}", mems.len(), crate::tools::short(content, 80)));
         } else if mems.iter().all(|x| norm(&x.content) == norm(&mems[0].content)) {
             // Exact duplicates that include something the person wrote: keep that one, unchanged.
+            // Agent copies go; a second person-written copy goes only because another person-written one stays.
             let keep = mems.iter().find(|x| !is_agent_made(x)).unwrap_or(&mems[0]);
             for x in mems.iter().filter(|x| x.id != keep.id) {
                 rt.store.delete_memory(x.id)?;
@@ -113,8 +115,9 @@ pub fn apply(rt: &Runtime, ops: &Ops) -> Result<DreamLog> {
         if gone.contains(id) || removed + 1 > budget {
             continue;
         }
-        let exact_dup = all.iter().any(|o| o.id != m.id && !gone.contains(&o.id) && o.kind == m.kind && norm(&o.content) == norm(&m.content));
-        if is_agent_made(m) || exact_dup {
+        // A person-written memory goes only as an exact duplicate of another person-written one that stays.
+        let user_dup = all.iter().any(|o| o.id != m.id && !gone.contains(&o.id) && !is_agent_made(o) && o.kind == m.kind && norm(&o.content) == norm(&m.content));
+        if is_agent_made(m) || user_dup {
             rt.store.delete_memory(m.id)?;
             gone.push(m.id);
             removed += 1;
@@ -185,10 +188,9 @@ pub async fn dream(rt: &Runtime, brain: &dyn Brain, model: &str, emit: &Emit) ->
 
 impl Runtime {
     /// "Tidy now": works whether or not the setting is on, but needs a real model.
-    pub async fn dream_now(&self, emit: Emit) -> Result<DreamLog> {
-        if self.is_running() {
-            bail!("Marsmelo is working on a task; try again when it finishes");
-        }
+    pub async fn dream_now(self: &Arc<Self>, emit: Emit) -> Result<DreamLog> {
+        // The run slot is held for the whole pass: no task or second tidy can overlap it.
+        let _slot = self.try_reserve().map_err(|_| anyhow!("Marsmelo is busy (a task or a tidy is running); try again when it finishes"))?;
         let (brain, model) = self.brain(&self.settings());
         if model == "offline-demo" {
             bail!("Tidying needs a model: add a key in Settings");
@@ -198,15 +200,20 @@ impl Runtime {
     }
 
     /// Called from a ticker: tidies at most once per `every_secs`, after `idle_secs` with no run.
-    pub async fn maybe_dream(&self, emit: Emit, idle_secs: u64, every_secs: i64) -> Result<Option<DreamLog>> {
+    pub async fn maybe_dream(self: &Arc<Self>, emit: Emit, idle_secs: u64, every_secs: i64) -> Result<Option<DreamLog>> {
         let s = self.settings();
-        if !s.dream || self.is_running() || self.idle_for() < Duration::from_secs(idle_secs) {
+        if !s.dream || self.idle_for() < Duration::from_secs(idle_secs) {
+            return Ok(None);
+        }
+        let Ok(_slot) = self.try_reserve() else { return Ok(None) };
+        if self.idle_for() < Duration::from_secs(idle_secs) {
             return Ok(None);
         }
         let now = chrono::Utc::now().timestamp();
         let last = |k: &str| self.store.get_setting(k).ok().flatten().and_then(|v| v.parse::<i64>().ok()).unwrap_or(0);
         let last_done = log(&self.store).first().map(|l| l.at).unwrap_or(0);
-        if now - last_done.max(last("dream_last_try")) < every_secs {
+        // Checked arithmetic: a corrupt stored timestamp must not panic the ticker.
+        if now.checked_sub(last_done.max(last("dream_last_try"))).map(|d| d < every_secs).unwrap_or(true) {
             return Ok(None);
         }
         let (brain, model) = self.brain(&s);
@@ -302,6 +309,69 @@ mod tests {
         assert!(left.iter().any(|m| m.id == dup), "the person's copy is kept, content unchanged");
         assert!(!left.iter().any(|m| m.id == theirs));
         assert!(left.iter().any(|m| m.id == mine), "a person's unique memory is never deleted");
+    }
+
+    #[test]
+    fn person_written_memories_survive_all_cleanup_paths() {
+        let rt = Runtime::open_in_memory().unwrap();
+        let a = rt.store.add_memory(MemoryKind::Note, "Likes tea", "you").unwrap().id;
+        let b = rt.store.add_memory(MemoryKind::Note, "tmp b", "cli").unwrap().id;
+        rt.store.update_memory(b, "likes tea.").unwrap(); // the store dedups on insert; an edit makes the duplicate
+        let c = rt.store.add_memory(MemoryKind::Note, "Likes coffee", "you").unwrap().id;
+        let d = rt.store.add_memory(MemoryKind::Note, "tmp d", "agent").unwrap().id;
+        rt.store.update_memory(d, "Likes coffee").unwrap();
+        let e = rt.store.add_memory(MemoryKind::Note, "Owns a cat", "you").unwrap().id;
+        rt.store.add_memory(MemoryKind::Note, "pad one", "you").unwrap();
+        rt.store.add_memory(MemoryKind::Note, "pad two", "you").unwrap();
+        rt.store.add_memory(MemoryKind::Note, "pad three", "you").unwrap();
+        // Mixed merge of a person's rows into new text, and a delete of a unique person row: refused.
+        let ops = Ops { merge: vec![Merge { ids: vec![a, c, e], content: "x".into() }], delete: vec![e], keep: vec![] };
+        apply(&rt, &ops).unwrap();
+        assert_eq!(rt.store.list_memories(None).unwrap().len(), 8);
+        // Two person-written exact duplicates: one stays. The agent copy of the other goes.
+        let ops = Ops { merge: vec![Merge { ids: vec![a, b], content: "y".into() }, Merge { ids: vec![c, d], content: "y".into() }], delete: vec![], keep: vec![] };
+        apply(&rt, &ops).unwrap();
+        let left = rt.store.list_memories(None).unwrap();
+        assert_eq!(left.iter().filter(|m| norm(&m.content) == "likes tea").count(), 1);
+        assert!(left.iter().any(|m| m.id == c) && !left.iter().any(|m| m.id == d));
+        assert!(left.iter().any(|m| m.id == e));
+    }
+
+    #[test]
+    fn a_memory_the_person_edited_is_theirs_and_update_keeps_the_source() {
+        let rt = Runtime::open_in_memory().unwrap();
+        let x = rt.store.add_memory(MemoryKind::Note, "Sam is in Dubai", "agent").unwrap().id;
+        let y = rt.store.add_memory(MemoryKind::Note, "Sam lives in Dubai", "agent").unwrap().id;
+        rt.store.update_memory(y, "Sam lives in Dubai (confirmed)").unwrap();
+        assert_eq!(rt.store.list_memories(None).unwrap().iter().find(|m| m.id == y).unwrap().source, "agent");
+        rt.store.edit_memory_by_user(x, "Sam moved to Abu Dhabi").unwrap();
+        assert_eq!(rt.store.list_memories(None).unwrap().iter().find(|m| m.id == x).unwrap().source, "you");
+        for i in 0..4 {
+            rt.store.add_memory(MemoryKind::Note, &format!("pad {i}"), "you").unwrap();
+        }
+        let ops = Ops { merge: vec![Merge { ids: vec![x, y], content: "overwritten".into() }], delete: vec![x], keep: vec![] };
+        apply(&rt, &ops).unwrap();
+        let left = rt.store.list_memories(None).unwrap();
+        assert!(left.iter().any(|m| m.id == x && m.content == "Sam moved to Abu Dhabi"));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_tidy_holds_the_run_slot_and_dream_now_errors_when_busy() {
+        let rt = Runtime::open_in_memory().unwrap();
+        let mut s = rt.settings();
+        s.provider = "openai-compatible".into();
+        s.base_url = "http://localhost:1".into();
+        s.brain_model = "some-model".into();
+        rt.save_settings(&s).unwrap();
+        let (emit, _) = collect();
+        let slot = rt.try_reserve().unwrap();
+        assert!(rt.dream_now(emit.clone()).await.is_err(), "busy with a task");
+        assert!(rt.maybe_dream(emit.clone(), 0, 0).await.unwrap().is_none());
+        drop(slot);
+        // While a tidy runs (here: the reservation stands in for it), a task cannot start.
+        let slot = rt.try_reserve().unwrap();
+        assert!(rt.try_reserve().is_err());
+        drop(slot);
     }
 
     #[test]
