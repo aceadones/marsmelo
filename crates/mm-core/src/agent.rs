@@ -11,7 +11,7 @@ use mm_input::{Button, MouseSpeed};
 use mm_models::{Brain, ChatRequest, Message, StreamEvent, ToolCall, ToolSpec, Usage};
 use mm_store::MemoryKind;
 use serde_json::{Value, json};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -119,6 +119,8 @@ pub struct Agent {
     pub inbox: Arc<Inbox>,
     pub emit: Emit,
     pub run_id: i64,
+    /// Names of the tools advertised to the model for this run: nothing else may run.
+    advertised: HashSet<String>,
     cursor: Mutex<Option<(f64, f64)>>,
     step_no: Mutex<u32>,
     recipe: Mutex<Vec<String>>,
@@ -150,6 +152,7 @@ impl Agent {
         inbox: Arc<Inbox>,
         emit: Emit,
         run_id: i64,
+        advertised: impl IntoIterator<Item = String>,
     ) -> Self {
         Agent {
             rt,
@@ -160,6 +163,7 @@ impl Agent {
             inbox,
             emit,
             run_id,
+            advertised: advertised.into_iter().collect(),
             cursor: Mutex::new(None),
             step_no: Mutex::new(0),
             recipe: Mutex::new(vec![]),
@@ -252,7 +256,12 @@ impl Agent {
 
     async fn execute(&self, call: &ToolCall, view: &View) -> StepResult {
         let args = &call.arguments;
-        let id = args["id"].as_u64().map(|v| v as u32);
+        let id = args["id"].as_u64().and_then(|v| u32::try_from(v).ok());
+        if args["id"].is_number() && id.is_none() {
+            let index = self.next_step_no();
+            self.emit(Event::Step { index, tool: call.name.clone(), label: describe(&call.name, args, None), status: StepStatus::Failed, detail: Some("invalid element id".into()) });
+            return StepResult::fail("That element id is out of range. Look at the screen list and use one of its ids.");
+        }
         let node = id.and_then(|i| view.node(i)).cloned();
         let mut label = node.as_ref().and_then(|n| n.label.clone());
         if call.name == "click_at" {
@@ -277,6 +286,10 @@ impl Agent {
         if self.inbox.stopped() {
             self.emit(step(StepStatus::Cancelled, None));
             return StepResult::fail("stopped");
+        }
+        if !self.advertised.contains(&call.name) {
+            self.emit(step(StepStatus::Failed, Some("tool not available".into())));
+            return StepResult::fail(format!("Tool {} is not available in this task. Use only the tools you were given.", call.name));
         }
         if call.arguments.is_null() {
             self.emit(step(StepStatus::Failed, Some("arguments were not valid JSON".into())));
@@ -450,8 +463,10 @@ impl Agent {
             "remember" => {
                 let kind = if s("kind") == "note" { MemoryKind::Note } else { MemoryKind::User };
                 let content = s("content");
-                self.rt.store.add_memory(kind, &content, "agent")?;
-                self.emit(Event::Remembered { kind: kind.as_str().into(), content });
+                let m = self.rt.store.add_memory(kind, &content, "agent")?;
+                // Only offer Undo for a memory this call created (not a user-added duplicate).
+                let id = (m.source == "agent").then_some(m.id);
+                self.emit(Event::Remembered { kind: kind.as_str().into(), content, id });
                 StepResult::ok("saved")
             }
             "ask_user" => {
@@ -465,6 +480,9 @@ impl Agent {
                 }
             }
             "done" => StepResult { finished: Some((RunStatus::Done, s("summary"))), ..StepResult::ok("done") },
+            _ if self.settings.practice && (call.name == "delegate" || call.name.starts_with("mcp_")) => {
+                StepResult::fail("tool not available in practice mode")
+            }
             "delegate" => self.delegate(&s("agent"), &s("task"), &s("folder")).await?,
             name if name.starts_with("mcp_") => {
                 let (ok, text) = self.rt.connectors.call(name, args.clone()).await?;
@@ -679,7 +697,7 @@ nothing new, reply with the single word none.",
             for c in r.tool_calls.iter().filter(|c| c.name == "remember").take(2) {
                 if let Some(content) = c.arguments["content"].as_str().filter(|s| s.len() > 3)
                     && rt.store.add_memory(MemoryKind::User, content, "reflection").is_ok() {
-                        emit(Event::Remembered { kind: "user".into(), content: content.into() });
+                        emit(Event::Remembered { kind: "user".into(), content: content.into(), id: None });
                     }
             }
             r.usage
@@ -690,3 +708,93 @@ nothing new, reply with the single word none.",
 
 #[allow(dead_code)]
 fn _value(_: Value) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::desktop::PracticeDesktop;
+    use mm_models::ChatResponse;
+
+    /// Replays one scripted tool call per round, then `done`.
+    struct Scripted(Mutex<VecDeque<ToolCall>>);
+
+    #[async_trait::async_trait]
+    impl Brain for Scripted {
+        fn name(&self) -> String {
+            "scripted".into()
+        }
+        async fn chat(&self, _req: ChatRequest, on_event: &(dyn Fn(StreamEvent) + Send + Sync)) -> Result<mm_models::ChatResponse> {
+            let call = self.0.lock().unwrap().pop_front().unwrap_or(ToolCall { id: "d".into(), name: "done".into(), arguments: json!({"summary": "ok"}) });
+            on_event(StreamEvent::ToolCall(call.clone()));
+            Ok(ChatResponse { model: "s".into(), tool_calls: vec![call], ..Default::default() })
+        }
+    }
+
+    async fn run_script(calls: Vec<ToolCall>, advertised: &[&str], practice: bool) -> (Vec<Event>, Arc<Runtime>, Arc<PracticeDesktop>) {
+        let rt = Runtime::open_in_memory().unwrap();
+        let desktop = Arc::new(PracticeDesktop::default());
+        let events = Arc::new(Mutex::new(vec![]));
+        let ev = events.clone();
+        let emit: Emit = Arc::new(move |e| ev.lock().unwrap().push(e));
+        let mut settings = rt.settings();
+        settings.practice = practice;
+        settings.mouse_speed = "instant".into();
+        let agent = Agent::new(
+            rt.clone(),
+            desktop.clone(),
+            Arc::new(Scripted(Mutex::new(calls.into()))),
+            "scripted".into(),
+            settings,
+            Arc::new(Inbox::default()),
+            emit,
+            1,
+            advertised.iter().map(|s| s.to_string()),
+        );
+        let specs: Vec<ToolSpec> = vec![];
+        let _ = agent.run("t", specs, "sys".into()).await;
+        let evs = events.lock().unwrap().clone();
+        (evs, rt, desktop)
+    }
+
+    fn call(name: &str, args: Value) -> ToolCall {
+        ToolCall { id: format!("c_{name}"), name: name.into(), arguments: args }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_tool_that_was_not_advertised_is_refused() {
+        let (evs, _rt, desk) = run_script(
+            vec![call("open_app", json!({"name": "Mail"})), call("mcp_x_send", json!({}))],
+            &["done", "say"],
+            true,
+        )
+        .await;
+        let failed: Vec<_> = evs
+            .iter()
+            .filter_map(|e| match e {
+                Event::Step { tool, status: StepStatus::Failed, detail, .. } => Some((tool.clone(), detail.clone())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(failed[0], ("open_app".to_string(), Some("tool not available".to_string())), "{failed:?}");
+        assert!(desk.log.lock().unwrap().is_empty(), "nothing may run: {:?}", desk.log.lock().unwrap());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn remember_is_stored_as_agent_with_an_undo_id() {
+        let (evs, rt, _d) = run_script(vec![call("remember", json!({"kind": "user", "content": "likes tea"}))], &["remember", "done"], true).await;
+        let id = evs.iter().find_map(|e| match e {
+            Event::Remembered { id, .. } => *id,
+            _ => None,
+        });
+        let m = rt.store.list_memories(None).unwrap();
+        assert_eq!(m[0].source, "agent");
+        assert_eq!(id, Some(m[0].id));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn huge_element_ids_are_rejected_not_truncated() {
+        let (evs, _rt, desk) = run_script(vec![call("press", json!({"id": 4294967297u64}))], &["press", "done"], true).await;
+        assert!(evs.iter().any(|e| matches!(e, Event::Step { status: StepStatus::Failed, detail: Some(d), .. } if d == "invalid element id")));
+        assert!(desk.log.lock().unwrap().is_empty());
+    }
+}

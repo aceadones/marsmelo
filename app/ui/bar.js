@@ -61,6 +61,7 @@ const V=MMVoice.create({
 mic.onclick=()=>V.toggle();
 let alwaysAsk=false;
 invoke('app_state').then(s=>{alwaysAsk=!!s.settings.always_ask;}).catch(()=>{});
+listen('settings',e=>{if(e.payload)alwaysAsk=!!e.payload.always_ask;});
 
 function submit(){
   const t=inp.value.trim();

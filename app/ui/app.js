@@ -50,16 +50,18 @@ const cap=s=>String(s||'').replace(/^./,c=>c.toUpperCase());
 const provName=p=>({claude:'Claude',codex:'Codex',openrouter:'OpenRouter'}[p]||cap(p));
 
 /* ---------- state ---------- */
-const S={st:null,settings:{},chats:[],page:'home',chatId:null,msgs:[],R:null,pending:false,collapsed:false,tok:0};
+const S={drafts:{},st:null,settings:{},chats:[],page:'home',chatId:null,msgs:[],R:null,pending:false,collapsed:false,tok:0};
 const PAGES=[['home','Chats','chat'],['routines','Routines','clock'],['memory','Memory','layers'],['connectors','Connectors','plug'],['usage','Usage','chart'],['settings','Settings','sliders']];
 const TITLES={routines:'Routines',memory:'Memory',connectors:'Connectors',usage:'Usage',settings:'Settings'};
 const view=$('#view');
 
 /* ---------- toast / modal ---------- */
-function toast(msg,kind){
-  const t=document.createElement('div');t.className='toast'+(kind==='err'?' err':'');t.textContent=msg;
+function toast(msg,kind,action){
+  const t=document.createElement('div');t.className='toast'+(kind==='err'?' err':'')+(action?' act':'');
+  const sp=document.createElement('span');sp.textContent=msg;t.appendChild(sp);
+  if(action){const b=document.createElement('button');b.className='btn sm';b.textContent=action.label;b.onclick=()=>{t.remove();action.run();};t.appendChild(b);}
   $('#toasts').appendChild(t);
-  setTimeout(()=>{t.classList.add('out');setTimeout(()=>t.remove(),300);},kind==='err'?5000:2200);
+  setTimeout(()=>{t.classList.add('out');setTimeout(()=>t.remove(),300);},kind==='err'?5000:action?7000:2200);
 }
 function modal(html,cls=''){
   const root=$('#modal-root');
@@ -132,8 +134,13 @@ const V=MMVoice.create({
   setText:x=>{const t=$('#cin');if(t){t.value=x;autogrow();updateSend();}},
   onState:st=>{const b=$('.comp-box');if(b)b.classList.toggle('hearing',st!=='idle');},
   onFinal:()=>{if(S.settings.voice_auto_send!==false)doSend();else{const t=$('#cin');t&&t.focus();}},
-  onError:m=>toast(m,'err')
+  onError:m=>toast(m,'err'),
+  // Dictation belongs to the chat it started in: if you moved elsewhere it becomes that chat's draft.
+  getContext:()=>({page:S.page,chatId:S.chatId}),
+  sameContext:c=>!!c&&S.page===c.page&&S.chatId===c.chatId&&!!$('#cin'),
+  stash:(c,text)=>{if(c&&c.page==='home')S.drafts[c.chatId==null?'new':c.chatId]=text;}
 });
+function draftKey(){return S.chatId==null?'new':S.chatId;}
 function bindComposer(){
   const t=$('#cin');if(!t)return;
   V.paintMics();
@@ -143,6 +150,8 @@ function bindComposer(){
     if(e.key==='Enter'&&(!e.shiftKey||e.metaKey)){e.preventDefault();doSend();}
     else if(e.key==='ArrowUp'&&!t.value&&!e.shiftKey&&!e.metaKey&&!e.altKey)recallLast(t,e);
   });
+  const d=S.drafts[draftKey()];
+  if(d&&!t.value){t.value=d;delete S.drafts[draftKey()];autogrow();}
   updateSend();t.focus();
 }
 async function recallLast(t,e){
@@ -166,14 +175,25 @@ async function doSend(){
     if(r!==ERR){S.R.lines.push({k:'steer',text});paintRun();}
     t.value='';autogrow();updateSend();return;
   }
+  if(S.pending)return; // a start is already in flight (double click)
   S.lastTask=text;
   t.value='';autogrow();
-  S.pending=true;
+  const req={failed:null};S.pending=req;
   const wasGreeting=!hasThread();
-  S.msgs.push({id:'tmp'+Date.now(),role:'user',content:text,created_at:Date.now()/1000,tmp:true});
+  const tmpId='tmp'+Date.now();
+  S.msgs.push({id:tmpId,role:'user',content:text,created_at:Date.now()/1000,tmp:true});
   if(!wasGreeting)renderThread(true);
   const r=await inv('run_task',{task:text,chatId:S.chatId});
-  if(r===ERR){S.pending=false;S.msgs.pop();if(wasGreeting)renderMain();else renderThread();setTimeout(()=>{const t2=$('#cin');if(t2){t2.value=text;autogrow();updateSend();}},60);return;}
+  const failed=r===ERR||req.failed;
+  if(failed){
+    // Only undo what this request did; never touch a different run, or a draft typed meanwhile.
+    if(S.pending===req)S.pending=false;
+    S.msgs=S.msgs.filter(m=>m.id!==tmpId);
+    if(req.failed&&r!==ERR)toast(req.failed,'err');
+    if(wasGreeting)renderMain();else renderThread();
+    setTimeout(()=>{const t2=$('#cin');if(t2&&!t2.value){t2.value=text;autogrow();updateSend();}else if(t2)S.drafts[draftKey()]=text;},60);
+    return;
+  }
   if(S.chatId==null)S.chatId=r;
   if(!S.R)S.R=newR({run_id:0,chat_id:r,task:text,brain:S.settings.brain_model,desktop:S.settings.practice?'practice':'mac'});
   if(!$('#thread'))renderMain();else{renderThread(true);updateSend();}
@@ -252,7 +272,7 @@ function doPaint(){
   $('.rc-steps',el).innerHTML=R.steps.map(s=>`<div class="stp ${esc(s.status)}"><div class="ic">${s.status==='running'?'<div class="spin"></div>':ic(STEP_IC[s.status]||'dash')}</div><div class="lb"><span>${esc(s.label)}</span>${s.detail?`<div class="dt">${esc(s.detail)}</div>`:''}</div></div>`).join('');
   $('.rc-status',el).innerHTML=R.status&&!R.steps.some(s=>s.status==='running')?`<div class="spin"></div><span>${esc(R.status)}</span>`:'';
   $('.rc-status',el).style.display=$('.rc-status',el).innerHTML?'':'none';
-  $('.rc-lines',el).innerHTML=R.lines.map(l=>`<div class="ln ${l.k}">${l.k==='note'?esc(l.text):esc(l.text)}</div>`).join('');
+  $('.rc-lines',el).innerHTML=R.lines.map(l=>l.k==='mem'?`<div class="ln note">${esc(l.text)}<button class="btn sm" data-act="mem-undo" data-id="${l.mid}">Undo</button></div>`:`<div class="ln ${l.k}">${esc(l.text)}</div>`).join('');
   const dl=$('.rc-del',el);const keys=Object.keys(R.delegates);
   dl.innerHTML=keys.map(k=>`<details class="delegate" ${R.delegates[k].open?'open':''} data-k="${esc(k)}"><summary>${ic('term')}<span>${esc(cap(k))} output</span></summary><pre>${esc(R.delegates[k].text)}</pre></details>`).join('');
   if(near&&sc)sc.scrollTop=sc.scrollHeight;
@@ -272,9 +292,22 @@ function showAsk(p){
   d.innerHTML=`<div class="q">${esc(p.question)}</div><div class="row2"><input class="input" id="ask-in" placeholder="Your answer…" autocomplete="off"><button class="btn sm primary" data-act="answer">Send</button></div>`;
   R.askEl=d;blockAdd(d);setTimeout(()=>{const i=$('#ask-in');i&&i.focus();},50);
 }
+const tclip=t=>String(t).length>70?String(t).slice(0,70)+'…':t;
+async function undoMemory(mid){
+  const r=await inv('delete_memory',{id:mid});
+  if(r===ERR)return;
+  const R=S.R;if(R){const l=R.lines.find(l=>l.mid===mid);if(l){l.k='note';l.text='Forgot: '+l.text.replace(/^Remembered: /,'');l.mid=null;paintRun();}}
+  toast('Forgotten');
+}
 function onMM(p){
+  if(p.type==='finished'&&p.run_id===0){
+    // The task never started. Only the request that is still waiting is affected.
+    if(S.pending&&typeof S.pending==='object'&&S.pending.failed==null)S.pending.failed=p.summary||'Could not start the task';
+    else if(!S.pending)toast(p.summary||'Could not start the task','err');
+    return;
+  }
   if(p.type==='run_started'){
-    const mineHere=S.pending;S.pending=false;
+    const mineHere=!!S.pending;S.pending=false;
     const prev=S.R;S.R=newR(p);
     if(prev&&prev.el&&!prev.fin)S.R.el=prev.el;
     updateFoot();
@@ -313,7 +346,12 @@ function onMM(p){
       const d=document.createElement('div');d.className='paused';d.innerHTML=`<div class="spin"></div><span>Paused${p.reason?' — '+esc(p.reason):''}. Marsmelo will continue when you stop.</span>`;
       R.pausedEl=d;blockAdd(d);break;}
     case 'resumed':if(R.pausedEl){R.pausedEl.remove();R.pausedEl=null;}break;
-    case 'remembered':toast('Remembered: '+p.content);break;
+    case 'remembered':{
+      if(p.id!=null){
+        R.lines.push({k:'mem',text:'Remembered: '+p.content,mid:p.id});
+        toast('Remembered: '+tclip(p.content),null,{label:'Undo',run:()=>undoMemory(p.id)});
+      }else toast('Remembered: '+tclip(p.content));
+      break;}
     case 'learned':toast('Learned a routine: '+((p.skill&&p.skill.name)||p.skill||''));break;
     case 'delegate':{const d=R.delegates[p.agent]||(R.delegates[p.agent]={text:'',open:true});d.text+=(d.text?'\n':'')+p.text;break;}
     case 'usage':R.cost=p.cost_usd||0;break;
@@ -561,6 +599,7 @@ document.addEventListener('click',async e=>{
     case 'pick-model':{setSetting('brain_model',el.dataset.id);const b=$('#brain');if(b)b.value=el.dataset.id;closeModal();break;}
     case 'mem-add':{const i=$(`[data-addk="${el.dataset.k}"]`);if(!i.value.trim())break;const r=await inv('add_memory',{kind:el.dataset.k,content:i.value.trim()});if(r!==ERR)renderMain();break;}
     case 'mem-edit':{const it=el.closest('.item');const tt=$('.mc',it);inlineEdit(tt,tt.textContent,async v=>{if(v){const r=await inv('update_memory',{id,content:v});if(r!==ERR)toast('Saved');}renderMain();});break;}
+    case 'mem-undo':undoMemory(id);break;
     case 'mem-del':{const r=await inv('delete_memory',{id});if(r!==ERR)renderMain();break;}
     case 'skill-del':{const r=await inv('delete_skill',{id});if(r!==ERR)renderMain();break;}
     case 'sch-add':{

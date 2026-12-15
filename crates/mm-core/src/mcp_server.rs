@@ -41,7 +41,12 @@ impl ToolHandler for MarsmeloTools {
         Box::pin(async move {
             let s = self.rt.settings();
             let d = self.rt.desktop(&s);
-            let id = args["id"].as_u64().unwrap_or(0) as u32;
+            // Checked conversion: an id above u32::MAX must not wrap onto a real element.
+            let id = args["id"].as_u64().and_then(|v| u32::try_from(v).ok());
+            if matches!(name.as_str(), "press" | "set_text") && id.is_none() {
+                return ToolResult::err("id must be an element number from read_screen".to_string());
+            }
+            let id = id.unwrap_or(0);
             let text = args["text"].as_str().unwrap_or("").to_string();
             let r: anyhow::Result<String> = match name.as_str() {
                 "read_screen" => tokio::task::spawn_blocking(move || d.snapshot().map(|v| v.text)).await.unwrap_or_else(|e| Err(anyhow::anyhow!("{e}"))),

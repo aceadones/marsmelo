@@ -98,7 +98,7 @@ async function simulate(task,chatId){
     if(!/noconfirm/i.test(task)){
       const sec=db.settings.confirm_seconds||4;
       step(3,'Press Return to send the message','running');
-      mm({type:'confirm',id:7,reason:'This will send an email. Sending can\'t be undone.',seconds:sec});
+      mm({type:'confirm',id:7,reason:'This will send an email. Sending can\'t be undone.',seconds:sec,needs_click:!!db.settings.always_ask});
       const ok=await new Promise(res=>{R.approve=res;R.tm=setTimeout(()=>{if(!db.settings.always_ask)res(true)},sec*1000);});
       clearTimeout(R.tm);aborted();
       mm({type:'confirm_resolved',id:7,approved:ok});
@@ -107,7 +107,7 @@ async function simulate(task,chatId){
     }
     step(4,'Verify the page loaded','running');await w(700);step(4,'Verify the page loaded','failed','Could not find the page title; retrying');
     step(5,'Verify the page loaded (retry)','running');await w(600);step(5,'Verify the page loaded (retry)','ok');stepsDone+=1;usage();
-    mm({type:'remembered',kind:'user',content:'Opens apple.com often'});
+    mm({type:'remembered',kind:'user',content:'Opens apple.com often',id:null});
     mm({type:'learned',skill:{name:'Open apple.com in Safari'}});
     mm({type:'cursor',x:0,y:0,phase:'hide'});
     summary='Done. Safari is open on apple.com and the task you asked for is complete.';
@@ -184,11 +184,11 @@ const H={
     marsmelo:{today:{days:1,runs:3,cost_usd:0.0121,tokens_in:61000,tokens_out:2400},week:{days:5,runs:22,cost_usd:0.214,tokens_in:700000,tokens_out:21000},month:{days:12,runs:80,cost_usd:0.91,tokens_in:2900000,tokens_out:80000}}}),
   runs:()=>db.runs,
   show_main:()=>null,
-  voice_start:({target})=>{const t=target||'main';let n=0;const words='open Safari and go to apple dot com'.split(' ');
-    emit('voice',{type:'status',text:'Waiting'});
-    window.__vt=setTimeout(()=>{emit('voice',{type:'ready'});window.__vi=setInterval(()=>{n++;emit('voice',{type:'level',rms:Math.abs(Math.sin(n/3))*.8*Math.random()+.1});if(n%6===0&&n/6<=words.length)emit('voice',{type:'partial',text:words.slice(0,n/6).join(' ')});},66);},300);return null;},
-  voice_stop:()=>{clearInterval(window.__vi);setTimeout(()=>{emit('voice',{type:'final',text:'open Safari and go to apple dot com'});emit('voice',{type:'end'});},300);return true;},
-  voice_cancel:()=>{clearTimeout(window.__vt);clearInterval(window.__vi);emit('voice',{type:'end'});return true;},hide_bar:()=>{console.log('[mock] hide_bar');return null;},bar_resize:({height})=>{console.log('[mock] bar_resize',height);return null;}
+  voice_start:({target})=>{const t=target||'main';const sid=(window.__vsid=(window.__vsid||0)+1);const ev=o=>emit('voice',{...o,session:sid});let n=0;const words='open Safari and go to apple dot com'.split(' ');
+    ev({type:'status',text:'Waiting'});
+    window.__vt=setTimeout(()=>{ev({type:'ready'});window.__vi=setInterval(()=>{n++;ev({type:'level',rms:Math.abs(Math.sin(n/3))*.8*Math.random()+.1});if(n%6===0&&n/6<=words.length)ev({type:'partial',text:words.slice(0,n/6).join(' ')});},66);},300);return sid;},
+  voice_stop:()=>{const ev=o=>emit('voice',{...o,session:window.__vsid});clearInterval(window.__vi);setTimeout(()=>{ev({type:'final',text:'open Safari and go to apple dot com'});ev({type:'end'});},300);return true;},
+  voice_cancel:()=>{const ev=o=>emit('voice',{...o,session:window.__vsid});clearTimeout(window.__vt);clearInterval(window.__vi);ev({type:'end'});return true;},hide_bar:()=>{console.log('[mock] hide_bar');return null;},bar_resize:({height})=>{console.log('[mock] bar_resize',height);return null;}
 };
 const invoke=async(cmd,args)=>{
   await sleep(20);

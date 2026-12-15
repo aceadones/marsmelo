@@ -53,14 +53,13 @@ async fn app_state(st: State<'_, AppState>) -> R<Value> {
 fn save_settings(st: State<'_, AppState>, app: AppHandle, settings: Settings) -> R<()> {
     let old = st.rt.settings();
     st.rt.save_settings(&settings).map_err(aerr)?;
-    if old.hotkey != settings.hotkey {
-        register_hotkey(&app, &settings.hotkey, Some(&old.hotkey));
-    }
-    if old.push_to_talk_hotkey != settings.push_to_talk_hotkey {
-        register_ptt(&app, &settings.push_to_talk_hotkey, Some(&old.push_to_talk_hotkey), &settings.hotkey);
-    }
+    let problems = if old.hotkey != settings.hotkey || old.push_to_talk_hotkey != settings.push_to_talk_hotkey {
+        reconcile_shortcuts(&app, &settings)
+    } else {
+        vec![]
+    };
     let _ = app.emit("settings", &settings);
-    Ok(())
+    if problems.is_empty() { Ok(()) } else { Err(format!("Saved, but {}", problems.join("; "))) }
 }
 
 #[tauri::command]
@@ -123,13 +122,19 @@ fn reveal_data_dir(st: State<'_, AppState>) -> R<()> {
 struct VoiceState {
     cur: Mutex<Option<VoiceSession>>,
     next: AtomicU64,
+    /// Session started by the push-to-talk key (0 = none): its release stops only that one.
+    ptt: AtomicU64,
 }
 
 struct VoiceSession {
     id: u64,
     child: Child,
     stdin: Option<ChildStdin>,
+    target: String,
 }
+
+/// How long the sidecar gets to produce its final text after "stop".
+const VOICE_STOP_DEADLINE: Duration = Duration::from_secs(4);
 
 /// Where the sidecar lives: next to the app binary (bundled, and copied there by
 /// tauri-build in dev), else the source tree's binaries folder.
@@ -148,7 +153,14 @@ fn sidecar_path() -> R<std::path::PathBuf> {
     Err("Voice input is not installed. Run voice/build.sh and rebuild.".into())
 }
 
-fn voice_start_inner(app: &AppHandle, locale: Option<String>, target: &str) -> R<()> {
+/// Forward one sidecar message, stamped with the session it belongs to.
+fn voice_emit(app: &AppHandle, target: &str, session: u64, mut v: Value) {
+    v["session"] = json!(session);
+    let _ = app.emit_to(target, "voice", v);
+}
+
+/// Start a session; returns its id. Every "voice" event carries that id.
+fn voice_start_inner(app: &AppHandle, locale: Option<String>, target: &str) -> R<u64> {
     let st = app.state::<AppState>();
     let mut cur = st.voice.cur.lock().map_err(|_| "voice lock poisoned".to_string())?;
     if cur.is_some() {
@@ -171,7 +183,7 @@ fn voice_start_inner(app: &AppHandle, locale: Option<String>, target: &str) -> R
     let stdout = child.stdout.take().ok_or("no sidecar output")?;
     let stdin = child.stdin.take();
     let id = st.voice.next.fetch_add(1, Ordering::SeqCst) + 1;
-    *cur = Some(VoiceSession { id, child, stdin });
+    *cur = Some(VoiceSession { id, child, stdin, target: target.to_string() });
     drop(cur);
 
     let app2 = app.clone();
@@ -183,30 +195,32 @@ fn voice_start_inner(app: &AppHandle, locale: Option<String>, target: &str) -> R
             if matches!(v["type"].as_str(), Some("final") | Some("error")) {
                 terminal = true;
             }
-            let _ = app2.emit_to(target.as_str(), "voice", v);
+            voice_emit(&app2, &target, id, v);
         }
-        // The sidecar is gone. Reap it and tell the window, unless it was cancelled.
+        // The sidecar is gone. Reap it (outside the lock) and tell the window, unless it was cancelled.
         let st = app2.state::<AppState>();
-        let mut mine = false;
-        if let Ok(mut cur) = st.voice.cur.lock()
-            && cur.as_ref().map(|s| s.id) == Some(id) {
-                if let Some(mut s) = cur.take() {
-                    let _ = s.child.wait();
-                }
-                mine = true;
+        let mine = st.voice.cur.lock().ok().and_then(|mut cur| if cur.as_ref().map(|s| s.id) == Some(id) { cur.take() } else { None });
+        if let Some(mut s) = mine {
+            let _ = s.child.wait();
+            if !terminal {
+                voice_emit(&app2, &target, id, json!({"type": "error", "message": "Voice input stopped unexpectedly."}));
             }
-        if mine && !terminal {
-            let _ = app2.emit_to(target.as_str(), "voice", json!({"type": "error", "message": "Voice input stopped unexpectedly."}));
         }
-        let _ = app2.emit_to(target.as_str(), "voice", json!({"type": "end"}));
+        voice_emit(&app2, &target, id, json!({"type": "end"}));
     });
-    Ok(())
+    Ok(id)
 }
 
-fn voice_send(app: &AppHandle, cmd: &str, take: bool) -> bool {
+/// Send a command to the running session. `session` (when given) must match, so a
+/// late Stop from an old owner never ends someone else's recording.
+fn voice_send(app: &AppHandle, session: Option<u64>, cmd: &str, take: bool) -> bool {
     let st = app.state::<AppState>();
     let Ok(mut cur) = st.voice.cur.lock() else { return false };
     let Some(s) = cur.as_mut() else { return false };
+    if session.is_some_and(|id| id != s.id) {
+        return false;
+    }
+    let id = s.id;
     if let Some(i) = s.stdin.as_mut() {
         let _ = i.write_all(format!("{cmd}\n").as_bytes());
         let _ = i.flush();
@@ -221,60 +235,88 @@ fn voice_send(app: &AppHandle, cmd: &str, take: bool) -> bool {
                 let _ = s.child.wait();
             });
         }
+    } else if cmd == "stop" {
+        // The sidecar must answer soon; if it stalls, kill it and say so.
+        let app2 = app.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(VOICE_STOP_DEADLINE);
+            let st = app2.state::<AppState>();
+            let stuck = st.voice.cur.lock().ok().and_then(|mut cur| if cur.as_ref().map(|s| s.id) == Some(id) { cur.take() } else { None });
+            if let Some(mut s) = stuck {
+                let _ = s.child.kill();
+                let _ = s.child.wait();
+                voice_emit(&app2, &s.target, id, json!({"type": "error", "message": "Voice input did not finish in time."}));
+                voice_emit(&app2, &s.target, id, json!({"type": "end"}));
+            }
+        });
     }
     true
 }
 
 fn voice_kill(app: &AppHandle) {
     let st = app.state::<AppState>();
-    if let Ok(mut cur) = st.voice.cur.lock()
-        && let Some(mut s) = cur.take() {
-            let _ = s.child.kill();
-            let _ = s.child.wait();
-        }
+    let taken = st.voice.cur.lock().ok().and_then(|mut cur| cur.take());
+    if let Some(mut s) = taken {
+        let _ = s.child.kill();
+        let _ = s.child.wait();
+    }
 }
 
 /// Start listening. Progress arrives as "voice" events on the calling window
-/// (`target`, default "main"): ready, partial, final, level, error, end.
+/// (`target`, default "main"), each stamped with the returned session id:
+/// ready, partial, final, level, error, end.
 #[tauri::command]
-fn voice_start(app: AppHandle, locale: Option<String>, target: Option<String>) -> R<()> {
+fn voice_start(app: AppHandle, locale: Option<String>, target: Option<String>) -> R<u64> {
     voice_start_inner(&app, locale, target.as_deref().unwrap_or("main"))
 }
 
-/// Finish: the final text arrives as a "voice" event.
+/// Finish: the final text arrives as a "voice" event. Only the given session is stopped.
 #[tauri::command]
-fn voice_stop(app: AppHandle) -> bool {
-    voice_send(&app, "stop", false)
+fn voice_stop(app: AppHandle, session: Option<u64>) -> bool {
+    voice_send(&app, session, "stop", false)
 }
 
 /// Throw the recording away.
 #[tauri::command]
-fn voice_cancel(app: AppHandle) -> bool {
-    voice_send(&app, "cancel", true)
+fn voice_cancel(app: AppHandle, session: Option<u64>) -> bool {
+    voice_send(&app, session, "cancel", true)
 }
 
 fn parse_shortcut(combo: &str) -> Option<Shortcut> {
     combo.trim().parse::<Shortcut>().ok()
 }
 
-fn register_ptt(app: &AppHandle, combo: &str, old: Option<&str>, bar_combo: &str) {
+/// Make the registered global shortcuts match the settings: the command bar
+/// shortcut, and push-to-talk when it is set and different. Safe to call whenever
+/// either one changes. Returns what could not be registered.
+fn reconcile_shortcuts(app: &AppHandle, s: &Settings) -> Vec<String> {
     let gs = app.global_shortcut();
-    if let Some(o) = old.and_then(parse_shortcut)
-        && Some(o) != parse_shortcut(bar_combo) {
-            let _ = gs.unregister(o);
-        }
-    if combo.trim().is_empty() {
-        return;
-    }
-    match parse_shortcut(combo) {
-        Some(s) if Some(s) == parse_shortcut(bar_combo) => eprintln!("push-to-talk shortcut {combo} clashes with the command bar shortcut"),
-        Some(s) => {
-            if let Err(e) = gs.register(s) {
-                eprintln!("could not register push-to-talk {combo}: {e}");
+    let _ = gs.unregister_all();
+    let mut problems = vec![];
+    let bar = parse_shortcut(&s.hotkey);
+    match &bar {
+        Some(b) => {
+            if let Err(e) = gs.register(*b) {
+                problems.push(format!("could not register {}: {e}", s.hotkey));
             }
         }
-        None => eprintln!("bad push-to-talk shortcut {combo}"),
+        None => problems.push(format!("\"{}\" is not a valid shortcut", s.hotkey)),
     }
+    if !s.push_to_talk_hotkey.trim().is_empty() {
+        match parse_shortcut(&s.push_to_talk_hotkey) {
+            Some(p) if Some(p) == bar => problems.push("push-to-talk uses the same shortcut as the command bar".to_string()),
+            Some(p) => {
+                if let Err(e) = gs.register(p) {
+                    problems.push(format!("could not register push-to-talk {}: {e}", s.push_to_talk_hotkey));
+                }
+            }
+            None => problems.push(format!("\"{}\" is not a valid push-to-talk shortcut", s.push_to_talk_hotkey)),
+        }
+    }
+    for p in &problems {
+        eprintln!("{p}");
+    }
+    problems
 }
 
 /// Hold-to-talk: key down opens the command bar and starts listening, key up finishes.
@@ -282,13 +324,22 @@ fn on_ptt(app: &AppHandle, state: ShortcutState) {
     match state {
         ShortcutState::Pressed => {
             show_bar(app);
-            if let Err(e) = voice_start_inner(app, None, "bar")
-                && e != "Already listening" {
-                    let _ = app.emit_to("bar", "voice", json!({"type": "error", "message": e}));
+            let st = app.state::<AppState>();
+            match voice_start_inner(app, None, "bar") {
+                Ok(id) => st.voice.ptt.store(id, Ordering::SeqCst),
+                // Someone else (the main window's mic) owns the session: release must not touch it.
+                Err(e) if e == "Already listening" => st.voice.ptt.store(0, Ordering::SeqCst),
+                Err(e) => {
+                    st.voice.ptt.store(0, Ordering::SeqCst);
+                    let _ = app.emit_to("bar", "voice", json!({"type": "error", "message": e, "session": 0}));
                 }
+            }
         }
         ShortcutState::Released => {
-            voice_send(app, "stop", false);
+            let id = app.state::<AppState>().voice.ptt.swap(0, Ordering::SeqCst);
+            if id != 0 {
+                voice_send(app, Some(id), "stop", false);
+            }
         }
     }
 }
@@ -328,18 +379,17 @@ fn chat_title(task: &str) -> String {
 #[tauri::command]
 fn run_task(st: State<'_, AppState>, app: AppHandle, task: String, chat_id: Option<i64>) -> R<i64> {
     let rt = st.rt.clone();
-    if rt.is_running() {
-        return Err("Marsmelo is already working on something. Stop it first.".into());
-    }
     let task = task.trim().to_string();
     if task.is_empty() {
         return Err("Type what you want done".into());
     }
+    // Take the run slot before saying yes: a double click or a ticker race is refused here.
+    let slot = rt.try_reserve().map_err(|_| "Marsmelo is already working on something. Stop it first.".to_string())?;
     let chat_id = match chat_id {
         Some(c) => c,
         None => rt.store.create_chat(&chat_title(&task)).map_err(aerr)?.id,
     };
-    spawn_run(app, rt, task, Some(chat_id), None);
+    spawn_run(app, rt, slot, task, Some(chat_id), None);
     Ok(chat_id)
 }
 
@@ -393,16 +443,16 @@ fn emitter(app: &AppHandle, scheduled: bool) -> mm_core::agent::Emit {
     })
 }
 
-fn spawn_run(app: AppHandle, rt: Arc<Runtime>, task: String, chat_id: Option<i64>, schedule_id: Option<i64>) {
+fn spawn_run(app: AppHandle, rt: Arc<Runtime>, slot: mm_core::Reservation, task: String, chat_id: Option<i64>, schedule_id: Option<i64>) {
     let emit = emitter(&app, false);
     tauri::async_runtime::spawn(async move {
-        let res = rt.run_task(&task, chat_id, emit.clone()).await;
+        let res = rt.run_reserved(slot, &task, chat_id, emit.clone(), None).await;
         if let Some(id) = schedule_id {
             let status = match &res {
                 Ok(o) => o.status.as_str().to_string(),
                 Err(e) => format!("failed: {e}"),
             };
-            let _ = rt.store.set_schedule_status(id, &status);
+            let _ = rt.store.mark_schedule_manual_run(id, chrono::Local::now(), &status);
         }
         if let Err(e) = res {
             let msg = format!("{e:#}");
@@ -485,13 +535,11 @@ fn toggle_schedule(st: State<'_, AppState>, id: i64, enabled: bool) -> R<()> {
 #[tauri::command]
 fn run_schedule_now(st: State<'_, AppState>, app: AppHandle, id: i64) -> R<i64> {
     let rt = st.rt.clone();
-    if rt.is_running() {
-        return Err("Marsmelo is already working on something. Stop it first.".into());
-    }
+    let slot = rt.try_reserve().map_err(|_| "Marsmelo is already working on something. Stop it first.".to_string())?;
     let s = rt.store.list_schedules().map_err(aerr)?.into_iter().find(|s| s.id == id).ok_or("No such routine")?;
     let chat_id = rt.store.create_chat(&format!("⏰ {}", s.name)).map_err(aerr)?.id;
-    let _ = rt.store.set_schedule_status(id, "running");
-    spawn_run(app, rt, s.task, Some(chat_id), Some(id));
+    let _ = rt.store.mark_schedule_manual_run(id, chrono::Local::now(), "running");
+    spawn_run(app, rt, slot, s.task, Some(chat_id), Some(id));
     Ok(chat_id)
 }
 
@@ -603,21 +651,6 @@ fn show_bar(app: &AppHandle) {
     let _ = app.emit_to("bar", "bar-open", ());
 }
 
-fn register_hotkey(app: &AppHandle, combo: &str, old: Option<&str>) {
-    let gs = app.global_shortcut();
-    if let Some(o) = old.and_then(|o| o.parse::<Shortcut>().ok()) {
-        let _ = gs.unregister(o);
-    }
-    match combo.parse::<Shortcut>() {
-        Ok(s) => {
-            if let Err(e) = gs.register(s) {
-                eprintln!("could not register hotkey {combo}: {e}");
-            }
-        }
-        Err(e) => eprintln!("bad hotkey {combo}: {e}"),
-    }
-}
-
 fn build_windows(app: &AppHandle) -> tauri::Result<()> {
     // Click-through overlay over the main display: Marsmelo's cursor and highlights.
     let (w, h) = mm_capture_size();
@@ -684,8 +717,7 @@ fn main() {
         .setup(move |app| {
             let handle = app.handle().clone();
             build_windows(&handle)?;
-            register_hotkey(&handle, &rt.settings().hotkey, None);
-            register_ptt(&handle, &rt.settings().push_to_talk_hotkey, None, &rt.settings().hotkey);
+            reconcile_shortcuts(&handle, &rt.settings());
 
             // Menu bar icon.
             let open = MenuItem::with_id(app, "open", "Open Marsmelo", true, None::<&str>)?;

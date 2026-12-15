@@ -37,6 +37,12 @@ pub async fn serve<H: ToolHandler, R: AsyncRead + Unpin + Send, W: AsyncWrite + 
                 continue;
             }
         };
+        // A request must be a JSON object with jsonrpc "2.0".
+        if !msg.is_object() || msg.get("jsonrpc").and_then(|v| v.as_str()) != Some("2.0") {
+            let id = msg.get("id").filter(|v| v.is_string() || v.is_number()).cloned().unwrap_or(Value::Null);
+            send(&mut writer, &error(&id, -32600, "Invalid request: expected a JSON-RPC 2.0 object")).await?;
+            continue;
+        }
         let Some(method) = msg.get("method").and_then(|m| m.as_str()) else {
             if let Some(id) = msg.get("id").filter(|_| msg.get("result").is_none() && msg.get("error").is_none()) {
                 send(&mut writer, &error(id, -32600, "Invalid request: missing method")).await?;
@@ -95,4 +101,39 @@ async fn send<W: AsyncWrite + Unpin>(w: &mut W, v: &Value) -> Result<()> {
     w.write_all(s.as_bytes()).await?;
     w.flush().await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct NoTools;
+    impl ToolHandler for NoTools {
+        fn tools(&self) -> Vec<ToolInfo> {
+            vec![]
+        }
+        fn call(&self, _: String, _: Value) -> Pin<Box<dyn Future<Output = ToolResult> + Send + '_>> {
+            Box::pin(async { ToolResult::ok("x".to_string()) })
+        }
+    }
+
+    async fn talk(input: &str) -> Vec<Value> {
+        let mut out: Vec<u8> = vec![];
+        serve("t", "0", Arc::new(NoTools), input.as_bytes(), &mut out).await.unwrap();
+        String::from_utf8(out).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect()
+    }
+
+    #[tokio::test]
+    async fn malformed_envelopes_get_invalid_request() {
+        let r = talk("{\"jsonrpc\":\"1.0\",\"id\":4,\"method\":\"ping\"}\n42\n[1]\n\"x\"\n{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"ping\"}\n").await;
+        assert_eq!(r.len(), 5);
+        assert_eq!(r[0]["error"]["code"], -32600);
+        assert_eq!(r[0]["id"], 4);
+        for v in &r[1..4] {
+            assert_eq!(v["error"]["code"], -32600);
+            assert!(v["id"].is_null());
+        }
+        assert_eq!(r[4]["id"], 5);
+        assert!(r[4]["result"].is_object());
+    }
 }

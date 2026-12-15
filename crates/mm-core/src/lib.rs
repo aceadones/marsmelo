@@ -103,6 +103,20 @@ struct ActiveRun {
     chat_id: Option<i64>,
 }
 
+/// The run slot, held from the moment a task is accepted until it ends. Dropping
+/// it frees the slot. Get one with [`Runtime::try_reserve`], hand it to
+/// [`Runtime::run_reserved`].
+pub struct Reservation {
+    rt: Arc<Runtime>,
+    inbox: Arc<Inbox>,
+}
+
+impl Drop for Reservation {
+    fn drop(&mut self) {
+        *self.rt.active.lock().unwrap() = None;
+    }
+}
+
 pub struct Runtime {
     pub store: Store,
     pub data_dir: PathBuf,
@@ -126,6 +140,8 @@ impl Runtime {
         let store = Store::open(&data_dir.join("marsmelo.db"))?;
         // A run older than 2 hours with no end was cut off by a crash or kill.
         let _ = store.close_stale_runs(2 * 3600);
+        // A routine claimed by a ticker that was killed would otherwise look "running" forever.
+        let _ = store.interrupt_stale_schedules(2 * 3600);
         Ok(Arc::new(Runtime {
             store,
             data_dir: data_dir.to_path_buf(),
@@ -227,7 +243,15 @@ impl Runtime {
         found
     }
 
+    /// Start/stop connectors to match the saved list. In practice mode nothing
+    /// real is started (a later normal run starts them).
     pub async fn sync_connectors(&self) {
+        if !self.settings().practice {
+            self.sync_connectors_now().await;
+        }
+    }
+
+    async fn sync_connectors_now(&self) {
         let all = self.store.list_connectors().unwrap_or_default();
         self.connectors.sync(&all).await;
     }
@@ -253,6 +277,18 @@ impl Runtime {
         }
     }
 
+    /// Claim the one run slot right now, or fail with a readable message. Call
+    /// this before telling anyone a task was accepted.
+    pub fn try_reserve(self: &Arc<Self>) -> Result<Reservation> {
+        let mut a = self.active.lock().unwrap();
+        if a.is_some() {
+            bail!("Marsmelo is already working on a task");
+        }
+        let inbox = Arc::new(Inbox::default());
+        *a = Some(ActiveRun { inbox: inbox.clone(), run_id: 0, chat_id: None });
+        Ok(Reservation { rt: self.clone(), inbox })
+    }
+
     /// Run a task to the end (the caller decides whether to spawn it).
     pub async fn run_task(self: &Arc<Self>, task: &str, chat_id: Option<i64>, emit: Emit) -> Result<agent::Outcome> {
         self.run_task_with(task, chat_id, emit, None).await
@@ -266,6 +302,19 @@ impl Runtime {
         emit: Emit,
         overrides: Option<Settings>,
     ) -> Result<agent::Outcome> {
+        let reservation = self.try_reserve()?;
+        self.run_reserved(reservation, task, chat_id, emit, overrides).await
+    }
+
+    /// Run a task in a slot that was reserved earlier (and free it at the end).
+    pub async fn run_reserved(
+        self: &Arc<Self>,
+        reservation: Reservation,
+        task: &str,
+        chat_id: Option<i64>,
+        emit: Emit,
+        overrides: Option<Settings>,
+    ) -> Result<agent::Outcome> {
         let task = task.trim();
         if task.is_empty() {
             bail!("empty task");
@@ -273,23 +322,13 @@ impl Runtime {
         let settings = overrides.unwrap_or_else(|| self.settings());
         let (brain, model) = self.brain(&settings);
         let desktop = self.desktop(&settings);
-        let inbox = Arc::new(Inbox::default());
+        let inbox = reservation.inbox.clone();
         let run_id = self.store.start_run(chat_id, task, &brain.name(), &model)?;
-        {
-            let mut a = self.active.lock().unwrap();
-            if a.is_some() {
-                let _ = self.store.finish_run(run_id, "failed", "Another task is running", 0, 0.0, 0, 0);
-                bail!("Marsmelo is already working on a task");
-            }
-            *a = Some(ActiveRun { inbox: inbox.clone(), run_id, chat_id });
+        if let Some(a) = self.active.lock().unwrap().as_mut() {
+            a.run_id = run_id;
+            a.chat_id = chat_id;
         }
-        struct Clear<'a>(&'a Mutex<Option<ActiveRun>>);
-        impl Drop for Clear<'_> {
-            fn drop(&mut self) {
-                *self.0.lock().unwrap() = None;
-            }
-        }
-        let _clear = Clear(&self.active);
+        let _slot = reservation; // frees the slot when this function ends
 
         if let Some(c) = chat_id {
             let _ = self.store.add_message(c, "user", task, None);
@@ -306,13 +345,14 @@ impl Runtime {
         let user_facts = self.store.relevant_memories(task, 16).unwrap_or_default();
         let (facts, notes): (Vec<_>, Vec<_>) = user_facts.into_iter().partition(|m| m.kind == MemoryKind::User);
         let recipes = self.store.find_skills(task, 3).unwrap_or_default();
-        let agents = self.agents().await;
+        let agents = if settings.practice { vec![] } else { self.agents().await };
         // Practice mode must not reach anything real: no connectors, no delegation.
         let can_delegate = !agents.is_empty() && model != "offline-demo" && !settings.practice;
         let mut tool_specs = tools::builtin_tools(can_delegate);
         let connector_names = if settings.practice {
             vec![]
         } else {
+            self.sync_connectors_now().await;
             tool_specs.extend(self.connectors.tool_specs().await);
             self.connectors.names().await
         };
@@ -326,7 +366,7 @@ impl Runtime {
             practice: settings.practice,
         });
 
-        let agent = Agent::new(self.clone(), desktop, brain.clone(), model.clone(), settings.clone(), inbox, emit.clone(), run_id);
+        let agent = Agent::new(self.clone(), desktop, brain.clone(), model.clone(), settings.clone(), inbox, emit.clone(), run_id, tool_specs.iter().map(|t| t.name.clone()));
         let mut out = agent.run(task, tool_specs, system).await;
 
         if out.status == RunStatus::Done {
@@ -363,12 +403,12 @@ impl Runtime {
     }
 
     pub fn active_run_id(&self) -> Option<i64> {
-        self.active.lock().unwrap().as_ref().map(|a| a.run_id)
+        self.active.lock().unwrap().as_ref().map(|a| a.run_id).filter(|id| *id != 0)
     }
 
     /// (run id, chat id) of the task in progress, if any.
     pub fn active_run(&self) -> Option<(i64, Option<i64>)> {
-        self.active.lock().unwrap().as_ref().map(|a| (a.run_id, a.chat_id))
+        self.active.lock().unwrap().as_ref().filter(|a| a.run_id != 0).map(|a| (a.run_id, a.chat_id))
     }
 
     /// Run any schedules that are due (one at a time, only when idle).
@@ -381,11 +421,13 @@ impl Runtime {
         let mut ran = 0;
         for s in due {
             let Some(expected) = s.next_run else { continue };
+            // Take the run slot first: never claim an occurrence we cannot start.
+            let Ok(slot) = self.try_reserve() else { break };
             if !self.store.claim_schedule(s.id, now, expected)? {
                 continue; // another Marsmelo process took it
             }
             let chat = self.store.create_chat(&format!("⏰ {}", s.name))?;
-            let status = match self.run_task(&s.task, Some(chat.id), emit.clone()).await {
+            let status = match self.run_reserved(slot, &s.task, Some(chat.id), emit.clone(), None).await {
                 Ok(o) => o.status.as_str().to_string(),
                 Err(e) => format!("failed: {e}"),
             };
@@ -486,6 +528,21 @@ mod tests {
         let label = d.label_at(x, y);
         assert_eq!(label.as_deref(), Some("Send"));
         assert!(tools::risk("click_at", &serde_json::json!({"x": x, "y": y}), label.as_deref()).is_some());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_reservation_blocks_a_second_task_until_dropped() {
+        let rt = Runtime::open_in_memory().unwrap();
+        let slot = rt.try_reserve().unwrap();
+        assert!(rt.is_running());
+        assert!(rt.try_reserve().is_err(), "double start must be refused up front");
+        let emit: Emit = Arc::new(|_| {});
+        let err = rt.run_task("click a", None, emit).await.err().unwrap();
+        assert!(err.to_string().contains("already working"), "{err}");
+        assert!(rt.store.list_runs(5).unwrap().is_empty(), "a refused task leaves no run row");
+        drop(slot);
+        assert!(!rt.is_running());
+        assert!(rt.try_reserve().is_ok());
     }
 
     #[tokio::test(flavor = "multi_thread")]

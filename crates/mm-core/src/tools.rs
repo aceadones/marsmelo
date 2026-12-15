@@ -72,11 +72,15 @@ pub fn risk(tool: &str, args: &Value, label: Option<&str>) -> Option<String> {
         "press" | "click" | "click_at" => word_hit(&label_l).map(|w| format!("This will {w}: \"{}\"", label.unwrap_or(""))),
         "key" => {
             let c = normalize_combo(args["combo"].as_str().unwrap_or(""));
-            match c.as_str() {
-                "cmd+return" | "cmd+enter" | "cmd+shift+d" => Some("This shortcut usually sends a message".into()),
-                "cmd+delete" | "cmd+backspace" | "cmd+shift+delete" => Some("This shortcut deletes".into()),
-                "cmd+q" => Some("This quits the app".into()),
-                _ => None,
+            let is = |x: &str| c == normalize_combo(x);
+            if is("cmd+return") || is("cmd+shift+d") {
+                Some("This shortcut usually sends a message".into())
+            } else if is("cmd+delete") || is("cmd+shift+delete") {
+                Some("This shortcut deletes".into())
+            } else if is("cmd+q") {
+                Some("This quits the app".into())
+            } else {
+                None
             }
         }
         "delegate" if args["agent"].is_string() => Some("This hands the task to a coding agent on your Mac".into()),
@@ -84,22 +88,46 @@ pub fn risk(tool: &str, args: &Value, label: Option<&str>) -> Option<String> {
     }
 }
 
-/// "Command + Shift + D" -> "cmd+shift+d", "cmd+enter" -> "cmd+return".
+/// Parse a shortcut once into its canonical form: aliases resolved, modifiers
+/// de-duplicated and sorted (ctrl, alt, shift, cmd, fn), then the key.
+/// "Shift + Command + D" and "cmd+shift+d" both become "ctrl..."-ordered
+/// "shift+cmd+d"; policy and execution compare this form.
 pub fn normalize_combo(c: &str) -> String {
-    c.to_lowercase()
-        .split('+')
-        .map(|p| match p.trim() {
-            "command" | "⌘" | "meta" | "super" => "cmd",
-            "option" | "⌥" | "opt" => "alt",
-            "control" | "⌃" => "ctrl",
-            "enter" => "return",
-            "backspace" => "delete",
-            other => other,
+    const ORDER: [&str; 5] = ["ctrl", "alt", "shift", "cmd", "fn"];
+    let mut mods: Vec<&'static str> = vec![];
+    let mut keys: Vec<String> = vec![];
+    for p in c.to_lowercase().split('+') {
+        let p = p.trim();
+        let m = match p {
+            "cmd" | "command" | "⌘" | "meta" | "super" => Some("cmd"),
+            "alt" | "option" | "⌥" | "opt" => Some("alt"),
+            "ctrl" | "control" | "⌃" => Some("ctrl"),
+            "shift" | "⇧" => Some("shift"),
+            "fn" => Some("fn"),
+            _ => None,
+        };
+        match m {
+            Some(m) => {
+                if !mods.contains(&m) {
+                    mods.push(m);
+                }
+            }
+            None if p.is_empty() => {}
+            None => keys.push(
+                match p {
+                    "enter" => "return",
+                    "backspace" => "delete",
+                    "escape" => "esc",
+                    other => other,
+                }
+                .to_string(),
+            ),
         }
-        .to_string())
-        .filter(|p| !p.is_empty())
-        .collect::<Vec<_>>()
-        .join("+")
+    }
+    mods.sort_by_key(|m| ORDER.iter().position(|o| o == m));
+    let mut out: Vec<String> = mods.into_iter().map(String::from).collect();
+    out.extend(keys);
+    out.join("+")
 }
 
 /// Human label for a step, shown in the step list.
@@ -135,6 +163,13 @@ pub fn short(s: &str, n: usize) -> String {
 mod tests {
     use super::*;
     #[test]
+    fn combos_are_canonical() {
+        assert_eq!(normalize_combo("shift+cmd+d"), normalize_combo("cmd+shift+d"));
+        assert_eq!(normalize_combo("Option + Control + Command + x"), "ctrl+alt+cmd+x");
+        assert_eq!(normalize_combo("cmd+enter"), "cmd+return");
+    }
+
+    #[test]
     fn risky_labels() {
         assert!(risk("press", &json!({}), Some("Send")).is_some());
         assert!(risk("press", &json!({}), Some("Move to Trash")).is_some());
@@ -144,6 +179,11 @@ mod tests {
         assert!(risk("key", &json!({"combo": "Command + Shift + D"}), None).is_some());
         assert!(risk("key", &json!({"combo": "cmd + enter"}), None).is_some());
         assert!(risk("click_at", &json!({"x": 1, "y": 2}), Some("Send")).is_some());
+        for c in ["shift+cmd+d", "Shift + Command + D", "cmd+shift+d", "SHIFT+META+d", "cmd+cmd+shift+d"] {
+            assert!(risk("key", &json!({"combo": c}), None).is_some(), "{c}");
+        }
+        assert!(risk("key", &json!({"combo": "shift+cmd+backspace"}), None).is_some());
+        assert!(risk("key", &json!({"combo": "cmd+shift+n"}), None).is_none());
         assert!(risk("type_text", &json!({"text": "send it"}), None).is_none());
     }
 }
