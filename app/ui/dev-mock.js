@@ -29,6 +29,9 @@ const db={
   skills:[
     {id:1,name:'Open a website in Safari',trigger:'open <site> in safari',steps_json:JSON.stringify(['Activate Safari','Press ⌘L','Type the address','Press Return']),uses:5,successes:5,created_at:now()-86400*3,updated_at:now()-3600},
     {id:2,name:'Draft an email in Mail',trigger:'write an email to <person>',steps_json:JSON.stringify(['Open Mail','Press ⌘N','Fill To, Subject, Body']),uses:2,successes:1,created_at:now()-86400*2,updated_at:now()-7200}],
+  skillFiles:[
+    {name:'mail-write-and-send',description:'Write an email in Mail and send it',apps:['Mail'],triggers:['email','mail'],body:'1. open_app Mail…',content:'---\nname: mail-write-and-send\ndescription: Write an email in Mail and send it\napps: [Mail]\ntriggers: [email, mail]\n---\n1. open_app Mail, then press New Message.\n2. Fill To, Subject and body.\n'},
+    {name:'notes-create-a-note',description:'Create a new note in Notes',apps:['Notes'],triggers:['note'],body:'1. open_app Notes…',content:'---\nname: notes-create-a-note\ndescription: Create a new note in Notes\napps: [Notes]\ntriggers: [note]\n---\n1. open_app Notes, press New Note.\n'}],
   schedules:[
     {id:1,name:'Morning news',task:'Open Safari and read the top headlines',spec:'every day at 9am',human:'Every day at 9:00 AM',enabled:true,next_run:now()+3600*14,last_run:now()-3600*10,last_status:'done',created_at:now()-86400*5}],
   connectors:[{id:1,name:'Filesystem',kind:'mcp-stdio',command:'npx',args:['-y','@modelcontextprotocol/server-filesystem','/Users/demo/Documents'],env:{},enabled:true,created_at:now()-86400},
@@ -157,6 +160,17 @@ const H={
   update_memory:({id,content})=>{db.memories.find(m=>m.id===id).content=content;return null;},
   delete_memory:({id})=>{db.memories=db.memories.filter(m=>m.id!==id);return null;},
   skills:()=>db.skills,
+  list_skill_files:()=>db.skillFiles,
+  save_skill_file:({name,content})=>{const n=name.trim().toLowerCase().replace(/[^a-z0-9_]+/g,'-').replace(/^-|-$/g,'');if(!n)throw 'give the skill a name';
+    const m=k=>((content.match(new RegExp('^'+k+':\\s*(.*)$','m'))||[])[1]||'').trim();const l=v=>v.replace(/^\[|\]$/g,'').split(',').map(x=>x.trim()).filter(Boolean);
+    const sf={name:n,description:m('description'),apps:l(m('apps')),triggers:l(m('triggers')),body:content.replace(/^---[\s\S]*?\n---/,'').trim(),content};
+    db.skillFiles=db.skillFiles.filter(x=>x.name!==n).concat(sf).sort((a,b)=>a.name<b.name?-1:1);return sf;},
+  delete_skill_file:({name})=>{db.skillFiles=db.skillFiles.filter(x=>x.name!==name);return null;},
+  import_skill_file:({path})=>{if(!path.trim())throw 'pick a skill folder or a .md file';return null;},
+  export_skill_file:({id})=>{const s=db.skills.find(x=>x.id===id);const n=s.name.toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'');const steps=JSON.parse(s.steps_json);
+    const content='---\nname: '+n+'\ndescription: '+s.trigger+'\n---\n# '+s.name+'\n\n'+steps.map((t,i)=>(i+1)+'. '+t).join('\n')+'\n';
+    db.skillFiles.push({name:n,description:s.trigger,apps:[],triggers:[],body:content,content});return db.skillFiles.at(-1);},
+  reveal_skills_dir:()=>null,
   delete_skill:({id})=>{db.skills=db.skills.filter(m=>m.id!==id);return null;},
   schedules:()=>db.schedules,
   preview_schedule:({spec})=>{

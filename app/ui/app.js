@@ -404,12 +404,19 @@ function previewSpec(){
 
 /* ---------- memory ---------- */
 async function pMemory(){
-  const [mem,sk]=await Promise.all([inv('memories'),inv('skills')]);if(mem===ERR||sk===ERR)return '';
+  const [mem,sk,sf]=await Promise.all([inv('memories'),inv('skills'),inv('list_skill_files')]);if(mem===ERR||sk===ERR||sf===ERR)return '';
   const sect=(kind,title,ph)=>{const l=mem.filter(m=>m.kind===kind);return `<h2>${title}</h2><div class="card">${l.length?l.map(m=>`<div class="item" data-mid="${m.id}"><div class="body"><div class="tt mc">${esc(m.content)}</div><div class="ss">${m.uses?`Used ${m.uses}×`:'Not used yet'}${m.source?` · from ${esc(m.source)}`:''}</div></div><div class="acts"><button class="icon-btn" data-act="mem-edit" data-id="${m.id}" title="Edit">${ic('edit')}</button><button class="icon-btn" data-act="mem-del" data-id="${m.id}" title="Delete">${ic('trash')}</button></div></div>`).join(''):`<div class="empty" style="padding:22px"><b>Nothing here yet</b></div>`}
     <div class="addrow"><input class="input" data-addk="${kind}" placeholder="${ph}"><button class="btn" data-act="mem-add" data-k="${kind}">${ic('plus')}Add</button></div></div>`;};
   return `<div class="page"><h1>Memory</h1><p class="sub">What Marsmelo knows about you. It also learns by itself from finished tasks: facts you mention and routines that worked are saved here, and you can edit or delete anything.</p>
   ${sect('user','About you','e.g. I prefer short replies')}${sect('note','Notes','e.g. Sam’s email is sam@example.com')}
-  <h2>Learned routines</h2><div class="card">${sk.length?sk.map(s=>{let steps=[];try{steps=JSON.parse(s.steps_json)||[];}catch{}return `<div class="item"><div class="body"><div class="tt">${esc(s.name)}</div><div class="ss">When: ${esc(s.trigger)} · used ${s.uses}×${s.uses?`, ${s.successes} worked`:''}</div><div class="chips">${steps.map((t,i)=>`<span class="chip">${i+1}. ${esc(t)}</span>`).join('')}</div></div><div class="acts"><button class="icon-btn" data-act="skill-del" data-id="${s.id}" title="Forget">${ic('trash')}</button></div></div>`;}).join(''):`<div class="empty">${ic('spark')}<b>No routines learned yet</b>After a task goes well, Marsmelo can remember how it did it and reuse it next time.</div>`}</div></div>`;
+  <h2>Skills</h2><p class="sub" style="margin:-2px 2px 10px">Instruction files (SKILL.md) Marsmelo reads when a task fits. The two most relevant are used for each task.</p><div class="card">${sf.length?sf.map(k=>`<div class="item"><div class="body"><div class="tt">${esc(k.name)}</div><div class="ss">${esc(k.description)}</div>${(k.apps.length||k.triggers.length)?`<div class="chips">${k.apps.map(a=>`<span class="chip">${esc(a)}</span>`).join('')}${k.triggers.map(a=>`<span class="chip">${esc(a)}</span>`).join('')}</div>`:''}</div><div class="acts"><button class="icon-btn" data-act="skf-edit" data-n="${esc(k.name)}" title="Edit">${ic('edit')}</button><button class="icon-btn" data-act="skf-del" data-n="${esc(k.name)}" title="Delete">${ic('trash')}</button></div></div>`).join(''):`<div class="empty">${ic('layers')}<b>No skill files</b>Create one or import a folder with a SKILL.md.</div>`}
+    <div class="addrow"><button class="btn" data-act="skf-new">${ic('plus')}New</button><button class="btn" data-act="skf-import">Import…</button><button class="btn ghost" data-act="skf-reveal">Show folder</button></div></div>
+  <h2>Learned routines</h2><div class="card">${sk.length?sk.map(s=>{let steps=[];try{steps=JSON.parse(s.steps_json)||[];}catch{}return `<div class="item"><div class="body"><div class="tt">${esc(s.name)}</div><div class="ss">When: ${esc(s.trigger)} · used ${s.uses}×${s.uses?`, ${s.successes} worked`:''}</div><div class="chips">${steps.map((t,i)=>`<span class="chip">${i+1}. ${esc(t)}</span>`).join('')}</div></div> <div class="acts"><button class="btn sm" data-act="skill-export" data-id="${s.id}" title="Save as a skill file you can edit and share">Export as skill file</button><button class="icon-btn" data-act="skill-del" data-id="${s.id}" title="Forget">${ic('trash')}</button></div></div>`;}).join(''):`<div class="empty">${ic('spark')}<b>No routines learned yet</b>After a task goes well, Marsmelo can remember how it did it and reuse it next time.</div>`}</div></div>`;
+}
+function skillEditor(name,content){
+  modal(`<div class="modal-h">${name?'Edit skill':'New skill'}</div><div class="modal-b"><div class="field"><label>Name</label><input class="input mono" id="skf-name" value="${esc(name)}" ${name?'readonly':''} placeholder="mail-write-and-send"></div>
+    <div class="field"><label>SKILL.md</label><textarea class="textarea mono" id="skf-text" spellcheck="false" style="min-height:260px">${esc(content)}</textarea></div></div>
+    <div class="modal-f"><button class="btn ghost" data-act="close-modal">Cancel</button><button class="btn primary" data-act="skf-save">Save</button></div>`);
 }
 function inlineEdit(el,init,save){
   const i=document.createElement('input');i.className='input';i.value=init;
@@ -624,6 +631,14 @@ document.addEventListener('click',async e=>{
     case 'mem-edit':{const it=el.closest('.item');const tt=$('.mc',it);inlineEdit(tt,tt.textContent,async v=>{if(v){const r=await inv('update_memory',{id,content:v});if(r!==ERR)toast('Saved');}renderMain();});break;}
     case 'mem-undo':undoMemory(id);break;
     case 'mem-del':{const r=await inv('delete_memory',{id});if(r!==ERR)renderMain();break;}
+    case 'skf-new':skillEditor('','---\nname: \ndescription: \napps: []\ntriggers: []\n---\n# Title\n\n1. First step\n2. Second step\n');break;
+    case 'skf-edit':{const l=await inv('list_skill_files');const k=l!==ERR&&l.find(x=>x.name===el.dataset.n);if(k)skillEditor(k.name,k.content);break;}
+    case 'skf-save':{const name=$('#skf-name').value.trim()||(($('#skf-text').value.match(/^name:\s*(.+)$/m)||[])[1]||'').trim();const r=await inv('save_skill_file',{name,content:$('#skf-text').value});if(r!==ERR){closeModal();toast('Skill saved');renderMain();}break;}
+    case 'skf-del':{const r=await inv('delete_skill_file',{name:el.dataset.n});if(r!==ERR)renderMain();break;}
+    case 'skf-reveal':inv('reveal_skills_dir');break;
+    case 'skf-import':modal(`<div class="modal-h">Import a skill</div><div class="modal-b"><div class="field"><label>Path to a skill folder or a .md file</label><input class="input mono" id="skf-path" placeholder="/Users/you/Downloads/my-skill" autocomplete="off"></div></div><div class="modal-f"><button class="btn ghost" data-act="close-modal">Cancel</button><button class="btn primary" data-act="skf-import-go">Import</button></div>`);break;
+    case 'skf-import-go':{const r=await inv('import_skill_file',{path:$('#skf-path').value});if(r!==ERR){closeModal();toast('Skill imported');renderMain();}break;}
+    case 'skill-export':{const r=await inv('export_skill_file',{id});if(r!==ERR){toast('Saved as skill file: '+r.name);renderMain();}break;}
     case 'skill-del':{const r=await inv('delete_skill',{id});if(r!==ERR)renderMain();break;}
     case 'sch-add':{
       const name=$('#sc-name').value.trim(),spec=$('#sc-spec').value.trim(),task=$('#sc-task').value.trim();

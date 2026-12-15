@@ -233,6 +233,15 @@ pub fn last_other_app() -> Option<i32> {
     *OTHER_APP.lock().unwrap()
 }
 
+/// Name of the app the task is about: the front app, or the one in front before Marsmelo.
+pub fn front_app_name() -> Option<String> {
+    let (pid, app) = mm_ax::focused_app().ok()?;
+    if pid == own_pid() {
+        return mm_ax::Element::application(last_other_app()?).attr_string("AXTitle");
+    }
+    app.attr_string("AXTitle")
+}
+
 /// Keystrokes go to the front app. If Marsmelo's own window is in front,
 /// hand focus back to the app the task is about first.
 fn bring_target_front() {

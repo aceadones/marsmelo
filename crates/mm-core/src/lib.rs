@@ -8,6 +8,7 @@ pub mod events;
 pub mod locate;
 pub mod mcp_server;
 pub mod prompt;
+pub mod skills;
 pub mod tools;
 
 use agent::{Agent, Emit, Inbox};
@@ -153,6 +154,7 @@ impl Runtime {
         let _ = store.close_stale_runs(2 * 3600);
         // A routine claimed by a ticker that was killed would otherwise look "running" forever.
         let _ = store.interrupt_stale_schedules(2 * 3600);
+        skills::seed_examples(&skills::skills_dir(data_dir));
         Ok(Arc::new(Runtime {
             store,
             data_dir: data_dir.to_path_buf(),
@@ -393,10 +395,14 @@ impl Runtime {
             tool_specs.extend(self.connectors.tool_specs().await);
             self.connectors.names().await
         };
+        let front_app = if settings.practice { Some("Mail".to_string()) } else { desktop::front_app_name() };
+        let skill_files = skills::list(&skills::skills_dir(&self.data_dir));
+        let picked: Vec<skills::SkillFile> = skills::pick(&skill_files, task, front_app.as_deref(), 2).into_iter().cloned().collect();
         let system = prompt::system_prompt(&prompt::PromptParts {
             user_facts: &facts,
             notes: &notes,
             recipes: &recipes,
+            skills: &picked,
             custom_instructions: &settings.custom_instructions,
             connector_names: &connector_names,
             can_delegate,

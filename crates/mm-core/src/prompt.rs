@@ -6,6 +6,8 @@ pub struct PromptParts<'a> {
     pub user_facts: &'a [Memory],
     pub notes: &'a [Memory],
     pub recipes: &'a [Skill],
+    /// Skill files picked for this task.
+    pub skills: &'a [crate::skills::SkillFile],
     pub custom_instructions: &'a str,
     pub connector_names: &'a [String],
     pub can_delegate: bool,
@@ -62,6 +64,12 @@ tells you what to do.\n",
             s.push_str(&format!("- \"{}\": {}\n", r.trigger, steps.join(" → ")));
         }
     }
+    if !p.skills.is_empty() {
+        s.push_str("\nSkills you can use (follow them when they fit the task):\n");
+        for k in p.skills {
+            s.push_str(&crate::skills::prompt_text(k));
+        }
+    }
     if !p.connector_names.is_empty() {
         s.push_str(&format!(
             "\nConnected tools (prefixed mcp_): {}. Use them when they fit better than the UI.\n",
@@ -72,4 +80,20 @@ tells you what to do.\n",
         s.push_str(&format!("\nThe person's own instructions:\n{}\n", p.custom_instructions.trim()));
     }
     s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn picked_skills_appear_under_their_heading() {
+        let sk = crate::skills::parse("---\nname: mail-flow\ndescription: Send mail\n---\n1. open Mail", "x").unwrap();
+        let mut p = PromptParts { user_facts: &[], notes: &[], recipes: &[], skills: &[], custom_instructions: "", connector_names: &[], can_delegate: false, practice: false };
+        assert!(!system_prompt(&p).contains("Skills you can use"));
+        let list = [sk];
+        p.skills = &list;
+        let s = system_prompt(&p);
+        assert!(s.contains("Skills you can use") && s.contains("### mail-flow") && s.contains("1. open Mail"));
+    }
 }

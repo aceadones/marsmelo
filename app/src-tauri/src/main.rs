@@ -536,6 +536,47 @@ fn delete_skill(st: State<'_, AppState>, id: i64) -> R<()> {
     st.rt.store.delete_skill(id).map_err(aerr)
 }
 
+// Skill files: <data_dir>/skills/<name>/SKILL.md
+
+fn skills_dir(st: &AppState) -> std::path::PathBuf {
+    mm_core::skills::skills_dir(&st.rt.data_dir)
+}
+
+#[tauri::command]
+fn list_skill_files(st: State<'_, AppState>) -> Value {
+    json!(mm_core::skills::list(&skills_dir(&st)))
+}
+
+#[tauri::command]
+fn save_skill_file(st: State<'_, AppState>, name: String, content: String) -> R<Value> {
+    Ok(json!(mm_core::skills::save(&skills_dir(&st), &name, &content).map_err(aerr)?))
+}
+
+#[tauri::command]
+fn delete_skill_file(st: State<'_, AppState>, name: String) -> R<()> {
+    mm_core::skills::delete(&skills_dir(&st), &name).map_err(aerr)
+}
+
+#[tauri::command]
+fn import_skill_file(st: State<'_, AppState>, path: String) -> R<Value> {
+    Ok(json!(mm_core::skills::import(&skills_dir(&st), std::path::Path::new(path.trim())).map_err(aerr)?))
+}
+
+#[tauri::command]
+fn export_skill_file(st: State<'_, AppState>, id: i64) -> R<Value> {
+    let sk = st.rt.store.list_skills().map_err(aerr)?.into_iter().find(|s| s.id == id).ok_or("that routine is gone")?;
+    let steps: Vec<String> = serde_json::from_str(&sk.steps_json).unwrap_or_default();
+    Ok(json!(mm_core::skills::export_routine(&skills_dir(&st), &sk.name, &sk.trigger, &steps).map_err(aerr)?))
+}
+
+#[tauri::command]
+fn reveal_skills_dir(st: State<'_, AppState>) -> R<()> {
+    let d = skills_dir(&st);
+    std::fs::create_dir_all(&d).map_err(err)?;
+    std::process::Command::new("open").arg(d).spawn().map_err(err)?;
+    Ok(())
+}
+
 // ------------------------------------------------------------------ schedules
 
 #[tauri::command]
@@ -825,6 +866,12 @@ fn main() {
             delete_memory,
             skills,
             delete_skill,
+            list_skill_files,
+            save_skill_file,
+            delete_skill_file,
+            import_skill_file,
+            export_skill_file,
+            reveal_skills_dir,
             schedules,
             preview_schedule,
             add_schedule,
