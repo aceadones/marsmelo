@@ -5,3 +5,5 @@ node_modules/
 /app/src-tauri/gen/
 /dist/
 .env
+/app/src-tauri/binaries/
+.build/

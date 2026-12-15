@@ -8,7 +8,7 @@ const mm=p=>emit('mm',p);
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 
 const db={
-  settings:{provider:'openrouter',base_url:'https://api.example.com/v1',brain_model:'google/gemini-2.5-flash',checker_model:'',grounder_model:'',locator_model:'',fast_mode:true,mouse_speed:'normal',move_pointer:true,confirm_seconds:4,always_ask:false,takeover:true,practice:false,learn:true,max_rounds:30,custom_instructions:'Keep replies short. Prefer Safari.',delegate_writes:false,hotkey:'Alt+Space',theme:'system',onboarded:!/onboard/.test(location.search)?true:false},
+  settings:{provider:'openrouter',base_url:'https://api.example.com/v1',brain_model:'google/gemini-2.5-flash',checker_model:'',grounder_model:'',locator_model:'',fast_mode:true,mouse_speed:'normal',move_pointer:true,confirm_seconds:4,always_ask:false,takeover:true,practice:false,learn:true,max_rounds:30,custom_instructions:'Keep replies short. Prefer Safari.',delegate_writes:false,hotkey:'Alt+Space',voice_locale:'',voice_auto_send:true,push_to_talk_hotkey:'Alt+Shift+Space',theme:'system',onboarded:!/onboard/.test(location.search)?true:false},
   has_key:true,
   perms:{accessibility:true,screen_recording:false},
   running:false,
@@ -182,7 +182,12 @@ const H={
     openrouter:{label:'sk-or-v1-abc…',limit:10,usage:3.21,limit_remaining:6.79},
     marsmelo:{today:{days:1,runs:3,cost_usd:0.0121,tokens_in:61000,tokens_out:2400},week:{days:5,runs:22,cost_usd:0.214,tokens_in:700000,tokens_out:21000},month:{days:12,runs:80,cost_usd:0.91,tokens_in:2900000,tokens_out:80000}}}),
   runs:()=>db.runs,
-  show_main:()=>null,hide_bar:()=>{console.log('[mock] hide_bar');return null;},bar_resize:({height})=>{console.log('[mock] bar_resize',height);return null;}
+  show_main:()=>null,
+  voice_start:({target})=>{const t=target||'main';let n=0;const words='open Safari and go to apple dot com'.split(' ');
+    emit('voice',{type:'status',text:'Waiting'});
+    window.__vt=setTimeout(()=>{emit('voice',{type:'ready'});window.__vi=setInterval(()=>{n++;emit('voice',{type:'level',rms:Math.abs(Math.sin(n/3))*.8*Math.random()+.1});if(n%6===0&&n/6<=words.length)emit('voice',{type:'partial',text:words.slice(0,n/6).join(' ')});},66);},300);return null;},
+  voice_stop:()=>{clearInterval(window.__vi);setTimeout(()=>{emit('voice',{type:'final',text:'open Safari and go to apple dot com'});emit('voice',{type:'end'});},300);return true;},
+  voice_cancel:()=>{clearTimeout(window.__vt);clearInterval(window.__vi);emit('voice',{type:'end'});return true;},hide_bar:()=>{console.log('[mock] hide_bar');return null;},bar_resize:({height})=>{console.log('[mock] bar_resize',height);return null;}
 };
 const invoke=async(cmd,args)=>{
   await sleep(20);

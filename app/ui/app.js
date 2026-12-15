@@ -34,7 +34,8 @@ const P={
   mem:'<path d="M5 3.5h6a1 1 0 0 1 1 1V13l-4-2.5L4 13V4.5a1 1 0 0 1 1-1z"/>',
   cursor:'<path d="M4 2.8v9l2.4-2.2 1.6 3.6 1.7-.8-1.6-3.5 3.3-.2z"/>',
   eye:'<path d="M1.8 8S4 3.8 8 3.8 14.2 8 14.2 8 12 12.2 8 12.2 1.8 8 1.8 8z"/><circle cx="8" cy="8" r="1.8"/>',
-  chev:'<path d="m6 4 4 4-4 4"/>'
+  chev:'<path d="m6 4 4 4-4 4"/>',
+  mic:'<rect x="5.9" y="1.8" width="4.2" height="7.6" rx="2.1"/><path d="M3.6 7.6a4.4 4.4 0 0 0 8.8 0M8 12v2.2"/>'
 };
 const ic=n=>`<svg class="i" viewBox="0 0 16 16">${P[n]||''}</svg>`;
 
@@ -122,10 +123,20 @@ const hasThread=()=>S.chatId!=null||S.msgs.length>0||!!S.R;
 /* ---------- composer ---------- */
 const running=()=>!!(S.R&&!S.R.fin);
 function compBox(ph){
-  return `<div class="comp-box"><textarea id="cin" rows="1" placeholder="${esc(ph)}" spellcheck="true"></textarea><button class="send" id="send" data-act="send" title="Send">${ic('up')}</button></div>`;
+  return `<div class="comp-box"><textarea id="cin" rows="1" placeholder="${esc(ph)}" spellcheck="true"></textarea><span class="vpill">${MMVoice.BARS}<span>Listening</span></span><button class="mic" data-act="mic" title="Speak (click to start, click again to finish)">${ic('mic')}</button><button class="send" id="send" data-act="send" title="Send">${ic('up')}</button></div>`;
 }
+/* ---------- voice ---------- */
+const V=MMVoice.create({
+  target:'main',
+  getText:()=>{const t=$('#cin');return t?t.value:'';},
+  setText:x=>{const t=$('#cin');if(t){t.value=x;autogrow();updateSend();}},
+  onState:st=>{const b=$('.comp-box');if(b)b.classList.toggle('hearing',st!=='idle');},
+  onFinal:()=>{if(S.settings.voice_auto_send!==false)doSend();else{const t=$('#cin');t&&t.focus();}},
+  onError:m=>toast(m,'err')
+});
 function bindComposer(){
   const t=$('#cin');if(!t)return;
+  V.paintMics();
   t.addEventListener('input',()=>{autogrow();updateSend();});
   t.addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();doSend();}});
   updateSend();t.focus();
@@ -433,6 +444,12 @@ async function pSettings(){
     ${perm(p.accessibility,'Accessibility','Lets Marsmelo click and type for you.','a','accessibility')}
     ${perm(p.screen_recording,'Screen Recording','Lets Marsmelo see what is on screen.','s','screen')}</div>
   <h2>Shortcut</h2><div class="card rows">${row('Command bar','Open the command bar from anywhere.',`<input class="input mono" data-s="hotkey" value="${esc(s.hotkey)}" style="width:150px">`)}</div>
+  <h2>Voice</h2><div class="card rows">
+    ${row('Send when I stop talking','Start the task as soon as push-to-talk finishes. Off means the words wait in the box for you.',sw('voice_auto_send',s.voice_auto_send!==false))}
+    ${row('Language','Speech language, like en-US or de-DE. Leave empty to use your Mac’s language.',`<input class="input mono" data-s="voice_locale" value="${esc(s.voice_locale||'')}" placeholder="System language" style="width:150px">`)}
+    ${row('Push-to-talk shortcut','Hold to talk, let go to finish. Leave empty to turn it off.',`<input class="input mono" data-s="push_to_talk_hotkey" value="${esc(s.push_to_talk_hotkey||'')}" placeholder="Alt+Shift+Space" style="width:150px">`)}
+    ${row('Microphone','Marsmelo asks the first time you use voice. Speech is transcribed on this Mac.',`<button class="btn sm" data-act="perm-open" data-pane="mic">Open Settings</button>`)}
+  </div>
   <h2>Appearance</h2><div class="card rows">${row('Theme','',seg('theme',[['system','System'],['light','Light'],['dark','Dark']],s.theme||'system'))}</div>
   <h2>About</h2><div class="card rows">${row('Marsmelo',`Version ${esc(st.version||'')}`,'')}${row('Data folder',`<span class="mono sel">${esc(st.data_dir||'')}</span>`,`<button class="btn sm" data-act="reveal-data">Show in Finder</button>`)}</div></div>`;
 }
@@ -512,6 +529,7 @@ document.addEventListener('click',async e=>{
       if(S.chatId===id){S.msgs=[];S.chatId=null;}
       await loadChats();renderNav();renderMain();break;}
     case 'send':doSend();break;
+    case 'mic':V.toggle();break;
     case 'stop':inv('control',{c:{type:'stop'}});break;
     case 'chip':{const t=$('#cin');if(t){t.value=el.dataset.t;autogrow();updateSend();t.focus();}break;}
     case 'toggle-practice':{S.settings.practice=!S.settings.practice;queueSave();renderMain();updateFoot();break;}

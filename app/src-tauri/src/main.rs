@@ -5,7 +5,10 @@ use mm_core::events::{Control, Event};
 use mm_core::mm_store::{Connector, MemoryKind};
 use mm_core::{Runtime, Settings, default_data_dir};
 use serde_json::{Value, json};
-use std::sync::Arc;
+use std::io::{BufRead, BufReader, Write};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::TrayIconBuilder;
@@ -14,6 +17,7 @@ use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 
 struct AppState {
     rt: Arc<Runtime>,
+    voice: VoiceState,
 }
 
 type R<T> = Result<T, String>;
@@ -50,6 +54,9 @@ fn save_settings(st: State<'_, AppState>, app: AppHandle, settings: Settings) ->
     st.rt.save_settings(&settings).map_err(aerr)?;
     if old.hotkey != settings.hotkey {
         register_hotkey(&app, &settings.hotkey, Some(&old.hotkey));
+    }
+    if old.push_to_talk_hotkey != settings.push_to_talk_hotkey {
+        register_ptt(&app, &settings.push_to_talk_hotkey, Some(&old.push_to_talk_hotkey), &settings.hotkey);
     }
     let _ = app.emit("settings", &settings);
     Ok(())
@@ -102,6 +109,192 @@ fn open_privacy(pane: String) -> R<()> {
 fn reveal_data_dir(st: State<'_, AppState>) -> R<()> {
     std::process::Command::new("open").arg(&st.rt.data_dir).spawn().map_err(err)?;
     Ok(())
+}
+
+
+// ------------------------------------------------------------------ voice
+//
+// Push-to-talk speech input. The `marsmelo-listen` sidecar (see voice/) does the
+// on-device transcription and prints line-delimited JSON; every line is forwarded
+// to the window that asked for it as a "voice" event.
+
+#[derive(Default)]
+struct VoiceState {
+    cur: Mutex<Option<VoiceSession>>,
+    next: AtomicU64,
+}
+
+struct VoiceSession {
+    id: u64,
+    child: Child,
+    stdin: Option<ChildStdin>,
+}
+
+/// Where the sidecar lives: next to the app binary (bundled, and copied there by
+/// tauri-build in dev), else the source tree's binaries folder.
+fn sidecar_path() -> R<std::path::PathBuf> {
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let p = dir.join("marsmelo-listen");
+            if p.is_file() {
+                return Ok(p);
+            }
+        }
+    }
+    let dev = std::path::PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/binaries/marsmelo-listen-aarch64-apple-darwin"));
+    if dev.is_file() {
+        return Ok(dev);
+    }
+    Err("Voice input is not installed. Run voice/build.sh and rebuild.".into())
+}
+
+fn voice_start_inner(app: &AppHandle, locale: Option<String>, target: &str) -> R<()> {
+    let st = app.state::<AppState>();
+    let mut cur = st.voice.cur.lock().map_err(|_| "voice lock poisoned".to_string())?;
+    if cur.is_some() {
+        return Err("Already listening".into());
+    }
+    let path = sidecar_path()?;
+    let loc = locale
+        .filter(|l| !l.trim().is_empty())
+        .or_else(|| Some(st.rt.settings().voice_locale).filter(|l| !l.trim().is_empty()));
+    let mut cmd = Command::new(path);
+    if let Some(l) = loc {
+        cmd.arg("--locale").arg(l.trim());
+    }
+    let mut child = cmd
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("Could not start voice input: {e}"))?;
+    let stdout = child.stdout.take().ok_or("no sidecar output")?;
+    let stdin = child.stdin.take();
+    let id = st.voice.next.fetch_add(1, Ordering::SeqCst) + 1;
+    *cur = Some(VoiceSession { id, child, stdin });
+    drop(cur);
+
+    let app2 = app.clone();
+    let target = target.to_string();
+    std::thread::spawn(move || {
+        let mut terminal = false;
+        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+            let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
+            if matches!(v["type"].as_str(), Some("final") | Some("error")) {
+                terminal = true;
+            }
+            let _ = app2.emit_to(target.as_str(), "voice", v);
+        }
+        // The sidecar is gone. Reap it and tell the window, unless it was cancelled.
+        let st = app2.state::<AppState>();
+        let mut mine = false;
+        if let Ok(mut cur) = st.voice.cur.lock() {
+            if cur.as_ref().map(|s| s.id) == Some(id) {
+                if let Some(mut s) = cur.take() {
+                    let _ = s.child.wait();
+                }
+                mine = true;
+            }
+        }
+        if mine && !terminal {
+            let _ = app2.emit_to(target.as_str(), "voice", json!({"type": "error", "message": "Voice input stopped unexpectedly."}));
+        }
+        let _ = app2.emit_to(target.as_str(), "voice", json!({"type": "end"}));
+    });
+    Ok(())
+}
+
+fn voice_send(app: &AppHandle, cmd: &str, take: bool) -> bool {
+    let st = app.state::<AppState>();
+    let Ok(mut cur) = st.voice.cur.lock() else { return false };
+    let Some(s) = cur.as_mut() else { return false };
+    if let Some(i) = s.stdin.as_mut() {
+        let _ = i.write_all(format!("{cmd}\n").as_bytes());
+        let _ = i.flush();
+    }
+    if take {
+        // Cancelled: forget the session now; the reader thread cleans up quietly.
+        if let Some(mut s) = cur.take() {
+            s.stdin = None;
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(800));
+                let _ = s.child.kill();
+                let _ = s.child.wait();
+            });
+        }
+    }
+    true
+}
+
+fn voice_kill(app: &AppHandle) {
+    let st = app.state::<AppState>();
+    if let Ok(mut cur) = st.voice.cur.lock() {
+        if let Some(mut s) = cur.take() {
+            let _ = s.child.kill();
+            let _ = s.child.wait();
+        }
+    }
+}
+
+/// Start listening. Progress arrives as "voice" events on the calling window
+/// (`target`, default "main"): ready, partial, final, level, error, end.
+#[tauri::command]
+fn voice_start(app: AppHandle, locale: Option<String>, target: Option<String>) -> R<()> {
+    voice_start_inner(&app, locale, target.as_deref().unwrap_or("main"))
+}
+
+/// Finish: the final text arrives as a "voice" event.
+#[tauri::command]
+fn voice_stop(app: AppHandle) -> bool {
+    voice_send(&app, "stop", false)
+}
+
+/// Throw the recording away.
+#[tauri::command]
+fn voice_cancel(app: AppHandle) -> bool {
+    voice_send(&app, "cancel", true)
+}
+
+fn parse_shortcut(combo: &str) -> Option<Shortcut> {
+    combo.trim().parse::<Shortcut>().ok()
+}
+
+fn register_ptt(app: &AppHandle, combo: &str, old: Option<&str>, bar_combo: &str) {
+    let gs = app.global_shortcut();
+    if let Some(o) = old.and_then(parse_shortcut) {
+        if Some(o) != parse_shortcut(bar_combo) {
+            let _ = gs.unregister(o);
+        }
+    }
+    if combo.trim().is_empty() {
+        return;
+    }
+    match parse_shortcut(combo) {
+        Some(s) if Some(s) == parse_shortcut(bar_combo) => eprintln!("push-to-talk shortcut {combo} clashes with the command bar shortcut"),
+        Some(s) => {
+            if let Err(e) = gs.register(s) {
+                eprintln!("could not register push-to-talk {combo}: {e}");
+            }
+        }
+        None => eprintln!("bad push-to-talk shortcut {combo}"),
+    }
+}
+
+/// Hold-to-talk: key down opens the command bar and starts listening, key up finishes.
+fn on_ptt(app: &AppHandle, state: ShortcutState) {
+    match state {
+        ShortcutState::Pressed => {
+            show_bar(app);
+            if let Err(e) = voice_start_inner(app, None, "bar") {
+                if e != "Already listening" {
+                    let _ = app.emit_to("bar", "voice", json!({"type": "error", "message": e}));
+                }
+            }
+        }
+        ShortcutState::Released => {
+            voice_send(app, "stop", false);
+        }
+    }
 }
 
 // ------------------------------------------------------------------ chats
@@ -342,17 +535,22 @@ fn toggle_bar(app: &AppHandle) {
     if w.is_visible().unwrap_or(false) && w.is_focused().unwrap_or(false) {
         let _ = w.hide();
     } else {
-        mm_core::desktop::track_front_app();
-        let _ = w.center();
-        if let Ok(Some(m)) = w.current_monitor() {
-            let size = m.size().to_logical::<f64>(m.scale_factor());
-            let pos = m.position().to_logical::<f64>(m.scale_factor());
-            let _ = w.set_position(tauri::LogicalPosition::new(pos.x + (size.width - 640.0) / 2.0, pos.y + size.height * 0.22));
-        }
-        let _ = w.show();
-        let _ = w.set_focus();
-        let _ = app.emit_to("bar", "bar-open", ());
+        show_bar(app);
     }
+}
+
+fn show_bar(app: &AppHandle) {
+    let Some(w) = app.get_webview_window("bar") else { return };
+    mm_core::desktop::track_front_app();
+    let _ = w.center();
+    if let Ok(Some(m)) = w.current_monitor() {
+        let size = m.size().to_logical::<f64>(m.scale_factor());
+        let pos = m.position().to_logical::<f64>(m.scale_factor());
+        let _ = w.set_position(tauri::LogicalPosition::new(pos.x + (size.width - 640.0) / 2.0, pos.y + size.height * 0.22));
+    }
+    let _ = w.show();
+    let _ = w.set_focus();
+    let _ = app.emit_to("bar", "bar-open", ());
 }
 
 fn register_hotkey(app: &AppHandle, combo: &str, old: Option<&str>) {
@@ -420,18 +618,23 @@ fn main() {
     tauri::Builder::default()
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
-                .with_handler(|app, _shortcut, event| {
-                    if event.state() == ShortcutState::Pressed {
+                .with_handler(|app, shortcut, event| {
+                    let cfg = app.state::<AppState>().rt.settings();
+                    let ptt = parse_shortcut(&cfg.push_to_talk_hotkey);
+                    if ptt.is_some() && ptt.as_ref() == Some(shortcut) && ptt != parse_shortcut(&cfg.hotkey) {
+                        on_ptt(app, event.state());
+                    } else if event.state() == ShortcutState::Pressed {
                         toggle_bar(app);
                     }
                 })
                 .build(),
         )
-        .manage(AppState { rt: rt.clone() })
+        .manage(AppState { rt: rt.clone(), voice: VoiceState::default() })
         .setup(move |app| {
             let handle = app.handle().clone();
             build_windows(&handle)?;
             register_hotkey(&handle, &rt.settings().hotkey, None);
+            register_ptt(&handle, &rt.settings().push_to_talk_hotkey, None, &rt.settings().hotkey);
 
             // Menu bar icon.
             let open = MenuItem::with_id(app, "open", "Open Marsmelo", true, None::<&str>)?;
@@ -519,12 +722,17 @@ fn main() {
             show_main,
             hide_bar,
             bar_resize,
+            voice_start,
+            voice_stop,
+            voice_cancel,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Marsmelo")
         .run(|app, event| {
-            if let tauri::RunEvent::Reopen { .. } = event {
-                show_main(app.clone());
+            match event {
+                tauri::RunEvent::Reopen { .. } => show_main(app.clone()),
+                tauri::RunEvent::Exit => voice_kill(app),
+                _ => {}
             }
         });
 }

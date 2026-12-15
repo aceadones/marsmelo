@@ -53,6 +53,12 @@ pub struct Settings {
     pub custom_instructions: String,
     pub delegate_writes: bool,
     pub hotkey: String,
+    /// Voice input language, e.g. "en-US". Empty means the system language.
+    pub voice_locale: String,
+    /// Start the task as soon as push-to-talk finishes transcribing.
+    pub voice_auto_send: bool,
+    /// Hold-to-talk shortcut. Empty disables it.
+    pub push_to_talk_hotkey: String,
     /// "system" | "light" | "dark"
     pub theme: String,
     pub onboarded: bool,
@@ -79,6 +85,9 @@ impl Default for Settings {
             custom_instructions: String::new(),
             delegate_writes: false,
             hotkey: "Alt+Space".into(),
+            voice_locale: String::new(),
+            voice_auto_send: true,
+            push_to_talk_hotkey: "Alt+Shift+Space".into(),
             theme: "system".into(),
             onboarded: false,
         }
