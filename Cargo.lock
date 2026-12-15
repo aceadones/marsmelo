@@ -2561,6 +2561,7 @@ dependencies = [
  "mm-mcp",
  "mm-models",
  "mm-remote",
+ "mm-telegram",
  "serde",
  "serde_json",
  "tauri",
@@ -2782,6 +2783,22 @@ dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "mm-telegram"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "chrono",
+ "mm-core",
+ "rand 0.8.8",
+ "reqwest",
+ "security-framework",
+ "serde",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]

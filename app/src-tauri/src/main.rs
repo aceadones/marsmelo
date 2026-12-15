@@ -21,9 +21,15 @@ struct AppState {
     voice: VoiceState,
     /// The phone link; created in `setup` once there is an app handle to emit through.
     remote: std::sync::OnceLock<Arc<mm_remote::RemoteService>>,
+    /// The optional Telegram bridge; created in `setup`, off unless switched on in Settings.
+    telegram: std::sync::OnceLock<Arc<mm_telegram::TelegramService>>,
 }
 
 impl AppState {
+    fn telegram(&self) -> R<&Arc<mm_telegram::TelegramService>> {
+        self.telegram.get().ok_or_else(|| "Marsmelo is still starting".to_string())
+    }
+
     fn remote(&self) -> R<&Arc<mm_remote::RemoteService>> {
         self.remote.get().ok_or_else(|| "Marsmelo is still starting".to_string())
     }
@@ -72,6 +78,36 @@ fn save_settings(st: State<'_, AppState>, app: AppHandle, settings: Settings) ->
         remote.submit(&settings);
     }
     if problems.is_empty() { Ok(()) } else { Err(format!("Saved, but {}", problems.join("; "))) }
+}
+
+// ------------------------------------------------------------------ telegram
+
+#[tauri::command]
+fn telegram_status(st: State<'_, AppState>) -> R<Value> {
+    Ok(st.telegram()?.status())
+}
+
+/// Save the bot token in the Keychain (never in settings). Empty removes it.
+#[tauri::command]
+async fn set_telegram_token(st: State<'_, AppState>, token: Option<String>) -> R<Value> {
+    mm_telegram::api::set_keychain_token(token.as_deref()).map_err(aerr)?;
+    let t = st.telegram()?;
+    t.apply();
+    Ok(t.status())
+}
+
+#[tauri::command]
+async fn set_telegram_enabled(st: State<'_, AppState>, enabled: bool) -> R<Value> {
+    let t = st.telegram()?;
+    t.set_enabled(enabled).map_err(aerr)?;
+    Ok(t.status())
+}
+
+#[tauri::command]
+fn remove_telegram_chat(st: State<'_, AppState>, id: i64) -> R<Value> {
+    let t = st.telegram()?;
+    t.remove_chat(id).map_err(aerr)?;
+    Ok(t.status())
 }
 
 // ------------------------------------------------------------------ phone
@@ -795,7 +831,7 @@ fn main() {
                 })
                 .build(),
         )
-        .manage(AppState { rt: rt.clone(), voice: VoiceState::default(), remote: std::sync::OnceLock::new() })
+        .manage(AppState { rt: rt.clone(), voice: VoiceState::default(), remote: std::sync::OnceLock::new(), telegram: std::sync::OnceLock::new() })
         .setup(move |app| {
             let handle = app.handle().clone();
             build_windows(&handle)?;
@@ -834,6 +870,11 @@ fn main() {
             let _ = app.state::<AppState>().remote.set(remote.clone());
             remote.submit(&rt.settings());
             tauri::async_runtime::spawn(remote.run_worker());
+
+            // Telegram bridge (off unless switched on in Settings).
+            let telegram = mm_telegram::TelegramService::new(rt.clone(), emitter(&handle, false));
+            let _ = app.state::<AppState>().telegram.set(telegram.clone());
+            tauri::async_runtime::spawn(async move { telegram.apply() });
 
             // Connectors and the schedule ticker.
             let rt2 = rt.clone();
@@ -879,6 +920,10 @@ fn main() {
             delete_memory,
             skills,
             delete_skill,
+            telegram_status,
+            set_telegram_token,
+            set_telegram_enabled,
+            remove_telegram_chat,
             dream_status,
             dream_now,
             list_skill_files,

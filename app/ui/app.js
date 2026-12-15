@@ -477,6 +477,7 @@ const row=(t,sub,ctl,col)=>`<div class="row ${col?'col':''}"><div class="lbl"><b
 async function pSettings(){
   await refreshState();
   S.rm=await _inv('remote_status').catch(()=>null);
+  S.tg=await _inv('telegram_status').catch(()=>null);
   const s=S.settings,st=S.st||{},p=st.permissions||{};
   const perm=(ok,label,sub,key,pane)=>row(label,sub,`<span class="badge ${ok?'ok':'warn'}">${ok?'Granted':'Needed'}</span>${ok?'':`<button class="btn sm primary" data-act="perm-grant">Grant</button>`}<button class="btn sm" data-act="perm-open" data-pane="${pane}">Open Settings</button>`);
   const agents=(st.agents||[]).map(a=>row(a.kind==='codex'?'Codex':'Claude Code',`${esc(a.path)}`,`<span class="badge">${esc(a.version||'')}</span><span class="badge ${a.signed_in?'ok':'warn'}">${a.signed_in?'Signed in':'Not signed in'}</span>`)).join('')||row('No agents found','Install Codex or Claude Code to let Marsmelo delegate coding work to them.','');
@@ -512,6 +513,7 @@ async function pSettings(){
       <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:center"><button class="btn sm" data-act="rm-copy">Copy link</button><button class="btn sm danger" data-act="rm-reset">New pairing (disconnects phones)</button></div></div>
     <div class="row"><div class="lbl"><small>Away from home Wi-Fi? Use a Cloudflare Tunnel (<span class="mono">cloudflared tunnel --url http://127.0.0.1:8787</span>) or Tailscale, then paste its https address as the relay.</small></div></div>`:''}
   </div>
+  <h2>Telegram</h2><div class="card rows" id="tg">${tgHtml(S.tg)}</div>
   <h2>Agents</h2><div class="card rows">${agents}${row('Let delegated agents edit files','Off means they can only read and report back.',sw('delegate_writes',s.delegate_writes))}</div>
   <h2>Permissions</h2><div class="card rows" id="perms">
     ${perm(p.accessibility,'Accessibility','Lets Marsmelo click and type for you.','a','accessibility')}
@@ -526,6 +528,16 @@ async function pSettings(){
   <h2>Appearance</h2><div class="card rows">${row('Theme','',seg('theme',[['system','System'],['light','Light'],['dark','Dark']],s.theme||'system'))}</div>
   <h2>About</h2><div class="card rows">${row('Marsmelo',`Version ${esc(st.version||'')}`,'')}${row('Data folder',`<span class="mono sel">${esc(st.data_dir||'')}</span>`,`<button class="btn sm" data-act="reveal-data">Show in Finder</button>`)}</div></div>`;
 }
+function tgHtml(t){
+  if(!t)return row('Telegram','Not available.','');
+  const chats=(t.chats||[]).map(c=>`<div class="row"><div class="lbl"><b>${esc(c.name)}</b><small>Chat ${c.id}</small></div><button class="btn sm danger" data-act="tg-remove" data-id="${c.id}">Remove</button></div>`).join('');
+  const pair=t.pairing?`<div class="row col" style="align-items:center;text-align:center"><div class="hint" style="color:var(--text-3);font-size:12.5px">${esc(t.pairing.name)} asked to pair. In Telegram send:</div><div class="mono" style="font-size:22px;letter-spacing:.04em;user-select:all">/pair ${esc(t.pairing.code)}</div></div>`:(t.enabled&&t.has_token&&!(t.chats||[]).length?`<div class="row"><div class="lbl"><small>Open your bot in Telegram and send /start. A pairing code appears here.</small></div></div>`:'');
+  return `${row('Control from Telegram','Send tasks to your Mac from a Telegram bot. Off by default. Risky steps always wait for a tap on Do it.',`<label class="switch"><input type="checkbox" data-chg="tg-toggle" ${t.enabled?'checked':''}><i></i></label>`)}
+    ${row('Bot token',t.has_token?'Saved in your Mac’s Keychain.':'Create a bot with @BotFather and paste its token.',t.has_token?`<button class="btn sm danger" data-act="tg-token-remove">Remove</button>`:`<input class="input mono" id="tg-token" type="password" placeholder="123456:ABC…" style="width:210px" autocomplete="off" spellcheck="false"><button class="btn sm primary" data-act="tg-token-save">Save</button>`)}
+    ${t.enabled?`<div class="row"><div class="lbl"><b>Status</b><small>${esc(t.error||(t.running?'Listening':'Not running'))}</small></div><span class="dot ${t.error?'bad':t.running?'ok':'warn'}"></span></div>`:''}
+    ${pair}${chats}`;
+}
+function paintTg(t){S.tg=t;const b=$('#tg');if(b&&!document.activeElement.matches('#tg input'))b.innerHTML=tgHtml(t);}
 function paintPhone(rm){
   S.rm=rm;if(!rm||!S.settings.remote_enabled)return;
   const d=$('#rm-dot'),t=$('#rm-txt');
@@ -539,7 +551,7 @@ function paintPhone(rm){
 }
 AFTER.settings=tok=>{
   paintPhone(S.rm);
-  pollT=setInterval(async()=>{if(S.page!=='settings')return;_inv('remote_status').then(paintPhone).catch(()=>{});const s=await _inv('app_state').catch(()=>null);if(!s)return;
+  pollT=setInterval(async()=>{if(S.page!=='settings')return;_inv('remote_status').then(paintPhone).catch(()=>{});_inv('telegram_status').then(paintTg).catch(()=>{});const s=await _inv('app_state').catch(()=>null);if(!s)return;
     const old=JSON.stringify(S.st&&S.st.permissions);S.st=s;if(JSON.stringify(s.permissions)!==old&&!document.activeElement.matches('input,textarea'))renderMain();updateFoot();},3000);
 };
 let saveT;
@@ -643,6 +655,9 @@ document.addEventListener('click',async e=>{
     case 'skf-import':modal(`<div class="modal-h">Import a skill</div><div class="modal-b"><div class="field"><label>Path to a skill folder or a .md file</label><input class="input mono" id="skf-path" placeholder="/Users/you/Downloads/my-skill" autocomplete="off"></div></div><div class="modal-f"><button class="btn ghost" data-act="close-modal">Cancel</button><button class="btn primary" data-act="skf-import-go">Import</button></div>`);break;
     case 'skf-import-go':{const r=await inv('import_skill_file',{path:$('#skf-path').value});if(r!==ERR){closeModal();toast('Skill imported');renderMain();}break;}
     case 'skill-export':{const r=await inv('export_skill_file',{id});if(r!==ERR){toast('Saved as skill file: '+r.name);renderMain();}break;}
+    case 'tg-token-save':{const v=$('#tg-token').value.trim();if(!v){toast('Paste the bot token first','err');break;}const r=await inv('set_telegram_token',{token:v});if(r!==ERR){toast('Token saved to the Keychain');paintTg(r);}break;}
+    case 'tg-token-remove':{const r=await inv('set_telegram_token',{token:null});if(r!==ERR)paintTg(r);break;}
+    case 'tg-remove':{const r=await inv('remove_telegram_chat',{id});if(r!==ERR)paintTg(r);break;}
     case 'skill-del':{const r=await inv('delete_skill',{id});if(r!==ERR)renderMain();break;}
     case 'sch-add':{
       const name=$('#sc-name').value.trim(),spec=$('#sc-spec').value.trim(),task=$('#sc-task').value.trim();
@@ -685,6 +700,7 @@ document.addEventListener('click',async e=>{
 });
 document.addEventListener('change',async e=>{
   const el=e.target;
+  if(el.dataset.chg==='tg-toggle'){const r=await inv('set_telegram_enabled',{enabled:el.checked});if(r!==ERR)paintTg(r);}
   if(el.dataset.chg==='sch-toggle'){const r=await inv('toggle_schedule',{id:Number(el.dataset.id),enabled:el.checked});if(r!==ERR)renderMain();}
   if(el.dataset.chg==='conn-toggle'){const c=S.conn.stored.find(c=>c.id===Number(el.dataset.id));const r=await inv('save_connector',{connector:{...c,enabled:el.checked}});if(r!==ERR)renderMain();}
   if(el.dataset.s&&el.type==='checkbox'){

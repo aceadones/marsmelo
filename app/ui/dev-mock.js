@@ -29,6 +29,7 @@ const db={
   skills:[
     {id:1,name:'Open a website in Safari',trigger:'open <site> in safari',steps_json:JSON.stringify(['Activate Safari','Press ⌘L','Type the address','Press Return']),uses:5,successes:5,created_at:now()-86400*3,updated_at:now()-3600},
     {id:2,name:'Draft an email in Mail',trigger:'write an email to <person>',steps_json:JSON.stringify(['Open Mail','Press ⌘N','Fill To, Subject, Body']),uses:2,successes:1,created_at:now()-86400*2,updated_at:now()-7200}],
+  tg:{enabled:false,token:null,chats:[{id:42,name:'Amal'}]},
   dreamLog:[{at:now()-3600*5,merged:2,deleted:1,changes:['Merged 2 notes into: Prefers short replies','Forgot: Mail window was blue']}],
   skillFiles:[
     {name:'mail-write-and-send',description:'Write an email in Mail and send it',apps:['Mail'],triggers:['email','mail'],body:'1. open_app Mail…',content:'---\nname: mail-write-and-send\ndescription: Write an email in Mail and send it\napps: [Mail]\ntriggers: [email, mail]\n---\n1. open_app Mail, then press New Message.\n2. Fill To, Subject and body.\n'},
@@ -161,6 +162,10 @@ const H={
   update_memory:({id,content})=>{db.memories.find(m=>m.id===id).content=content;return null;},
   delete_memory:({id})=>{db.memories=db.memories.filter(m=>m.id!==id);return null;},
   skills:()=>db.skills,
+  telegram_status:()=>({enabled:!!db.tg.enabled,has_token:!!db.tg.token,running:!!db.tg.enabled&&!!db.tg.token,error:null,pairing:db.tg.enabled&&db.tg.token&&!db.tg.chats.length?{code:'482913',name:'Amal',expires_in:540}:null,chats:db.tg.chats}),
+  set_telegram_token:({token})=>{db.tg.token=token&&token.trim();if(db.tg.token&&!db.tg.token.includes(':'))throw 'That does not look like a bot token (it looks like 123456:ABC…). Copy it from @BotFather.';return H.telegram_status();},
+  set_telegram_enabled:({enabled})=>{db.tg.enabled=enabled;return H.telegram_status();},
+  remove_telegram_chat:({id})=>{db.tg.chats=db.tg.chats.filter(c=>c.id!==id);return H.telegram_status();},
   dream_status:()=>({enabled:db.dream!==false,last:db.dreamLog[0]||null,log:db.dreamLog}),
   dream_now:()=>{const l={at:now(),merged:1,deleted:0,changes:['Merged 2 notes into: Sam\'s work email is sam@example.com']};db.dreamLog.unshift(l);return l;},
   list_skill_files:()=>db.skillFiles,
