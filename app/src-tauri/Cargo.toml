@@ -1,0 +1,25 @@
+[package]
+name = "marsmelo-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Marsmelo: tell your Mac what to do"
+
+[[bin]]
+name = "Marsmelo"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2.13", features = ["macos-private-api", "tray-icon", "image-png"] }
+tauri-plugin-global-shortcut = "2.4"
+mm-core = { path = "../../crates/mm-core" }
+mm-mcp = { path = "../../crates/mm-mcp" }
+mm-models = { path = "../../crates/mm-models" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }
+anyhow = "1"
+chrono = "0.4"

@@ -340,6 +340,8 @@ pub struct ModelInfo {
     pub prompt_per_m: f64,
     pub completion_per_m: f64,
     pub image_input: bool,
+    pub tools: bool,
+    pub free: bool,
 }
 
 impl ModelInfo {
@@ -354,6 +356,8 @@ impl ModelInfo {
             image_input: m["architecture"]["input_modalities"]
                 .as_array()
                 .is_some_and(|a| a.iter().any(|x| x == "image")),
+            tools: m["supported_parameters"].as_array().is_some_and(|a| a.iter().any(|x| x == "tools")),
+            free: price("prompt") == 0.0 && price("completion") == 0.0,
         }
     }
 }

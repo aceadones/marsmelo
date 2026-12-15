@@ -64,6 +64,11 @@ pub struct Permissions {
     pub screen_recording: bool,
 }
 
+/// Main display size in points.
+pub fn main_display_size() -> Option<(f64, f64)> {
+    mm_capture::main_display_size()
+}
+
 pub fn permissions() -> Permissions {
     Permissions { accessibility: mm_ax::is_trusted(false), screen_recording: mm_capture::screen_recording_allowed() }
 }
@@ -156,10 +161,12 @@ impl Desktop for MacDesktop {
     }
 
     fn type_text(&self, text: &str) -> Result<()> {
+        bring_target_front();
         mm_input::type_text(text, None)
     }
 
     fn key(&self, combo: &str) -> Result<()> {
+        bring_target_front();
         mm_input::key_combo(combo)
     }
 
@@ -216,6 +223,19 @@ fn remember_other_app(pid: i32) {
 /// The last app that was in front before Marsmelo.
 pub fn last_other_app() -> Option<i32> {
     *OTHER_APP.lock().unwrap()
+}
+
+/// Keystrokes go to the front app. If Marsmelo's own window is in front,
+/// hand focus back to the app the task is about first.
+fn bring_target_front() {
+    let Ok((pid, _)) = mm_ax::focused_app() else { return };
+    if pid != own_pid() {
+        return;
+    }
+    if let Some(other) = last_other_app() {
+        let _ = mm_ax::Element::application(other).set_bool("AXFrontmost", true);
+        std::thread::sleep(std::time::Duration::from_millis(150));
+    }
 }
 
 /// Call often (e.g. from the UI) so we know which app the user was in.
