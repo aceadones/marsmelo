@@ -839,6 +839,7 @@ dependencies = [
  "mm-core",
  "mm-input",
  "mm-mcp",
+ "mm-models",
  "serde_json",
  "tokio",
 ]
