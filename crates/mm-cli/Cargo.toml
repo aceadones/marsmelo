@@ -13,6 +13,7 @@ mm-core = { version = "0.1.0", path = "../mm-core" }
 mm-input = { version = "0.1.0", path = "../mm-input" }
 mm-mcp = { version = "0.1.0", path = "../mm-mcp" }
 mm-models = { version = "0.1.0", path = "../mm-models" }
+mm-update = { version = "0.1.0", path = "../mm-update" }
 serde_json = "1.0.157"
 tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros", "signal"] }
 

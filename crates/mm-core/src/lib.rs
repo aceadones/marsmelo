@@ -104,6 +104,8 @@ pub struct Settings {
     pub speech_voice: String,
     /// Speaking speed, 1.0 = normal.
     pub speech_rate: f32,
+    /// Look for new Marsmelo releases on GitHub at launch and every 6 hours.
+    pub auto_check_updates: bool,
 }
 
 impl Settings {
@@ -164,6 +166,7 @@ impl Default for Settings {
             speak_replies: speech::SpeakReplies::WhenAsked,
             speech_voice: String::new(),
             speech_rate: 1.0,
+            auto_check_updates: true,
         }
     }
 }

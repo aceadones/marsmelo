@@ -167,24 +167,38 @@ Each model round takes 0.6–0.9 s with DeepSeek Flash. Measure your own with `m
 ## Install
 
 MarsMelo is free and open source. It is **not** signed with a paid Apple Developer ID
-(that costs money), so macOS treats downloaded copies as "unidentified". The code is
+(that costs money), so macOS treats apps downloaded in a browser as "unidentified". The code is
 public, so you can read it, or build it yourself and skip the warning entirely.
 
-**(a) Download from Releases**
+**(a) One line in Terminal** (recommended: no sudo, no Gatekeeper prompt)
 
-1. Download the `.dmg` for your Mac (`arm64` = Apple Silicon, `x86_64` = Intel) from the [Releases page](https://github.com/marsmelo/marsmelo/releases), and check it against `SHA256SUMS`.
+```bash
+curl -fsSL https://github.com/nextlayerlabs/marsmelo/releases/latest/download/install.sh | sh
+```
+
+It picks the build for your Mac (Apple Silicon or Intel), checks the download's SHA-256 against the
+release's `SHA256SUMS`, installs `Marsmelo.app` to `/Applications` (or `~/Applications` if that is not
+writable) and the `marsmelo` command to `~/.local/bin`. Options go after `sh -s --`:
+`--version v0.2.0` for a specific release, `--yes` to replace an existing app without asking,
+`--dry-run` to download and verify without installing, `--from-source` to build it yourself.
+
+**(b) Download from Releases**
+
+1. Download the `.dmg` for your Mac (`arm64` = Apple Silicon, `x86_64` = Intel) from the [Releases page](https://github.com/nextlayerlabs/marsmelo/releases), and check it against `SHA256SUMS`.
 2. Open the DMG and drag MarsMelo to Applications.
 3. First launch: macOS will refuse it. Open System Settings → Privacy & Security, scroll down and click **Open Anyway** (macOS 15 and later removed the old right-click → Open trick for unsigned apps). Or run once in Terminal: `xattr -dr com.apple.quarantine /Applications/Marsmelo.app`
 
-**(b) Build from source** (no Gatekeeper prompt, since you built it)
+**(c) Build from source** (no Gatekeeper prompt, since you built it)
 
 ```bash
-git clone https://github.com/marsmelo/marsmelo.git && cd marsmelo && ./scripts/install.sh
+git clone https://github.com/nextlayerlabs/marsmelo.git && cd marsmelo && ./scripts/install.sh --from-source
 ```
 
-Needs Xcode Command Line Tools and Rust. Optional: `./scripts/make-signing-cert.sh` creates a free local signing identity ("Marsmelo Local") so macOS keeps your permissions across rebuilds. Remove with `./scripts/uninstall.sh`.
+Needs Xcode Command Line Tools and Rust. Optional: `./scripts/make-signing-cert.sh` creates a free local signing identity ("Marsmelo Local") so macOS keeps your permissions across rebuilds. Remove with `marsmelo uninstall` (or `./scripts/uninstall.sh`).
 
-**(c) Android**: download the `.apk` from Releases and allow "Install unknown apps" for your browser or file manager when Android asks. A Play Store listing is optional later (one-time $25).
+**(d) Android**: download the `.apk` from Releases and allow "Install unknown apps" for your browser or file manager when Android asks. A Play Store listing is optional later (one-time $25).
+
+**Updating.** The app checks GitHub Releases when it opens and every 6 hours (switch it off in Settings → About). When there is a new version an "Update available" pill appears with the release notes; one click downloads, verifies, swaps the app and reopens it. It never updates in the middle of a task, and you can skip a version. From Terminal: `marsmelo update` (or `marsmelo update --check`); `marsmelo update --rollback` goes back to the previous version until the next one has launched. `marsmelo --version` shows what you have.
 
 > [!NOTE]
 > **Permissions after updates.** macOS ties Accessibility, Screen Recording and Microphone grants to the app's signature. Ad-hoc signed builds change signature every time, so you re-grant after each update. Builds signed with the same identity each time (see [`docs/RELEASING.md`](docs/RELEASING.md)) keep them.
