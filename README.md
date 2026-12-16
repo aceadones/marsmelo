@@ -198,6 +198,8 @@ Needs Xcode Command Line Tools and Rust. Optional: `./scripts/make-signing-cert.
 
 **(d) Android**: download the `.apk` from Releases and allow "Install unknown apps" for your browser or file manager when Android asks. A Play Store listing is optional later (one-time $25).
 
+**Beta channel.** New features land on the Beta channel first, and may have rough edges. Switch in Settings → About (Stable · Beta), or run `marsmelo update --channel beta`; for a fresh install add `--channel beta` to the one-liner. Stable stays the default, and switching back never downgrades you: you move over when a stable release passes your beta.
+
 **Updating.** The app checks GitHub Releases when it opens and every 6 hours (switch it off in Settings → About). When there is a new version an "Update available" pill appears with the release notes; one click downloads, verifies, swaps the app and reopens it. It never updates in the middle of a task, and you can skip a version. From Terminal: `marsmelo update` (or `marsmelo update --check`); `marsmelo update --rollback` goes back to the previous version until the next one has launched. `marsmelo --version` shows what you have.
 
 > [!NOTE]

@@ -22,6 +22,38 @@ that builds artifacts but does not publish a release.
 The Android app lives on branch `additional-features`; merge it before tagging if you want
 the APK in the release.
 
+## Channels and branches
+
+Marsmelo has two release channels. **Stable** is what everyone gets by default; **Beta** gets new
+features first, so they can be tested by real use before they reach everyone.
+
+```
+feature branch  ->  beta  ->  (after testing)  ->  main
+                    |                               |
+                 v0.3.0-beta.N                    v0.3.0
+                 (prerelease)                  (latest release)
+```
+
+- `main` is stable. Only tested work lands here, and only `main` is tagged without a hyphen.
+- `beta` holds features under test. Merge feature branches into `beta`; CI runs on every branch.
+- **Tagging.** On `beta`, bump the version to `0.3.0-beta.1` in `app/src-tauri/tauri.conf.json` and
+  `Cargo.toml`, commit, then `git tag v0.3.0-beta.1 && git push origin v0.3.0-beta.1`. The workflow sees the
+  hyphen and publishes a GitHub **prerelease** (never marked "latest"). A tag without a hyphen (`v0.3.0`)
+  publishes a normal release and becomes "latest". The tag must still equal the app version, suffix included.
+  Use `-beta.1`, `-beta.2`, ... so ordering works (`beta.2 < beta.10 < 0.3.0`).
+- **How users switch.** Settings -> About -> Release channel -> Beta (or `marsmelo update --channel beta`;
+  `scripts/install.sh --channel beta` for a fresh install). The choice is saved. `marsmelo --version` shows it.
+- **What each channel offers.** Stable: the latest non-prerelease release. Beta: the newest release by
+  version among all non-draft releases, prereleases included, so a stable release newer than every beta is
+  offered to Beta users too, and `0.3.0` outranks `0.3.0-beta.N`.
+- **Switching back never downgrades.** A Beta user who switches to Stable stays on their beta (the app says so)
+  and moves over when a stable release passes their version.
+- **Promoting beta to main.** When a beta has had enough testing: merge `beta` into `main` (fast-forward or
+  merge commit), set the version to the final `0.3.0` (drop the suffix) in `tauri.conf.json` and `Cargo.toml`,
+  commit, and tag `v0.3.0`. Everyone on Stable, and everyone on Beta, is offered it. Then merge `main` back
+  into `beta` so the branches do not drift.
+- A hotfix for stable goes on a branch from `main`, is tagged `v0.2.1`, and is merged into `beta` as well.
+
 ## What a release contains
 
 | Asset | Used by |
@@ -41,9 +73,11 @@ Where the repository lives is set in two places: `REPO` in `crates/mm-update/src
 
 ## How updating works
 
-- The app and `marsmelo update` read `https://api.github.com/repos/<repo>/releases/latest`
-  (override with `MARSMELO_UPDATE_URL`). Drafts and prereleases are never offered.
-- Checks run at launch and every 6 hours (15 minutes after a failure), use an ETag, and stay quiet offline.
+- On Stable, the app and `marsmelo update` read `https://api.github.com/repos/<repo>/releases/latest`
+  (override with `MARSMELO_UPDATE_URL`); drafts and prereleases are never offered. On Beta they read
+  `https://api.github.com/repos/<repo>/releases?per_page=20` (override with `MARSMELO_UPDATE_LIST_URL`), skip
+  drafts and take the highest version. See [Channels and branches](#channels-and-branches).
+- Checks run at launch and every 6 hours (15 minutes after a failure), use an ETag (kept per channel), and stay quiet offline.
   State lives in `<data folder>/update.json` (skipped version, last check, last result).
 - The zip is downloaded, its SHA-256 compared with `SHA256SUMS`, unpacked, checked (it must be a
   Marsmelo app of the release's version), and swapped in: the old app is renamed to
@@ -91,5 +125,6 @@ Android refuses updates signed with a different key.
 
 ## Not verified
 
-The workflows have not been run. Expect to fix small things on the first tag (runner Xcode
+The workflows have not been run, and no real GitHub release (stable or prerelease) has been read by the updater yet; the
+channel logic is tested against a local mock of the API only. Expect to fix small things on the first tag (runner Xcode
 version vs. the Swift sidecar's macOS 26 APIs, the Intel cross-build, Android build paths).

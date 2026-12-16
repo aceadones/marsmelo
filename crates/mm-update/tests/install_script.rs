@@ -25,6 +25,33 @@ impl Fixture {
     fn bin(&self) -> PathBuf {
         self.root.join("bin")
     }
+    /// A fake GitHub "list releases" answer: (tag, draft, prerelease), newest first as GitHub sends it.
+    fn write_list(&self, entries: &[(&str, bool, bool)]) -> PathBuf {
+        let items: Vec<String> = entries
+            .iter()
+            .map(|(t, d, p)| {
+                format!(
+                    "{{\n  \"url\": \"x\",\n  \"tag_name\": \"{t}\",\n  \"name\": \"{t}\",\n  \"draft\": {d},\n  \"prerelease\": {p},\n  \"assets\": [{{\"name\": \"SHA256SUMS\"}}]\n}}"
+                )
+            })
+            .collect();
+        let path = self.root.join("list.json");
+        std::fs::write(&path, format!("[{}]", items.join(","))).unwrap();
+        path
+    }
+    fn run_env(&self, args: &[&str], list: &Path) -> Output {
+        Command::new("/bin/sh")
+            .arg(script())
+            .args(args)
+            .env("MARSMELO_DL_BASE", format!("file://{}", self.dl().display()))
+            .env("MARSMELO_LIST_URL", format!("file://{}", list.display()))
+            .env("MARSMELO_APP_DIR", self.apps())
+            .env("MARSMELO_BIN_DIR", self.bin())
+            .env("MARSMELO_NO_TTY", "1")
+            .env("TMPDIR", &self.root)
+            .output()
+            .unwrap()
+    }
     fn run(&self, args: &[&str]) -> Output {
         Command::new("/bin/sh")
             .arg(script())
@@ -41,17 +68,29 @@ impl Fixture {
 
 /// A release folder for `v0.2.0` with a real zip of a fake app and a tarball with a fake CLI.
 fn fixture(good_sum: bool, marker: &str) -> Fixture {
+    fixture_tags(good_sum, marker, &["v0.2.0"])
+}
+
+/// Same, with one release folder per tag (all the same fake app).
+fn fixture_tags(good_sum: bool, marker: &str, tags: &[&str]) -> Fixture {
     let t = tempfile::tempdir().unwrap();
     let root = t.path().canonicalize().unwrap();
-    let rel = root.join("dl/v0.2.0");
+    for tag in tags {
+        make_release(&root, tag, good_sum, marker);
+    }
+    Fixture { _t: t, root }
+}
+
+fn make_release(root: &Path, tag: &str, good_sum: bool, marker: &str) {
+    let rel = root.join(format!("dl/{tag}"));
     std::fs::create_dir_all(&rel).unwrap();
     let app = root.join("built/Marsmelo.app");
     std::fs::create_dir_all(app.join("Contents/MacOS")).unwrap();
     std::fs::write(app.join("Contents/MacOS/marker"), marker).unwrap();
-    let zip = rel.join("Marsmelo-v0.2.0-macos-arm64.app.zip");
+    let zip = rel.join(format!("Marsmelo-{tag}-macos-arm64.app.zip"));
     assert!(Command::new("/usr/bin/ditto").args(["-c", "-k", "--keepParent"]).arg(&app).arg(&zip).status().unwrap().success());
     std::fs::write(root.join("built/marsmelo"), "#!/bin/sh\necho marsmelo 0.2.0\n").unwrap();
-    let tgz = rel.join("marsmelo-cli-v0.2.0-macos-arm64.tar.gz");
+    let tgz = rel.join(format!("marsmelo-cli-{tag}-macos-arm64.tar.gz"));
     assert!(Command::new("/usr/bin/tar").arg("-czf").arg(&tgz).arg("-C").arg(root.join("built")).arg("marsmelo").status().unwrap().success());
     let sums = [&zip, &tgz]
         .iter()
@@ -61,7 +100,6 @@ fn fixture(good_sum: bool, marker: &str) -> Fixture {
         })
         .collect::<String>();
     std::fs::write(rel.join("SHA256SUMS"), sums).unwrap();
-    Fixture { _t: t, root }
 }
 
 fn text(o: &Output) -> String {
@@ -150,4 +188,50 @@ fn bad_options_and_missing_release_fail_clearly() {
     assert!(!o.status.success() && text(&o).contains("needs a value"));
     let o = f.run(&["--version", "v9.9.9", "--dry-run"]);
     assert!(!o.status.success() && text(&o).contains("Could not download"), "{}", text(&o));
+}
+
+#[test]
+fn channel_beta_installs_the_newest_release_by_version_and_skips_drafts() {
+    if !arm64() {
+        return;
+    }
+    let f = fixture_tags(true, "new", &["v0.2.0", "v0.3.0-beta.2", "v0.3.0-beta.10"]);
+    let list = f.write_list(&[
+        ("v0.4.0", true, false), // draft: skipped even though it is the highest
+        ("v0.3.0-beta.2", false, true),
+        ("v0.3.0-beta.10", false, true),
+        ("v0.2.0", false, false),
+    ]);
+    let o = f.run_env(&["--channel", "beta", "--dry-run"], &list);
+    assert!(o.status.success(), "{}", text(&o));
+    let t = text(&o);
+    assert!(t.contains("Marsmelo v0.3.0-beta.10 for arm64"), "{t}");
+    assert!(t.contains("SHA-256 ok: Marsmelo-v0.3.0-beta.10-macos-arm64.app.zip"), "{t}");
+    assert!(!f.apps().join("Marsmelo.app").exists(), "dry run installs nothing");
+}
+
+#[test]
+fn channel_beta_prefers_a_newer_stable_and_stable_stays_the_default() {
+    if !arm64() {
+        return;
+    }
+    let f = fixture_tags(true, "new", &["v0.2.0", "v0.3.0-beta.4", "v0.3.0"]);
+    let list = f.write_list(&[("v0.3.0-beta.4", false, true), ("v0.3.0", false, false), ("v0.2.0", false, false)]);
+    let o = f.run_env(&["--channel=beta", "--dry-run"], &list);
+    assert!(text(&o).contains("Marsmelo v0.3.0 for arm64"), "{}", text(&o));
+    // --channel stable does not read the list at all: with no redirect available it asks the latest URL.
+    let o = f.run_env(&["--channel", "stable", "--version", "v0.2.0", "--dry-run"], &list);
+    assert!(text(&o).contains("Marsmelo v0.2.0 for arm64"), "{}", text(&o));
+}
+
+#[test]
+fn bad_channel_fails_clearly() {
+    let f = fixture(true, "new");
+    let o = f.run(&["--channel", "nightly"]);
+    assert!(!o.status.success() && text(&o).contains("Unknown channel"), "{}", text(&o));
+    let o = f.run(&["--channel"]);
+    assert!(!o.status.success() && text(&o).contains("needs a value"), "{}", text(&o));
+    let list = f.write_list(&[("v0.4.0", true, false)]);
+    let o = f.run_env(&["--channel", "beta", "--dry-run"], &list);
+    assert!(!o.status.success() && text(&o).contains("No release found"), "{}", text(&o));
 }

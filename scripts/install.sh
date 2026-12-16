@@ -3,6 +3,7 @@
 #
 #   curl -fsSL https://github.com/nextlayerlabs/marsmelo/releases/latest/download/install.sh | sh
 #   curl -fsSL <url>/install.sh | sh -s -- --version v0.2.0
+#   curl -fsSL <url>/install.sh | sh -s -- --channel beta     # the newest prerelease (or newer stable)
 #
 # No sudo. Downloads the latest GitHub release, checks its SHA-256 against SHA256SUMS, installs the
 # app to /Applications (or ~/Applications when that is not writable) and the `marsmelo` command to
@@ -10,6 +11,7 @@
 #
 # Options:
 #   --version vX.Y.Z   install that release instead of the latest
+#   --channel stable|beta  stable (default) = latest release; beta = newest by version, prereleases included
 #   --from-source      build and install from source (the old flow)
 #   --yes, -y          do not ask before replacing an existing app
 #   --dry-run          download and verify into a temp folder, install nothing
@@ -19,6 +21,8 @@
 #   MARSMELO_REPO          owner/repo on GitHub            (default nextlayerlabs/marsmelo)
 #   MARSMELO_DL_BASE       where release assets live       (default https://github.com/<repo>/releases/download)
 #   MARSMELO_LATEST_URL    URL that redirects to the latest tag
+#   MARSMELO_LIST_URL      GitHub "list releases" API URL, read by --channel beta
+#                          (default https://api.github.com/repos/<repo>/releases?per_page=20)
 #   MARSMELO_APP_DIR       where Marsmelo.app goes         (default /Applications, else ~/Applications)
 #   MARSMELO_BIN_DIR       where the command goes          (default ~/.local/bin)
 #   MARSMELO_NO_TTY=1      never ask on the terminal (answers "no" unless --yes)
@@ -31,6 +35,7 @@ set -eu
 REPO="${MARSMELO_REPO:-nextlayerlabs/marsmelo}"
 DL_BASE="${MARSMELO_DL_BASE:-https://github.com/$REPO/releases/download}"
 LATEST_URL="${MARSMELO_LATEST_URL:-https://github.com/$REPO/releases/latest}"
+LIST_URL="${MARSMELO_LIST_URL:-https://api.github.com/repos/$REPO/releases?per_page=20}"
 APP_NAME="Marsmelo.app"
 CERT_NAME="Marsmelo Local"
 
@@ -46,6 +51,8 @@ usage() {
 Marsmelo installer: curl -fsSL <url>/install.sh | sh -s -- [options]
 
   --version vX.Y.Z   install that release instead of the latest
+  --channel beta     install the newest release by version, prereleases included
+                     (--channel stable is the default: the latest release)
   --from-source      build and install from source (needs Xcode tools and Rust)
   --yes, -y          do not ask before replacing an existing app
   --dry-run          download and verify into a temp folder, install nothing
@@ -86,9 +93,52 @@ fetch() { # fetch <url> <file>
   curl -fsSL --retry 2 --connect-timeout 15 -o "$2" "$1" || die "Could not download $1"
 }
 
+# Newest tag by semantic version among the non-draft releases in the list API's JSON on stdin.
+# 0.3.0-beta.2 < 0.3.0-beta.10 < 0.3.0, as in the app.
+newest_tag() {
+  tr -d '\n' | grep -oE '"(tag_name|draft)": *("[^"]*"|true|false)' | awk '
+    function cmp(a, b,   pa, pb, na, nb, i, x, y, ia, ib) {
+      # a and b look like 1.2.3 or 1.2.3-beta.4 (leading v already removed)
+      ia = index(a, "-"); ib = index(b, "-")
+      pa = ia ? substr(a, ia + 1) : ""; pb = ib ? substr(b, ib + 1) : ""
+      a = ia ? substr(a, 1, ia - 1) : a; b = ib ? substr(b, 1, ib - 1) : b
+      na = split(a, x, "."); nb = split(b, y, ".")
+      for (i = 1; i <= 3; i++) { if (x[i] + 0 != y[i] + 0) return (x[i] + 0 > y[i] + 0) ? 1 : -1 }
+      if (pa == pb) return 0
+      if (pa == "") return 1
+      if (pb == "") return -1
+      na = split(pa, x, "."); nb = split(pb, y, ".")
+      for (i = 1; i <= na && i <= nb; i++) {
+        if (x[i] == y[i]) continue
+        if (x[i] ~ /^[0-9]+$/ && y[i] ~ /^[0-9]+$/) return (x[i] + 0 > y[i] + 0) ? 1 : -1
+        if (x[i] ~ /^[0-9]+$/) return -1
+        if (y[i] ~ /^[0-9]+$/) return 1
+        return (x[i] > y[i]) ? 1 : -1
+      }
+      return (na > nb) ? 1 : (na < nb) ? -1 : 0
+    }
+    /^"tag_name"/ { t = $0; sub(/^"tag_name": *"/, "", t); sub(/"$/, "", t); next }
+    /^"draft"/ {
+      if ($0 !~ /true/ && t ~ /^v?[0-9]+\.[0-9]+\.[0-9]+/) {
+        v = t; sub(/^v/, "", v)
+        if (best == "" || cmp(v, bestv) > 0) { best = t; bestv = v }
+      }
+      t = ""
+    }
+    END { if (best != "") print best }'
+}
+
 resolve_tag() {
   if [ -n "$WANT_VERSION" ]; then
     case "$WANT_VERSION" in v*) echo "$WANT_VERSION" ;; *) echo "v$WANT_VERSION" ;; esac
+    return
+  fi
+  if [ "$CHANNEL" = beta ]; then
+    json="$(curl -fsSL --connect-timeout 15 -H 'Accept: application/vnd.github+json' "$LIST_URL")" ||
+      die "Could not read the release list at $LIST_URL (offline, rate limited, or no release has been published yet)."
+    tag="$(printf '%s' "$json" | newest_tag)"
+    [ -n "$tag" ] || die "No release found for the beta channel."
+    echo "$tag"
     return
   fi
   # /releases/latest redirects to /releases/tag/<tag>; this needs no API call or rate limit.
@@ -232,6 +282,8 @@ from_source() {
     rm -rf "$ROOT"
     if [ -n "$WANT_VERSION" ]; then
       git clone --depth 1 --branch "$(resolve_tag)" "https://github.com/$REPO.git" "$ROOT"
+    elif [ "$CHANNEL" = beta ]; then
+      git clone --depth 1 --branch beta "https://github.com/$REPO.git" "$ROOT"
     else
       git clone --depth 1 "https://github.com/$REPO.git" "$ROOT"
     fi
@@ -317,6 +369,7 @@ main() {
   DRY_RUN=0
   FROM_SOURCE=0
   WANT_VERSION=""
+  CHANNEL=stable
   while [ $# -gt 0 ]; do
     case "$1" in
       --yes | -y) YES=1 ;;
@@ -328,6 +381,12 @@ main() {
         shift
         ;;
       --version=*) WANT_VERSION="${1#--version=}" ;;
+      --channel)
+        [ $# -ge 2 ] || die "--channel needs a value: stable or beta"
+        CHANNEL="$2"
+        shift
+        ;;
+      --channel=*) CHANNEL="${1#--channel=}" ;;
       --help | -h)
         usage
         exit 0
@@ -336,6 +395,7 @@ main() {
     esac
     shift
   done
+  case "$CHANNEL" in stable | beta) ;; *) die "Unknown channel: $CHANNEL (use stable or beta)" ;; esac
   if [ "$FROM_SOURCE" = 1 ]; then from_source; else install_release; fi
 }
 

@@ -26,11 +26,99 @@ pub struct Release {
     pub url: String,
     pub published_at: String,
     pub assets: Vec<Asset>,
+    /// GitHub marks it a prerelease, or its version has a suffix like `-beta.1`.
+    #[serde(default)]
+    pub prerelease: bool,
 }
 
 impl Release {
     pub fn semver(&self) -> Result<Version> {
         parse_version(&self.version)
+    }
+}
+
+/// Which stream of releases to follow.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Channel {
+    /// The newest release by version, prereleases included.
+    Beta,
+    /// Tested releases: the latest non-prerelease. Also what an unknown saved value means.
+    #[default]
+    #[serde(other)]
+    Stable,
+}
+
+impl Channel {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Channel::Stable => "stable",
+            Channel::Beta => "beta",
+        }
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            Channel::Stable => "Stable",
+            Channel::Beta => "Beta",
+        }
+    }
+}
+
+impl std::str::FromStr for Channel {
+    type Err = String;
+    fn from_str(s: &str) -> Result<Self, String> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "stable" => Ok(Channel::Stable),
+            "beta" => Ok(Channel::Beta),
+            other => Err(format!("unknown channel \"{other}\" (use stable or beta)")),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct RawAsset {
+    name: String,
+    browser_download_url: String,
+    #[serde(default)]
+    size: u64,
+}
+
+#[derive(Deserialize)]
+struct Raw {
+    tag_name: String,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    body: Option<String>,
+    #[serde(default)]
+    html_url: Option<String>,
+    #[serde(default)]
+    published_at: Option<String>,
+    #[serde(default)]
+    draft: bool,
+    #[serde(default)]
+    prerelease: bool,
+    #[serde(default)]
+    assets: Vec<RawAsset>,
+}
+
+impl Raw {
+    fn into_release(self) -> Result<Release> {
+        let v = parse_version(&self.tag_name)?;
+        Ok(Release {
+            version: v.to_string(),
+            name: self.name.filter(|n| !n.is_empty()).unwrap_or_else(|| self.tag_name.clone()),
+            tag: self.tag_name,
+            body: self.body.unwrap_or_default(),
+            url: self.html_url.unwrap_or_default(),
+            published_at: self.published_at.unwrap_or_default(),
+            prerelease: self.prerelease || !v.pre.is_empty(),
+            assets: self
+                .assets
+                .into_iter()
+                .map(|a| Asset { name: a.name, url: a.browser_download_url, size: a.size })
+                .collect(),
+        })
     }
 }
 
@@ -50,51 +138,35 @@ pub fn is_newer(latest: &str, current: &str) -> bool {
 }
 
 /// Parse the body of `GET /repos/<owner>/<repo>/releases/latest`.
-/// Drafts and prereleases are refused: they are never offered.
+/// Drafts and prereleases are refused: the Stable channel never offers them.
 pub fn parse_release(json: &str) -> Result<Release> {
-    #[derive(Deserialize)]
-    struct RawAsset {
-        name: String,
-        browser_download_url: String,
-        #[serde(default)]
-        size: u64,
-    }
-    #[derive(Deserialize)]
-    struct Raw {
-        tag_name: String,
-        #[serde(default)]
-        name: Option<String>,
-        #[serde(default)]
-        body: Option<String>,
-        #[serde(default)]
-        html_url: Option<String>,
-        #[serde(default)]
-        published_at: Option<String>,
-        #[serde(default)]
-        draft: bool,
-        #[serde(default)]
-        prerelease: bool,
-        #[serde(default)]
-        assets: Vec<RawAsset>,
-    }
     let raw: Raw = serde_json::from_str(json).context("not a GitHub release")?;
     if raw.draft || raw.prerelease {
         bail!("the latest release is a draft or prerelease");
     }
-    let v = parse_version(&raw.tag_name)?;
-    Ok(Release {
-        version: v.to_string(),
-        name: raw.name.filter(|n| !n.is_empty()).unwrap_or_else(|| raw.tag_name.clone()),
-        tag: raw.tag_name,
-        body: raw.body.unwrap_or_default(),
-        url: raw.html_url.unwrap_or_default(),
-        published_at: raw.published_at.unwrap_or_default(),
-        assets: raw
-            .assets
-            .into_iter()
-            .map(|a| Asset { name: a.name, url: a.browser_download_url, size: a.size })
-            .collect(),
-    })
+    let rel = raw.into_release()?;
+    if rel.prerelease {
+        bail!("the latest release is a draft or prerelease");
+    }
+    Ok(rel)
+}
+
+/// Parse `GET /repos/<owner>/<repo>/releases`: drafts are skipped, and so are entries whose tag
+/// is not a version number. Prereleases are kept.
+pub fn parse_release_list(json: &str) -> Result<Vec<Release>> {
+    let raws: Vec<Raw> = serde_json::from_str(json).context("not a list of GitHub releases")?;
+    Ok(raws.into_iter().filter(|r| !r.draft).filter_map(|r| r.into_release().ok()).collect())
+}
+
+/// The release a channel should follow. Stable: the newest non-prerelease. Beta: the newest of all,
+/// so a stable release newer than every beta wins, and `0.3.0-beta.10 > 0.3.0-beta.2`, `0.3.0 > 0.3.0-beta.N`.
+pub fn pick_for_channel(releases: &[Release], channel: Channel) -> Option<Release> {
+    releases
+        .iter()
+        .filter(|r| channel == Channel::Beta || !r.prerelease)
+        .filter_map(|r| r.semver().ok().map(|v| (v, r)))
+        .max_by(|a, b| a.0.cmp(&b.0))
+        .map(|(_, r)| r.clone())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -161,6 +233,7 @@ mod tests {
             body: String::new(),
             url: String::new(),
             published_at: String::new(),
+            prerelease: false,
             assets: names
                 .iter()
                 .map(|n| Asset { name: (*n).into(), url: format!("http://x/{n}"), size: 1 })
@@ -218,5 +291,60 @@ mod tests {
         assert!(parse_release(&ok.replace("\"prerelease\":false", "\"prerelease\":true")).is_err());
         assert!(parse_release("{\"message\":\"Not Found\"}").is_err());
         assert!(parse_release("nope").is_err());
+        // A tag with a suffix is a prerelease even if GitHub forgot to say so.
+        assert!(parse_release(&ok.replace("v0.3.1", "v0.4.0-beta.1")).is_err());
+    }
+
+    fn r(tag: &str, pre: bool) -> Release {
+        let mut x = rel(&[]);
+        x.tag = tag.into();
+        x.version = tag.trim_start_matches('v').into();
+        x.prerelease = pre;
+        x
+    }
+
+    #[test]
+    fn prerelease_ordering() {
+        assert!(is_newer("0.3.0-beta.10", "0.3.0-beta.2"), "numeric, not lexical");
+        assert!(!is_newer("0.3.0-beta.2", "0.3.0-beta.10"));
+        assert!(is_newer("0.3.0", "0.3.0-beta.10"), "final outranks its betas");
+        assert!(!is_newer("0.3.0-beta.1", "0.3.0"));
+        assert!(is_newer("0.3.0-beta.1", "0.2.9"));
+        assert!(is_newer("0.3.0-rc.1", "0.3.0-beta.9"));
+    }
+
+    #[test]
+    fn channel_selection() {
+        let all = vec![r("v0.2.0", false), r("v0.3.0-beta.2", true), r("v0.3.0-beta.10", true), r("v0.2.1", false)];
+        assert_eq!(pick_for_channel(&all, Channel::Stable).unwrap().tag, "v0.2.1");
+        assert_eq!(pick_for_channel(&all, Channel::Beta).unwrap().tag, "v0.3.0-beta.10");
+        // A newer stable beats older betas on Beta.
+        let mut more = all.clone();
+        more.push(r("v0.3.0", false));
+        assert_eq!(pick_for_channel(&more, Channel::Beta).unwrap().tag, "v0.3.0");
+        assert_eq!(pick_for_channel(&more, Channel::Stable).unwrap().tag, "v0.3.0");
+        assert!(pick_for_channel(&[r("v0.3.0-beta.1", true)], Channel::Stable).is_none());
+        assert!(pick_for_channel(&[], Channel::Beta).is_none());
+    }
+
+    #[test]
+    fn parses_a_release_list_skipping_drafts() {
+        let j = r#"[
+          {"tag_name":"v0.4.0","draft":true,"prerelease":false,"assets":[]},
+          {"tag_name":"v0.3.0-beta.1","draft":false,"prerelease":true,"assets":[]},
+          {"tag_name":"nightly","draft":false,"prerelease":true,"assets":[]},
+          {"tag_name":"v0.2.0","draft":false,"prerelease":false,"assets":[]}]"#;
+        let l = parse_release_list(j).unwrap();
+        assert_eq!(l.iter().map(|x| x.tag.as_str()).collect::<Vec<_>>(), ["v0.3.0-beta.1", "v0.2.0"]);
+        assert!(l[0].prerelease && !l[1].prerelease);
+        assert!(parse_release_list("{}").is_err());
+    }
+
+    #[test]
+    fn channel_names() {
+        assert_eq!("Beta".parse::<Channel>().unwrap(), Channel::Beta);
+        assert!("nightly".parse::<Channel>().is_err());
+        assert_eq!(serde_json::to_string(&Channel::Beta).unwrap(), "\"beta\"");
+        assert_eq!(Channel::default(), Channel::Stable);
     }
 }

@@ -71,7 +71,7 @@ function paintPill(){
   const show=!!(status&&status.update_available&&!status.skipped&&status.latest);
   for(const id of ['upd-pill','upd-pill-top']){
     const p=$('#'+id);if(!p)continue;p.hidden=!show;
-    if(show)p.innerHTML=`<span class="upd-dot"></span>Update available · v${esc(status.latest.version)}`;
+    if(show)p.innerHTML=`<span class="upd-dot"></span>${status.latest.prerelease?'Update':'Update available'} · v${esc(status.latest.version)}${status.latest.prerelease?'<span class="upd-tag">Beta</span>':''}`;
   }
 }
 
@@ -91,12 +91,12 @@ function paintSheet(){
   if(!r||!s.update_available){
     const off=s&&s.offline;
     sheet(`<div class="modal-h">${off?'Could not check for updates':'You are up to date'}</div>
-      <div class="modal-b"><p>${off?'GitHub could not be reached. Marsmelo will try again later.':`Marsmelo ${esc(s?s.current:'')} is the latest version.`}</p></div>
+      <div class="modal-b"><p>${off?'GitHub could not be reached. Marsmelo will try again later.':`Marsmelo ${esc(s?s.current:'')} is the latest ${s&&s.channel==='beta'?'beta':'stable'} version.`}</p>${s&&s.note?`<p class="upd-note">${esc(s.note)}</p>`:''}</div>
       <div class="modal-f"><span class="sp"></span><button class="btn primary" id="u-close">OK</button></div>`);
     $('#u-close').onclick=close;return;
   }
   const running=phase!==null;
-  const m=sheet(`<div class="modal-h">Marsmelo ${esc(r.version)} is available</div>
+  const m=sheet(`<div class="modal-h">Marsmelo ${esc(r.version)} is available${r.prerelease?' <span class="upd-tag">Beta</span>':''}</div>
     <div class="upd-sub">You have ${esc(s.current)}${r.published_at?' · released '+esc(fmtDate(r.published_at)):''}</div>
     <div class="modal-b upd-notes md">${renderMarkdown(r.body)}</div>
     <div class="upd-prog" id="u-prog" ${running?'':'hidden'}>
@@ -171,6 +171,8 @@ async function init(){
   T.event.listen('update-progress',e=>{phase=e.payload;paintProgress();});
   T.event.listen('update-open',()=>openSheet());
 }
-window.MMUpdate={openSheet,renderMarkdown};
+/* Ask GitHub again (after the channel changed) and repaint the pill. */
+async function refresh(){try{status=await inv('update_status',{check:true});paintPill();if(root&&!busy)paintSheet();}catch(_){}return status;}
+window.MMUpdate={openSheet,renderMarkdown,refresh};
 if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',init);else init();
 })();

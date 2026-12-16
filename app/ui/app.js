@@ -13,6 +13,7 @@ const P={
   chat:'<path d="M3 4.5A1.5 1.5 0 0 1 4.5 3h7A1.5 1.5 0 0 1 13 4.5v5a1.5 1.5 0 0 1-1.5 1.5H7.2L4 13.3V11a1.5 1.5 0 0 1-1-1.4z"/>',
   clock:'<circle cx="8" cy="8" r="5.5"/><path d="M8 5v3.2l2.1 1.3"/>',
   layers:'<path d="M8 2.5 13.5 5 8 7.5 2.5 5z"/><path d="m2.5 8 5.5 2.5L13.5 8M2.5 11 8 13.5 13.5 11"/>',
+  cloud:'<path d="M5 12.5h6.2a2.8 2.8 0 0 0 .5-5.55A3.7 3.7 0 0 0 4.6 6.4 3.05 3.05 0 0 0 5 12.5z"/>',
   plug:'<path d="M6 2.5v3M10 2.5v3M4.5 5.5h7V8a3.5 3.5 0 0 1-7 0zM8 11.5v2"/>',
   chart:'<path d="M3.5 13V8.5M8 13V3M12.5 13V6"/>',
   sliders:'<path d="M2.5 5h6M12 5h1.5M2.5 11H4M7.5 11h6"/><circle cx="10" cy="5" r="1.6"/><circle cx="5.7" cy="11" r="1.6"/>',
@@ -51,8 +52,8 @@ const provName=p=>({claude:'Claude',codex:'Codex',openrouter:'OpenRouter'}[p]||c
 
 /* ---------- state ---------- */
 const S={drafts:{},st:null,settings:{},chats:[],page:'home',chatId:null,msgs:[],R:null,pending:false,collapsed:false,tok:0};
-const PAGES=[['home','Chats','chat'],['routines','Routines','clock'],['memory','Memory','layers'],['connectors','Connectors','plug'],['usage','Usage','chart'],['settings','Settings','sliders']];
-const TITLES={routines:'Routines',memory:'Memory',connectors:'Connectors',usage:'Usage',settings:'Settings'};
+const PAGES=[['home','Chats','chat'],['routines','Routines','clock'],['memory','Memory','layers'],['connectors','Connectors','plug'],['bots','Bots','cloud','Soon'],['usage','Usage','chart'],['settings','Settings','sliders']];
+const TITLES={routines:'Routines',memory:'Memory',connectors:'Connectors',bots:'Bots',usage:'Usage',settings:'Settings'};
 const view=$('#view');
 
 /* ---------- toast / modal ---------- */
@@ -88,7 +89,7 @@ async function refreshState(){
 
 /* ---------- sidebar ---------- */
 function renderNav(){
-  $('#nav').innerHTML=PAGES.map(([p,l,i])=>`<button data-act="nav" data-p="${p}" class="${S.page===p&&(p!=='home'||S.chatId==null)?'on':''}">${ic(i)}${l}</button>`).join('');
+  $('#nav').innerHTML=PAGES.map(([p,l,i,tag])=>`<button data-act="nav" data-p="${p}" class="${S.page===p&&(p!=='home'||S.chatId==null)?'on':''}">${ic(i)}${l}${tag?`<span class="soon-tag">${tag}</span>`:''}</button>`).join('');
 }
 function renderChats(){
   const el=$('#chats');
@@ -113,7 +114,7 @@ async function renderMain(){
   const tok=++S.tok;setTitle();clearInterval(pollT);
   view.style.overflow=(S.page==='home'&&hasThread())?'hidden':'';
   view.scrollTop=0;
-  const fn={home:pHome,routines:pRoutines,memory:pMemory,connectors:pConnectors,usage:pUsage,settings:pSettings}[S.page];
+  const fn={home:pHome,routines:pRoutines,memory:pMemory,connectors:pConnectors,bots:pBots,usage:pUsage,settings:pSettings}[S.page];
   const html=await fn(tok);
   if(tok!==S.tok||html==null)return;
   if(typeof html==='string')view.innerHTML=html;
@@ -462,6 +463,24 @@ async function pUsage(){
   <h2>Recent runs</h2><div class="card" style="overflow:hidden">${runs.length?`<table class="table"><tr><th>Task</th><th>Status</th><th>Model</th><th class="n">Steps</th><th class="n">Cost</th><th>When</th></tr>${runs.slice(0,25).map(r=>`<tr><td class="tx" title="${esc(r.task)}">${esc(r.task)}</td><td><span class="badge ${r.status==='done'||r.status==='answered'?'ok':r.status==='failed'||r.status==='gave_up'?'bad':r.status==='interrupted'?'warn':''}" ${r.status==='interrupted'?'title="Marsmelo closed or crashed while this was running"':''}>${esc(r.status==='interrupted'?'Interrupted':String(r.status).replace('_',' '))}</span></td><td class="tx" style="max-width:160px;color:var(--text-2)">${esc((r.model||'').replace(/^.*\//,''))}</td><td class="n">${r.steps}</td><td class="n">${money(r.cost_usd)}</td><td>${esc(ago(r.started_at))}</td></tr>`).join('')}</table>`:`<div class="empty"><b>No runs yet</b></div>`}</div></div>`;
 }
 
+/* ---------- bots (coming-soon teaser: nothing here works, on purpose) ---------- */
+const CLOUD='<rect x="14" y="60" width="152" height="38" rx="19"/><circle cx="58" cy="58" r="28"/><circle cx="98" cy="44" r="36"/><circle cx="134" cy="62" r="24"/>';
+async function pBots(){
+  const cards=[['Inbox bot','Triages your mail every morning.'],['Research bot','Watches topics and sends a daily brief.'],['Social bot','Drafts and queues your posts.']];
+  return `<div class="page bots">
+  <div class="bots-sky" aria-hidden="true">
+    <svg class="cl c1" viewBox="0 0 180 110">${CLOUD}</svg><svg class="cl c2" viewBox="0 0 180 110">${CLOUD}</svg>
+    <svg class="cl c3" viewBox="0 0 180 110">${CLOUD}</svg><svg class="cl c4" viewBox="0 0 180 110">${CLOUD}</svg>
+  </div>
+  <div class="bots-in">
+    <svg class="bots-mark" viewBox="0 0 180 110" aria-hidden="true">${CLOUD}</svg>
+    <h1>Bots <span class="soon-tag lg">Soon</span></h1>
+    <p class="sub">Always-on helpers that work in the background — coming soon.</p>
+    <div class="bots-grid">${cards.map(([t,d])=>`<div class="bot-card" aria-disabled="true" inert><span class="soon-tag">Soon</span><div class="bc-ic">${ic('cloud')}</div><b>${t}</b><p>${d}</p></div>`).join('')}</div>
+    <div class="bots-cta"><p>Bots will arrive first on the Beta channel.</p><button class="btn primary" data-act="bots-beta">Get it first on Beta</button></div>
+  </div></div>`;
+}
+
 /* ---------- settings ---------- */
 const sw=(k,on)=>`<label class="switch"><input type="checkbox" data-s="${k}" ${on?'checked':''}><i></i></label>`;
 const seg=(k,opts,cur)=>`<div class="seg" data-seg="${k}">${opts.map(([v,l])=>`<button data-v="${v}" class="${cur===v?'on':''}">${l}</button>`).join('')}</div>`;
@@ -469,6 +488,9 @@ const row=(t,sub,ctl,col)=>`<div class="row ${col?'col':''}"><div class="lbl"><b
 async function pSettings(){
   await refreshState();
   const s=S.settings,st=S.st||{},p=st.permissions||{};
+  const ch=s.update_channel==='beta'?'beta':'stable',chLabel=ch==='beta'?'Beta':'Stable';
+  const us=await _inv('update_status',{check:false}).catch(()=>null);
+  const chanNote=ch==='beta'||(us&&us.note)?`<div class="row col chan-note">${ch==='beta'?'<p>You’re on the <b>Beta</b> channel. You’ll be offered prerelease builds, which can be rough around the edges. You can switch back any time; switching back never installs an older version.</p>':''}${us&&us.note?`<p>${esc(us.note)}</p>`:''}</div>`:'';
   const perm=(ok,label,sub,key,pane)=>row(label,sub,`<span class="badge ${ok?'ok':'warn'}">${ok?'Granted':'Needed'}</span>${ok?'':`<button class="btn sm primary" data-act="perm-grant">Grant</button>`}<button class="btn sm" data-act="perm-open" data-pane="${pane}">Open Settings</button>`);
   const agents=(st.agents||[]).map(a=>row(a.kind==='codex'?'Codex':'Claude Code',`${esc(a.path)}`,`<span class="badge">${esc(a.version||'')}</span><span class="badge ${a.signed_in?'ok':'warn'}">${a.signed_in?'Signed in':'Not signed in'}</span>`)).join('')||row('No agents found','Install Codex or Claude Code to let Marsmelo delegate coding work to them.','');
   return `<div class="page"><h1>Settings</h1><p class="sub">Changes save automatically.</p>
@@ -507,15 +529,25 @@ async function pSettings(){
     ${row('Microphone','Marsmelo asks the first time you use voice. Speech is transcribed on this Mac.',`<button class="btn sm" data-act="perm-open" data-pane="mic">Open Settings</button>`)}
   </div>
   <h2>Appearance</h2><div class="card rows">${row('Theme','',seg('theme',[['system','System'],['light','Light'],['dark','Dark']],s.theme||'system'))}</div>
-  <h2>About</h2><div class="card rows">${row('Marsmelo',`Version ${esc(st.version||'')}`,'')}${row('Check for updates','Looks at GitHub Releases when Marsmelo opens and every 6 hours. Updates never install while a task is running.',sw('auto_check_updates',s.auto_check_updates!==false)+`<button class="btn sm" data-act="upd-check">Check now</button>`)}${row('Data folder',`<span class="mono sel">${esc(st.data_dir||'')}</span>`,`<button class="btn sm" data-act="reveal-data">Show in Finder</button>`)}</div></div>`;
+  <h2>About</h2><div class="card rows">${row('Marsmelo',`<span class="sel">v${esc(st.version||'')} · ${chLabel}</span>`,'')}${row('Release channel','<b class="chan-line">Stable</b>: tested releases. <b class="chan-line">Beta</b>: new features first, may have rough edges.',seg('update_channel',[['stable','Stable'],['beta','Beta']],ch))}${chanNote}${row('Check for updates','Looks at GitHub Releases when Marsmelo opens and every 6 hours. Updates never install while a task is running.',sw('auto_check_updates',s.auto_check_updates!==false)+`<button class="btn sm" data-act="upd-check">Check now</button>`)}${row('Data folder',`<span class="mono sel">${esc(st.data_dir||'')}</span>`,`<button class="btn sm" data-act="reveal-data">Show in Finder</button>`)}</div></div>`;
 }
 AFTER.settings=tok=>{
+  if(S.hlChannel){S.hlChannel=false;const r=$('[data-seg="update_channel"]');const row=r&&r.closest('.row');
+    if(row){row.scrollIntoView({block:'center',behavior:'smooth'});row.classList.add('flash');setTimeout(()=>row.classList.remove('flash'),2600);}}
   inv('voices').then(l=>{const sel=$('#voice-sel');if(!sel||l===ERR||!Array.isArray(l))return;const cur=S.settings.speech_voice||'';
     sel.innerHTML='<option value="">System default</option>'+l.map(v=>`<option value="${esc(v.name)}" ${v.name===cur?'selected':''}>${esc(v.name)} · ${esc(v.locale)}</option>`).join('');
     if(cur&&!l.some(v=>v.name===cur))sel.insertAdjacentHTML('beforeend',`<option value="${esc(cur)}" selected>${esc(cur)}</option>`);});
   pollT=setInterval(async()=>{if(S.page!=='settings')return;const s=await _inv('app_state').catch(()=>null);if(!s)return;
     const old=JSON.stringify(S.st&&S.st.permissions);S.st=s;if(JSON.stringify(s.permissions)!==old&&!document.activeElement.matches('input,textarea'))renderMain();updateFoot();},3000);
 };
+async function setChannel(v){
+  if(S.settings.update_channel===v)return;
+  S.settings.update_channel=v;
+  const r=await inv('save_settings',{settings:S.settings});if(r===ERR)return;
+  toast(v==='beta'?'Beta channel on':'Stable channel on');
+  if(window.MMUpdate)await window.MMUpdate.refresh();
+  if(S.page==='settings'){const y=view.scrollTop;await renderMain();view.scrollTop=y;}
+}
 let saveT;
 function queueSave(){clearTimeout(saveT);saveT=setTimeout(async()=>{const r=await inv('save_settings',{settings:S.settings});if(r!==ERR)toast('Saved');updateFoot();},450);}
 function setSetting(k,v,rerender){
@@ -597,6 +629,7 @@ document.addEventListener('click',async e=>{
     case 'cancel':inv('control',{c:{type:'cancel',id}});break;
     case 'answer':{const i=$('#ask-in');if(i&&i.value.trim()){const t=i.value.trim();await inv('control',{c:{type:'answer',text:t}});S.R.askEl&&S.R.askEl.remove();S.R.askEl=null;S.R.lines.push({k:'steer',text:t});paintRun();}break;}
     case 'close-modal':closeModal();break;
+    case 'bots-beta':S.hlChannel=true;navigate('settings',null);break;
     case 'upd-check':window.MMUpdate&&window.MMUpdate.openSheet(true);break;
     case 'perm-grant':{const r=await inv('request_permissions');if(r!==ERR){S.st.permissions=r;updateFoot();OB.step===1&&$('.ob')?renderOB():S.page==='settings'&&renderMain();}break;}
     case 'perm-open':inv('open_privacy',{pane:el.dataset.pane});break;
@@ -663,7 +696,8 @@ document.addEventListener('input',e=>{
 });
 document.addEventListener('click',e=>{
   const b=e.target.closest('.seg button');if(!b)return;
-  const k=b.parentNode.dataset.seg;setSetting(k,b.dataset.v,k==='provider'||k==='theme'?true:false);
+  const k=b.parentNode.dataset.seg;if(k==='update_channel'){setChannel(b.dataset.v);return;}
+  setSetting(k,b.dataset.v,k==='provider'||k==='theme'?true:false);
   if(k!=='provider'&&k!=='theme')$$('button',b.parentNode).forEach(x=>x.classList.toggle('on',x===b));
 });
 document.addEventListener('keydown',e=>{

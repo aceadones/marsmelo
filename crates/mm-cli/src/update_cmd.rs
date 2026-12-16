@@ -1,7 +1,7 @@
 //! `marsmelo update` and `marsmelo uninstall`.
 
 use anyhow::{Result, bail};
-use mm_core::Runtime;
+use mm_core::{Channel, Runtime};
 use mm_update::release::Arch;
 use mm_update::{ApplyOptions, Progress, Updater, install, uninstall};
 use std::io::{IsTerminal, Write};
@@ -48,8 +48,35 @@ fn cli_target() -> Option<PathBuf> {
     Some(exe)
 }
 
+/// The saved channel, read without creating anything (used by `--version`).
+pub fn stored_channel(data: &Path) -> Channel {
+    let db = data.join("marsmelo.db");
+    if !db.exists() {
+        return Channel::Stable;
+    }
+    mm_core::mm_store::Store::open(&db)
+        .ok()
+        .and_then(|s| s.get_setting("settings").ok().flatten())
+        .and_then(|raw| mm_core::Settings::from_json(&raw).ok())
+        .map(|s| s.update_channel)
+        .unwrap_or_default()
+}
+
 pub async fn update(args: &[String], rt: &Runtime, data: &Path) -> Result<()> {
-    let up = Updater::new(data, env!("CARGO_PKG_VERSION"))?;
+    if let Some(i) = args.iter().position(|a| a == "--channel") {
+        let raw = args.get(i + 1).map(String::as_str).unwrap_or("");
+        let ch: Channel = raw.parse().map_err(|e: String| anyhow::anyhow!("--channel: {e}"))?;
+        let mut s = rt.settings();
+        if s.update_channel != ch {
+            s.update_channel = ch;
+            rt.save_settings(&s)?;
+            println!("✓ Release channel set to {}.", ch.label());
+        } else {
+            println!("Release channel: {} (unchanged).", ch.label());
+        }
+    }
+    let channel = rt.settings().update_channel;
+    let up = Updater::new(data, env!("CARGO_PKG_VERSION"))?.with_channel(channel);
     let (check_only, yes) = (flag(args, "--check"), flag(args, "--yes") || flag(args, "-y"));
 
     if flag(args, "--rollback") {
@@ -61,16 +88,20 @@ pub async fn update(args: &[String], rt: &Runtime, data: &Path) -> Result<()> {
         return Ok(());
     }
 
-    println!("→ Checking GitHub for a newer Marsmelo…");
+    println!("→ Checking GitHub for a newer Marsmelo ({} channel)…", channel.label());
     let st = up.check(true).await;
     let Some(latest) = st.latest.clone().filter(|_| st.update_available) else {
         if st.offline && st.latest.is_none() {
             bail!("Could not reach GitHub (offline, or the release feed is not published yet). Try again later.");
         }
-        println!("✓ You are on the latest version (v{}).", st.current);
+        println!("✓ You are on the latest {} version (v{}).", channel.label().to_lowercase(), st.current);
+        if let Some(n) = &st.note {
+            println!("  {n}");
+        }
         return Ok(());
     };
-    println!("→ Marsmelo v{} is available (you have v{}).", latest.version, st.current);
+    let tag = if latest.prerelease { " (beta)" } else { "" };
+    println!("→ Marsmelo v{}{tag} is available (you have v{}).", latest.version, st.current);
     for line in latest.body.lines().filter(|l| !l.trim().is_empty()).take(12) {
         println!("    {line}");
     }

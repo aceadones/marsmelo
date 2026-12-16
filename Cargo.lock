@@ -2249,6 +2249,7 @@ dependencies = [
  "mm-mcp",
  "mm-models",
  "mm-store",
+ "mm-update",
  "mm-usage",
  "security-framework",
  "serde",

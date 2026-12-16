@@ -17,6 +17,7 @@ mm-instant = { version = "0.1.0", path = "../mm-instant" }
 mm-mcp = { version = "0.1.0", path = "../mm-mcp" }
 mm-models = { version = "0.1.0", path = "../mm-models" }
 mm-store = { version = "0.1.0", path = "../mm-store" }
+mm-update = { version = "0.1.0", path = "../mm-update" }
 mm-usage = { version = "0.1.0", path = "../mm-usage" }
 security-framework = "3.7.0"
 serde = { version = "1.0.230", features = ["derive"] }

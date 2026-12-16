@@ -17,7 +17,7 @@ use crate::AppState;
 pub struct TrayItem(pub Mutex<Option<MenuItem<Wry>>>);
 
 fn updater(rt: &Runtime) -> Result<Updater, String> {
-    Updater::new(&rt.data_dir, env!("CARGO_PKG_VERSION")).map_err(|e| e.to_string())
+    Ok(Updater::new(&rt.data_dir, env!("CARGO_PKG_VERSION")).map_err(|e| e.to_string())?.with_channel(rt.settings().update_channel))
 }
 
 /// The bundle we are running from, if any. A `cargo run` build is not one, and is never replaced.
@@ -27,6 +27,7 @@ fn running_bundle() -> Option<PathBuf> {
 
 fn set_tray_label(app: &AppHandle, st: &Status) {
     let label = match (&st.latest, st.should_notify()) {
+        (Some(r), true) if r.prerelease => format!("Beta available · v{}", r.version),
         (Some(r), true) => format!("Update available · v{}", r.version),
         _ => "Check for updates…".to_string(),
     };

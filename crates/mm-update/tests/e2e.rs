@@ -86,18 +86,21 @@ async fn world(version: &str, good_sum: bool, etag: bool) -> World {
 }
 
 async fn serve_release(version: &str, zip_name: &str, zip: Vec<u8>, sums: String, etag: bool) -> Mock {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let base = format!("http://{}", listener.local_addr().unwrap());
-    let json = release_json(&base, version, zip_name);
-    let routes: Arc<HashMap<String, Route>> = Arc::new(
-        [
-            ("/latest".to_string(), Route { body: json.into_bytes(), etag: etag.then(|| "\"v1\"".to_string()) }),
+    serve(|base| {
+        vec![
+            ("/latest".to_string(), Route { body: release_json(base, version, zip_name).into_bytes(), etag: etag.then(|| "\"v1\"".to_string()) }),
             (format!("/{zip_name}"), Route { body: zip, etag: None }),
             ("/SHA256SUMS".to_string(), Route { body: sums.into_bytes(), etag: None }),
         ]
-        .into_iter()
-        .collect(),
-    );
+    })
+    .await
+}
+
+/// A mock server; `routes` gets the base URL so bodies can point back at it.
+async fn serve(routes: impl FnOnce(&str) -> Vec<(String, Route)>) -> Mock {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let routes: Arc<HashMap<String, Route>> = Arc::new(routes(&base).into_iter().collect());
     let hits = Arc::new(Mutex::new(HashMap::new()));
     let inm = Arc::new(Mutex::new(vec![]));
     let (h2, i2) = (hits.clone(), inm.clone());
@@ -117,7 +120,7 @@ async fn serve_release(version: &str, zip_name: &str, zip: Vec<u8>, sums: String
                     })
                 };
                 *hits.lock().unwrap().entry(path.clone()).or_insert(0) += 1;
-                if path == "/latest" {
+                if path == "/latest" || path == "/list" {
                     inm.lock().unwrap().push(header("if-none-match"));
                 }
                 let resp: Vec<u8> = match routes.get(&path) {
@@ -265,7 +268,7 @@ async fn skipping_a_version_hides_it_until_a_newer_one() {
     assert!(s.update_available && s.skipped && !s.should_notify());
     // A newer release is not covered by the skip.
     let mut st = u.state();
-    st.latest.as_mut().unwrap().version = "0.3.0".into();
+    st.cache_mut(mm_update::Channel::Stable).latest.as_mut().unwrap().version = "0.3.0".into();
     mm_update::state::save(&w.data, &st);
     assert!(u.cached_status().should_notify());
     u.unskip();
@@ -326,4 +329,147 @@ async fn a_second_update_cannot_start_while_one_runs() {
     std::fs::write(w.data.join("update.lock"), "").unwrap();
     let err = u.apply(&rel, &opts(&w), &|| false, &|_| {}).await.unwrap_err();
     assert!(matches!(err, UpdateError::Locked));
+}
+
+
+// ---------------------------------------------------------------- channels
+
+fn list_entry(base: &str, tag: &str, draft: bool, prerelease: bool) -> serde_json::Value {
+    serde_json::json!({
+        "tag_name": tag, "name": tag, "body": format!("notes for {tag}"), "html_url": "https://example.invalid/r",
+        "published_at": "2026-12-16T00:00:00Z", "draft": draft, "prerelease": prerelease,
+        "assets": [{"name": format!("Marsmelo-{tag}-macos-arm64.app.zip"), "browser_download_url": format!("{base}/x"), "size": 1}]
+    })
+}
+
+/// `/latest` answers with the newest stable, `/list` with a mix of stable, prerelease and draft releases.
+async fn channel_world(tags: &[(&str, bool, bool)], latest_stable: &str) -> (tempfile::TempDir, Mock) {
+    let tags: Vec<(String, bool, bool)> = tags.iter().map(|(t, d, p)| (t.to_string(), *d, *p)).collect();
+    let latest = latest_stable.to_string();
+    let mock = serve(move |base| {
+        let list: Vec<_> = tags.iter().map(|(t, d, p)| list_entry(base, t, *d, *p)).collect();
+        vec![
+            ("/latest".into(), Route { body: list_entry(base, &latest, false, false).to_string().into_bytes(), etag: Some("\"stable-1\"".into()) }),
+            ("/list".into(), Route { body: serde_json::Value::Array(list).to_string().into_bytes(), etag: Some("\"beta-1\"".into()) }),
+        ]
+    })
+    .await;
+    (tempfile::tempdir().unwrap(), mock)
+}
+
+fn chan_updater(dir: &Path, mock: &Mock, current: &str, ch: mm_update::Channel) -> Updater {
+    Updater::new(dir, current)
+        .unwrap()
+        .with_api_url(&format!("{}/latest", mock.base))
+        .with_list_url(&format!("{}/list", mock.base))
+        .with_channel(ch)
+}
+
+const MIX: &[(&str, bool, bool)] = &[
+    ("v0.4.0", true, false), // draft: never offered
+    ("v0.3.0-beta.10", false, true),
+    ("v0.3.0-beta.2", false, true),
+    ("v0.2.1", false, false),
+    ("v0.2.0", false, false),
+];
+
+#[tokio::test]
+async fn stable_ignores_prereleases_and_beta_takes_the_newest_of_all() {
+    use mm_update::Channel::{Beta, Stable};
+    let (tmp, mock) = channel_world(MIX, "v0.2.1").await;
+    let s = chan_updater(tmp.path(), &mock, "0.2.0", Stable).check(true).await;
+    assert_eq!(s.latest.as_ref().unwrap().version, "0.2.1");
+    assert!(s.update_available && !s.latest.unwrap().prerelease);
+    assert_eq!(mock.hits("/list"), 0, "Stable only reads /latest");
+
+    let tmp2 = tempfile::tempdir().unwrap();
+    let s = chan_updater(tmp2.path(), &mock, "0.2.0", Beta).check(true).await;
+    let r = s.latest.unwrap();
+    assert_eq!(r.version, "0.3.0-beta.10", "beta.10 > beta.2, and the draft v0.4.0 is skipped");
+    assert!(r.prerelease && s.update_available && s.channel == Beta);
+    assert_eq!(r.assets[0].name, "Marsmelo-v0.3.0-beta.10-macos-arm64.app.zip", "asset names carry the full tag");
+}
+
+#[tokio::test]
+async fn a_newer_stable_beats_older_betas_and_a_final_beats_its_betas() {
+    use mm_update::Channel::Beta;
+    let (tmp, mock) = channel_world(&[("v0.3.0-beta.3", false, true), ("v0.3.0", false, false), ("v0.2.0", false, false)], "v0.3.0").await;
+    let s = chan_updater(tmp.path(), &mock, "0.3.0-beta.2", Beta).check(true).await;
+    assert_eq!(s.latest.as_ref().unwrap().version, "0.3.0");
+    assert!(s.update_available, "0.3.0 is newer than your 0.3.0-beta.2");
+}
+
+#[tokio::test]
+async fn switching_to_stable_never_downgrades() {
+    use mm_update::Channel::Stable;
+    let (tmp, mock) = channel_world(MIX, "v0.2.1").await;
+    let u = chan_updater(tmp.path(), &mock, "0.3.0-beta.2", Stable);
+    let s = u.check(true).await;
+    assert_eq!(s.latest.as_ref().unwrap().version, "0.2.1");
+    assert!(!s.update_available && !s.should_notify(), "0.2.1 is older than the beta you run");
+    let note = s.note.expect("explains why nothing is offered");
+    assert!(note.contains("newer beta than stable") && note.contains("v0.3.0-beta.2"), "{note}");
+    // And apply refuses it as well.
+    let rel = s.latest.unwrap();
+    let o = ApplyOptions { arch: Arch::Arm64, app_path: tmp.path().join("Marsmelo.app"), cli_path: None, force: false };
+    assert!(matches!(u.apply(&rel, &o, &|| false, &|_| {}).await.unwrap_err(), UpdateError::NotNewer { .. }));
+    // Once stable passes the beta, it is offered.
+    let u = chan_updater(tmp.path(), &mock, "0.2.0-beta.1", Stable);
+    let s = u.check(true).await;
+    assert!(s.update_available && s.note.is_none());
+}
+
+#[tokio::test]
+async fn each_channel_has_its_own_etag_and_cache() {
+    use mm_update::Channel::{Beta, Stable};
+    let (tmp, mock) = channel_world(MIX, "v0.2.1").await;
+    let stable = chan_updater(tmp.path(), &mock, "0.2.0", Stable);
+    let beta = chan_updater(tmp.path(), &mock, "0.2.0", Beta);
+    assert_eq!(stable.check(true).await.latest.unwrap().version, "0.2.1");
+    assert_eq!(beta.check(true).await.latest.unwrap().version, "0.3.0-beta.10");
+    // Second round: each sends only its own validator, gets a 304, and keeps its own answer.
+    assert_eq!(stable.check(true).await.latest.unwrap().version, "0.2.1");
+    assert_eq!(beta.check(true).await.latest.unwrap().version, "0.3.0-beta.10");
+    let sent = mock.if_none_match.lock().unwrap().clone();
+    assert_eq!(
+        sent,
+        vec![None, None, Some("\"stable-1\"".to_string()), Some("\"beta-1\"".to_string())],
+        "never the other channel's ETag"
+    );
+    let st = stable.state();
+    assert_eq!(st.cache(Stable).latest.unwrap().version, "0.2.1");
+    assert_eq!(st.cache(Beta).latest.unwrap().version, "0.3.0-beta.10");
+    assert_eq!(st.cache(Stable).etag.as_deref(), Some("\"stable-1\""));
+    assert_eq!(st.cache(Beta).etag.as_deref(), Some("\"beta-1\""));
+}
+
+#[tokio::test]
+async fn switching_channel_does_not_wait_for_the_six_hour_limit() {
+    use mm_update::Channel::{Beta, Stable};
+    let (tmp, mock) = channel_world(MIX, "v0.2.1").await;
+    let clock = Arc::new(AtomicI64::new(1_000_000));
+    let (c1, c2) = (clock.clone(), clock.clone());
+    let stable = chan_updater(tmp.path(), &mock, "0.2.0", Stable).with_clock(Arc::new(move || c1.load(Ordering::SeqCst)));
+    let beta = chan_updater(tmp.path(), &mock, "0.2.0", Beta).with_clock(Arc::new(move || c2.load(Ordering::SeqCst)));
+    assert!(stable.check(false).await.update_available);
+    clock.fetch_add(60, Ordering::SeqCst);
+    // The stable check was a minute ago, but beta has never been asked.
+    assert_eq!(beta.check(false).await.latest.unwrap().version, "0.3.0-beta.10");
+    assert_eq!(mock.hits("/list"), 1);
+}
+
+#[tokio::test]
+async fn an_old_update_json_becomes_the_stable_cache() {
+    let tmp = tempfile::tempdir().unwrap();
+    let old = serde_json::json!({
+        "last_ok": 123, "last_attempt": 123, "etag": "\"old\"",
+        "latest": {"tag":"v0.2.0","version":"0.2.0","name":"v0.2.0","body":"","url":"","published_at":"","assets":[]},
+        "skipped": "0.1.5"
+    });
+    std::fs::write(tmp.path().join("update.json"), old.to_string()).unwrap();
+    let st = mm_update::state::load(tmp.path());
+    let c = st.cache(mm_update::Channel::Stable);
+    assert_eq!((c.last_ok, c.etag.as_deref(), c.latest.unwrap().version.as_str()), (123, Some("\"old\""), "0.2.0"));
+    assert_eq!(st.skipped.as_deref(), Some("0.1.5"));
+    assert!(st.cache(mm_update::Channel::Beta).latest.is_none());
 }

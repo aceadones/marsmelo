@@ -11,7 +11,8 @@ pub mod uninstall;
 pub mod verify;
 
 use anyhow::Result;
-use release::{Arch, Release, Selected, is_newer, parse_release, select_assets};
+pub use release::Channel;
+use release::{Arch, Release, Selected, is_newer, parse_release, parse_release_list, pick_for_channel, select_assets};
 use semver::Version;
 use serde::Serialize;
 use state::{Pending, Receipt, State, WhatsNew};
@@ -23,6 +24,8 @@ use std::time::Duration;
 pub const REPO: &str = "nextlayerlabs/marsmelo";
 /// Replaces the whole "latest release" URL (used by tests and for self-hosting).
 pub const ENV_URL: &str = "MARSMELO_UPDATE_URL";
+/// Replaces the "all releases" list URL the Beta channel reads (tests, self-hosting).
+pub const ENV_LIST_URL: &str = "MARSMELO_UPDATE_LIST_URL";
 /// Automatic checks happen at most this often after a successful one.
 pub const CHECK_EVERY: Duration = Duration::from_secs(6 * 3600);
 /// After a failed attempt (offline, rate limited) wait this long before trying again on their own.
@@ -32,6 +35,13 @@ const LOCK_STALE_SECS: u64 = 30 * 60;
 pub fn latest_url() -> String {
     std::env::var(ENV_URL).ok().filter(|u| !u.trim().is_empty()).unwrap_or_else(|| {
         format!("https://api.github.com/repos/{REPO}/releases/latest")
+    })
+}
+
+/// The release list (prereleases included) that the Beta channel reads.
+pub fn list_url() -> String {
+    std::env::var(ENV_LIST_URL).ok().filter(|u| !u.trim().is_empty()).unwrap_or_else(|| {
+        format!("https://api.github.com/repos/{REPO}/releases?per_page=20")
     })
 }
 
@@ -84,6 +94,13 @@ pub enum Progress {
 #[derive(Clone, Debug, Serialize)]
 pub struct Status {
     pub current: String,
+    /// The channel this answer is for.
+    pub channel: Channel,
+    /// You are on a prerelease build.
+    pub current_is_prerelease: bool,
+    /// Set on Stable when you run a beta that is newer than the newest stable release: no
+    /// downgrade is offered, and this says when you will move over.
+    pub note: Option<String>,
     pub latest: Option<Release>,
     /// A newer release exists.
     pub update_available: bool,
@@ -123,7 +140,9 @@ pub struct Applied {
 pub struct Updater {
     dir: PathBuf,
     current: Version,
+    channel: Channel,
     api_url: String,
+    list_url: String,
     client: reqwest::Client,
     now: Arc<dyn Fn() -> i64 + Send + Sync>,
 }
@@ -151,8 +170,9 @@ impl Updater {
     /// `dir` is where `update.json` and downloads live (the Marsmelo data folder).
     pub fn new(dir: &Path, current_version: &str) -> Result<Updater> {
         let current = release::parse_version(current_version)?;
-        let api_url = latest_url();
-        let local = api_url.starts_with("http://127.0.0.1") || api_url.starts_with("http://localhost");
+        let (api_url, list_url) = (latest_url(), list_url());
+        let is_local = |u: &str| u.starts_with("http://127.0.0.1") || u.starts_with("http://localhost");
+        let local = is_local(&api_url) || is_local(&list_url);
         let mut b = reqwest::Client::builder()
             .user_agent(format!("marsmelo-updater/{current}"))
             .connect_timeout(Duration::from_secs(10))
@@ -160,7 +180,30 @@ impl Updater {
         if local {
             b = b.no_proxy();
         }
-        Ok(Updater { dir: dir.to_path_buf(), current, api_url, client: b.build()?, now: Arc::new(unix_now) })
+        Ok(Updater {
+            dir: dir.to_path_buf(),
+            current,
+            channel: Channel::Stable,
+            api_url,
+            list_url,
+            client: b.build()?,
+            now: Arc::new(unix_now),
+        })
+    }
+
+    pub fn with_channel(mut self, channel: Channel) -> Self {
+        self.channel = channel;
+        self
+    }
+
+    pub fn channel(&self) -> Channel {
+        self.channel
+    }
+
+    /// Replaces the Beta channel's release-list URL.
+    pub fn with_list_url(mut self, url: &str) -> Self {
+        self.list_url = url.to_string();
+        self
     }
 
     pub fn with_api_url(mut self, url: &str) -> Self {
@@ -182,10 +225,27 @@ impl Updater {
     }
 
     fn status_from(&self, st: &State, offline: bool) -> Status {
-        let latest = st.latest.clone();
+        let cache = st.cache(self.channel);
+        let latest = cache.latest;
         let update_available = latest.as_ref().is_some_and(|r| is_newer(&r.version, &self.current.to_string()));
         let skipped = update_available && latest.as_ref().is_some_and(|r| st.skipped.as_deref() == Some(r.version.as_str()));
-        Status { current: self.current.to_string(), latest, update_available, skipped, offline, checked_at: st.last_ok }
+        let current_is_prerelease = !self.current.pre.is_empty();
+        // Stable, but running a beta that is ahead of every stable release: never downgrade by itself.
+        let note = (self.channel == Channel::Stable
+            && current_is_prerelease
+            && latest.as_ref().and_then(|r| r.semver().ok()).is_some_and(|v| v < self.current))
+        .then(|| format!("You're on a newer beta than stable; you'll move to stable when it passes v{}.", self.current));
+        Status {
+            current: self.current.to_string(),
+            channel: self.channel,
+            current_is_prerelease,
+            note,
+            latest,
+            update_available,
+            skipped,
+            offline,
+            checked_at: cache.last_ok,
+        }
     }
 
     /// What we know without asking GitHub.
@@ -203,23 +263,26 @@ impl Updater {
         let mut st = self.state();
         let now = (self.now)();
         if !manual {
-            let fresh = now - st.last_ok < CHECK_EVERY.as_secs() as i64;
-            let cooling = now - st.last_attempt < RETRY_AFTER_FAIL.as_secs() as i64 && st.last_attempt > st.last_ok;
+            let cache = st.cache(self.channel);
+            let fresh = now - cache.last_ok < CHECK_EVERY.as_secs() as i64 && cache.last_ok > 0;
+            let cooling = now - cache.last_attempt < RETRY_AFTER_FAIL.as_secs() as i64 && cache.last_attempt > cache.last_ok;
             if fresh || cooling {
                 return self.status_from(&st, false);
             }
         }
-        st.last_attempt = now;
+        st.cache_mut(self.channel).last_attempt = now;
         let outcome = self.fetch_latest(&st).await;
+        let ch = self.channel;
         let offline = match outcome {
             Ok(Fetched::Unchanged) => {
-                st.last_ok = now;
+                st.cache_mut(ch).last_ok = now;
                 false
             }
             Ok(Fetched::New { release, etag }) => {
-                st.last_ok = now;
-                st.etag = etag;
-                st.latest = Some(release);
+                let c = st.cache_mut(ch);
+                c.last_ok = now;
+                c.etag = etag;
+                c.latest = release;
                 false
             }
             Err(_) => true,
@@ -229,8 +292,11 @@ impl Updater {
     }
 
     async fn fetch_latest(&self, st: &State) -> Result<Fetched, UpdateError> {
-        let mut req = self.client.get(&self.api_url).header("Accept", "application/vnd.github+json").timeout(Duration::from_secs(20));
-        if let (Some(etag), Some(_)) = (&st.etag, &st.latest) {
+        let cache = st.cache(self.channel);
+        let url = if self.channel == Channel::Beta { &self.list_url } else { &self.api_url };
+        let mut req = self.client.get(url).header("Accept", "application/vnd.github+json").timeout(Duration::from_secs(20));
+        // A conditional request only makes sense when we still hold the answer it refers to.
+        if let (Some(etag), true) = (&cache.etag, cache.latest.is_some()) {
             req = req.header("If-None-Match", etag);
         }
         let resp = req.send().await.map_err(net)?;
@@ -243,7 +309,13 @@ impl Updater {
         }
         let etag = resp.headers().get("etag").and_then(|v| v.to_str().ok()).map(str::to_string);
         let text = resp.text().await.map_err(net)?;
-        let release = parse_release(&text).map_err(|e| UpdateError::Other(e.to_string()))?;
+        let release = match self.channel {
+            Channel::Stable => Some(parse_release(&text).map_err(|e| UpdateError::Other(e.to_string()))?),
+            Channel::Beta => {
+                let all = parse_release_list(&text).map_err(|e| UpdateError::Other(e.to_string()))?;
+                pick_for_channel(&all, Channel::Beta)
+            }
+        };
         Ok(Fetched::New { release, etag })
     }
 
@@ -481,5 +553,5 @@ impl Updater {
 
 enum Fetched {
     Unchanged,
-    New { release: Release, etag: Option<String> },
+    New { release: Option<Release>, etag: Option<String> },
 }

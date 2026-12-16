@@ -8,7 +8,7 @@ const mm=p=>emit('mm',p);
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 
 const db={
-  settings:{provider:'openrouter',base_url:'https://api.example.com/v1',brain_model:'google/gemini-2.5-flash',checker_model:'',grounder_model:'',locator_model:'',fast_mode:true,mouse_speed:'normal',mode:'background',confirm_seconds:4,always_ask:false,takeover:true,practice:false,learn:true,max_rounds:30,custom_instructions:'Keep replies short. Prefer Safari.',delegate_writes:false,hotkey:'Alt+Space',voice_locale:'',voice_auto_send:true,speak_replies:'when_asked',speech_voice:'',speech_rate:1,push_to_talk_hotkey:'Alt+Shift+Space',theme:'system',onboarded:!/onboard/.test(location.search)?true:false},
+  settings:{provider:'openrouter',base_url:'https://api.example.com/v1',brain_model:'google/gemini-2.5-flash',checker_model:'',grounder_model:'',locator_model:'',fast_mode:true,mouse_speed:'normal',mode:'background',confirm_seconds:4,always_ask:false,takeover:true,practice:false,learn:true,max_rounds:30,custom_instructions:'Keep replies short. Prefer Safari.',delegate_writes:false,hotkey:'Alt+Space',voice_locale:'',voice_auto_send:true,speak_replies:'when_asked',speech_voice:'',speech_rate:1,update_channel:/channel=beta/.test(location.search)?'beta':'stable',push_to_talk_hotkey:'Alt+Shift+Space',theme:(/theme=(light|dark)/.exec(location.search)||[0,'system'])[1],onboarded:!/onboard/.test(location.search)?true:false},
   has_key:true,
   perms:{accessibility:true,screen_recording:false},
   running:false,
@@ -184,7 +184,10 @@ const H={
     openrouter:{label:'sk-or-v1-abc…',limit:10,usage:3.21,limit_remaining:6.79},
     marsmelo:{today:{days:1,runs:3,cost_usd:0.0121,tokens_in:61000,tokens_out:2400},week:{days:5,runs:22,cost_usd:0.214,tokens_in:700000,tokens_out:21000},month:{days:12,runs:80,cost_usd:0.91,tokens_in:2900000,tokens_out:80000}}}),
   runs:()=>db.runs,
-  update_status:()=>({current:'0.1.0',update_available:true,skipped:false,offline:false,checked_at:now(),latest:{tag:'v0.2.0',version:'0.2.0',name:'v0.2.0',url:'',published_at:'2026-12-16T00:00:00Z',assets:[],body:"## What's new\n- Instant commands: `open Safari` runs in a millisecond\n- Two modes, **Chat** and **Agent**\n- Cursor pill and spoken replies\n\n## Fixes\n- Faster first reply\n- <img src=x onerror=alert(1)> stays text"}}),
+  update_status:()=>{const beta=db.settings.update_channel==='beta';
+    const rel=beta?{tag:'v0.3.0-beta.2',version:'0.3.0-beta.2',name:'v0.3.0-beta.2',url:'',published_at:'2026-12-16T00:00:00Z',assets:[],prerelease:true,body:"## Beta\n- Bots preview\n- Faster first reply"}
+      :{tag:'v0.2.0',version:'0.2.0',name:'v0.2.0',url:'',published_at:'2026-12-16T00:00:00Z',assets:[],prerelease:false,body:"## What's new\n- Instant commands: `open Safari` runs in a millisecond\n- Two modes, **Chat** and **Agent**\n- Cursor pill and spoken replies\n\n## Fixes\n- Faster first reply\n- <img src=x onerror=alert(1)> stays text"};
+    return {current:'0.1.0',channel:db.settings.update_channel||'stable',current_is_prerelease:false,note:null,update_available:true,skipped:false,offline:false,checked_at:now(),latest:rel};},
   update_skip:()=>null,
   update_launched:()=>/whatsnew/.test(location.search)?{version:'0.2.0',name:'v0.2.0',notes:'## Highlights\n- Updates from inside the app\n- `marsmelo update` in Terminal'}:null,
   update_apply:async()=>{for(const p of [{phase:'downloading',done:0,total:30e6},{phase:'downloading',done:12e6,total:30e6},{phase:'downloading',done:30e6,total:30e6},{phase:'verifying'},{phase:'installing'},{phase:'relaunching'}]){emit('update-progress',p);await sleep(700);}return null;},
@@ -214,4 +217,8 @@ if(/overlay\.html/.test(location.pathname)&&!/[?&]manual/.test(location.search))
   },600);
 }
 if(/bar\.html/.test(location.pathname)&&location.search.includes('open'))setTimeout(()=>emit('bar-open',null),300);
+// Preview helpers: ?page=bots opens a page; ?page=cta also presses "Get it first on Beta"; &channel=beta starts on Beta.
+{const m=/[?&]page=(\w+)/.exec(location.search);
+ if(m)setTimeout(()=>{const go=p=>{const b=document.querySelector(`[data-act="nav"][data-p="${p}"]`);b&&b.click();};
+   if(m[1]==='cta'){go('bots');setTimeout(()=>{const c=document.querySelector('[data-act="bots-beta"]');c&&c.click();},400);}else go(m[1]);},700);}
 })();

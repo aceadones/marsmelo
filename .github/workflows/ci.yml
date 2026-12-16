@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: ["**"]
+    branches: ["**"]   # every branch, including main (stable) and beta
   pull_request:
 
 concurrency:

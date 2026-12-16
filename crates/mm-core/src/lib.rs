@@ -59,6 +59,9 @@ impl Mode {
     }
 }
 
+/// Release channel, defined next to the updater that uses it.
+pub use mm_update::Channel;
+
 /// User settings, stored as one JSON value in the store.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
@@ -107,6 +110,8 @@ pub struct Settings {
     pub speech_rate: f32,
     /// Look for new Marsmelo releases on GitHub at launch and every 6 hours.
     pub auto_check_updates: bool,
+    /// Which releases to follow: Stable (tested) or Beta (new features first).
+    pub update_channel: Channel,
     /// Handle simple requests ("open Spotify", "new tab", "scroll down") on this Mac
     /// in about a millisecond, with no AI call. Anything else goes to the model.
     pub instant_commands: bool,
@@ -171,6 +176,7 @@ impl Default for Settings {
             speech_voice: String::new(),
             speech_rate: 1.0,
             auto_check_updates: true,
+            update_channel: Channel::Stable,
             instant_commands: true,
         }
     }
@@ -554,6 +560,22 @@ mod tests {
     fn background_is_the_default_mode() {
         assert_eq!(Settings::default().mode, Mode::Background);
         assert_eq!(Settings::from_json("{}").unwrap().mode, Mode::Background);
+    }
+
+    #[test]
+    fn update_channel_defaults_to_stable_and_old_settings_migrate() {
+        assert_eq!(Settings::default().update_channel, Channel::Stable);
+        // Settings saved before channels existed have no such key and keep everything else.
+        let old = Settings::from_json(r#"{"mode":"visual","auto_check_updates":false,"hotkey":"Alt+X"}"#).unwrap();
+        assert_eq!(old.update_channel, Channel::Stable);
+        assert_eq!((old.mode, old.auto_check_updates, old.hotkey.as_str()), (Mode::Visual, false, "Alt+X"));
+        let b = Settings::from_json(r#"{"update_channel":"beta"}"#).unwrap();
+        assert_eq!(b.update_channel, Channel::Beta);
+        let json = serde_json::to_string(&b).unwrap();
+        assert!(json.contains(r#""update_channel":"beta""#));
+        assert_eq!(Settings::from_json(&json).unwrap().update_channel, Channel::Beta);
+        // A value from some future build never wipes the other settings.
+        assert_eq!(Settings::from_json(r#"{"update_channel":"nightly","hotkey":"Alt+X"}"#).unwrap().update_channel, Channel::Stable);
     }
 
     #[test]

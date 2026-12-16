@@ -27,6 +27,7 @@ USAGE:
   marsmelo bench [--models a,b] [--runs N] [--task \"...\"]      Time models on the practice email task
   marsmelo models [filter]                                     OpenRouter models with tool calling
   marsmelo update [--check] [--yes] [--rollback]               Update Marsmelo from GitHub Releases
+  marsmelo update --channel stable|beta                        Switch release channel (saved), then update
   marsmelo uninstall [--yes] [--purge]                         Remove the app and this command (--purge: also your data)
   marsmelo --version                                           Show the version
 
@@ -122,7 +123,7 @@ async fn main() -> Result<()> {
         return Ok(());
     }
     if matches!(cmd, "--version" | "-V" | "version") {
-        println!("marsmelo {}", env!("CARGO_PKG_VERSION"));
+        println!("marsmelo {} ({})", env!("CARGO_PKG_VERSION"), update_cmd::stored_channel(&data_dir()).as_str());
         return Ok(());
     }
     if cmd == "uninstall" {

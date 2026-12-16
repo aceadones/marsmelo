@@ -35,6 +35,7 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         run: |
           V="$(sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' app/src-tauri/tauri.conf.json | head -n1)"
+          # A beta tag like v0.3.0-beta.1 needs "version": "0.3.0-beta.1" (valid semver, Tauri accepts it).
           if [ "v$V" != "$GITHUB_REF_NAME" ]; then
             echo "Tag $GITHUB_REF_NAME does not match app/src-tauri/tauri.conf.json version $V."
             echo "The in-app updater refuses an app whose version differs from its release tag."
@@ -206,10 +207,21 @@ jobs:
         run: |
           sha256sum -- * > SHA256SUMS
           cat SHA256SUMS
+      # v0.3.0 -> normal release (becomes "latest"). v0.3.0-beta.1 (any tag with a hyphen) -> prerelease,
+      # which Stable users never see; Beta users get it.
+      - name: Stable or beta?
+        id: kind
+        run: |
+          case "$GITHUB_REF_NAME" in
+            *-*) echo "prerelease=true" >> "$GITHUB_OUTPUT"; echo "latest=false" >> "$GITHUB_OUTPUT" ;;
+            *)   echo "prerelease=false" >> "$GITHUB_OUTPUT"; echo "latest=true" >> "$GITHUB_OUTPUT" ;;
+          esac
       - uses: softprops/action-gh-release@v2
         with:
           files: dist/*
           generate_release_notes: true
+          prerelease: ${{ steps.kind.outputs.prerelease == 'true' }}
+          make_latest: ${{ steps.kind.outputs.latest }}
           body: |
             Free, unsigned-by-Apple builds.
 
@@ -218,6 +230,9 @@ jobs:
             ```
             curl -fsSL https://github.com/${{ github.repository }}/releases/latest/download/install.sh | sh
             ```
+
+            Beta releases are marked "Pre-release" and only reach people who chose the Beta channel
+            (Settings → About, or `marsmelo update --channel beta`).
 
             Already installed? `marsmelo update`, or use the update pill in the app. Downloading the
             `.dmg` by hand needs one extra first-launch step; see the "Install" section of the README.
