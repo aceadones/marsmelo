@@ -1,0 +1,186 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MarsMelo feature plan</title>
+<meta name="claude:search" content="A plan page for the MarsMelo Mac app listing 22 proposed features, each with what the user gets and how it will be built, as a table. It opens with a mock of the top-centre Island capsule and explains how the app can start acting while you are still talking, with a two-lane timeline. Sky-blue and navy product-plan style, like a roadmap or feature spec.">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#eef5ff,#0a1424);--card:light-dark(#ffffff,#112038);--ink:light-dark(#0b2350,#e7efff);--mut:light-dark(#4b5f84,#9fb2d4);--line:light-dark(#d6e3f7,#1f3354);--acc:light-dark(#1f63e0,#6ea4ff);--sky:light-dark(#cfe2ff,#18325c);--warm:light-dark(#fff1d6,#3a2c12);--good:light-dark(#e3f6ea,#123224)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:72px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 "Plus Jakarta Sans",system-ui,sans-serif;overflow-x:clip}
+.band{padding-block:clamp(28px,4vw,60px);padding-left:max(5vw,16px);padding-right:max(5vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+h1{font-size:clamp(32px,5vw,52px);line-height:1.05;margin:0 0 14px;font-weight:800;letter-spacing:-.02em}
+h2{font-size:clamp(24px,3vw,34px);line-height:1.1;margin:0 0 12px;font-weight:800;letter-spacing:-.01em}
+p{margin:0 0 12px;max-width:68ch}
+.lead{font-size:18px;color:var(--mut)}
+.hero{background:linear-gradient(180deg,var(--sky),var(--bg));}
+.grid{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);gap:clamp(20px,4vw,56px);align-items:center}
+@media(max-width:860px){.grid{grid-template-columns:minmax(0,1fr)}}
+.stage{position:relative;border-radius:22px;background:linear-gradient(160deg,#9cc4ff,#e9f2ff 55%,#ffffff);aspect-ratio:16/10;overflow:hidden;box-shadow:0 30px 60px -30px #0b235066}
+.menubar{position:absolute;inset:0 0 auto 0;height:26px;background:#ffffffb3;display:flex;align-items:center;gap:14px;padding:0 14px;font-size:12px;color:#0b2350;font-weight:600}
+.island{position:absolute;top:40px;left:50%;transform:translateX(-50%);display:flex;align-items:center;gap:10px;padding:8px 10px 8px 8px;border-radius:999px;background:#ffffffd9;box-shadow:0 10px 30px -10px #0b235055,inset 0 0 0 1px #ffffff;white-space:nowrap;font-size:14px;color:#0b2350}
+.orb{width:26px;height:26px;border-radius:50%;background:radial-gradient(circle at 35% 30%,#fff,#7fb0ff 45%,#2c5fd8);box-shadow:0 0 0 4px #7fb0ff44;animation:br 2.4s ease-in-out infinite}
+@keyframes br{50%{box-shadow:0 0 0 9px #7fb0ff22}}
+.island b{font-weight:700}.island .st{color:#1f63e0;font-weight:700}
+.stop{width:24px;height:24px;border-radius:50%;background:#0b2350;display:grid;place-items:center}.stop i{width:8px;height:8px;background:#fff;border-radius:2px}
+.win{position:absolute;left:12%;right:12%;top:30%;bottom:10%;border-radius:14px;background:#fff;box-shadow:0 20px 40px -20px #0b235066;padding:16px;font-size:13px;color:#0b2350}
+.win .row{height:10px;border-radius:6px;background:#e3ecfb;margin:10px 0}
+.win .to{display:inline-block;padding:4px 10px;border-radius:8px;background:#eef4ff;font-weight:600}
+.circle{position:absolute;left:58%;top:58%;width:110px;height:46px;border:3px solid #1f63e0;border-radius:50%;transform:rotate(-4deg)}
+.bubble{position:absolute;right:6%;top:44%;background:#fff;border-radius:14px;padding:8px 12px;font-size:13px;font-weight:600;color:#0b2350;box-shadow:0 10px 24px -12px #0b235066}
+.cursor{position:absolute;left:66%;top:70%;width:26px;filter:drop-shadow(0 0 10px #6ea4ff)}
+.stats{display:flex;flex-wrap:wrap;gap:12px;margin-top:20px}
+.stat{background:var(--card);border-radius:14px;padding:12px 16px;box-shadow:0 1px 0 var(--line)}
+.stat b{display:block;font-size:28px;line-height:1.1}
+.stat span{color:var(--mut);font-size:14px}
+.links{display:flex;gap:18px;flex-wrap:wrap;margin-top:14px;font-weight:600}
+a{color:var(--acc)}
+.tl{background:var(--card);border-radius:18px;padding:clamp(16px,3vw,28px);margin-top:18px}
+.lane{display:grid;grid-template-columns:8.5em minmax(0,1fr);gap:12px;align-items:center;margin:10px 0}
+.lane .lb{font-weight:700;font-size:14px}
+.track{position:relative;height:40px;border-radius:10px;background:var(--bg)}
+.seg{position:absolute;top:5px;bottom:5px;border-radius:8px;display:flex;align-items:center;padding:0 10px;font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden}
+.you{background:var(--sky);color:var(--ink)}
+.mm{background:var(--acc);color:#fff}
+.wait{background:var(--warm);color:var(--ink)}
+.axis{display:grid;grid-template-columns:8.5em minmax(0,1fr);gap:12px;font-size:13px;color:var(--mut)}
+.axis div:last-child{display:flex;justify-content:space-between}
+.steps{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:14px;margin-top:18px}
+.step{background:var(--card);border-radius:16px;padding:16px}
+.step b{display:block;margin-bottom:4px}
+.step p{font-size:15px;color:var(--mut);margin:0}
+.scroll{overflow-x:auto}
+table{width:100%;border-collapse:collapse;background:var(--card);border-radius:16px;overflow:hidden;font-size:15px}
+th,td{text-align:left;vertical-align:top;padding:12px 14px;border-bottom:1px solid var(--line)}
+th{font-size:13px;color:var(--mut);font-weight:700;background:var(--bg)}
+td:first-child{font-weight:800;color:var(--acc);width:3em}
+td.f b{display:block}
+td.f span{color:var(--mut);font-size:14px}
+.tag{display:inline-block;padding:2px 9px;border-radius:999px;font-size:12px;font-weight:700;white-space:nowrap}
+.t-now{background:var(--acc);color:#fff}.t-have{background:var(--good)}.t-later{background:var(--bg);color:var(--mut)}.t-no{background:var(--warm)}
+.sec{font-size:13px;font-weight:800;color:var(--mut);background:var(--bg) !important}
+.note{font-size:14px;color:var(--mut);margin-top:12px}
+@media(prefers-reduced-motion:reduce){.orb{animation:none}}
+@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px;border-bottom:1px solid var(--line)}.stack td{display:flow-root;border:0;padding:3px 12px;padding-inline-start:8em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal;color:var(--mut);font-weight:600}.stack td:empty{display:none}.stack td:first-child{width:auto}.stack td.sec{padding-inline-start:12px}.stack td.sec::before{content:none}.lane,.axis{grid-template-columns:5.5em minmax(0,1fr)}}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+
+<section class="band hero">
+<div class="wrap grid">
+<div>
+<h1>22 features to beat Skydive. 9 can ship tonight.</h1>
+<p class="lead">Skydive watches a live video of your screen, needs a $100+ plan and stops after 5 to 25 hours a week. MarsMelo wins on what it can't do: no hours limit, any model, your data stays on your Mac, phone control, per-app rules and scripted shortcuts instead of 300 clicks.</p>
+<p><b>What you do:</b> reply with the numbers you approve. Nothing is built until you say so. Approved work lands on <b>Beta</b> first, so you test it before Stable.</p>
+<div class="stats">
+<div class="stat"><b>22</b><span>features</span></div>
+<div class="stat"><b>9</b><span>starred for tonight</span></div>
+<div class="stat"><b>4</b><span>already in MarsMelo</span></div>
+<div class="stat"><b>26</b><span>Skydive sources read</span></div>
+</div>
+<div class="links"><a href="#talk">How "start while you talk" works</a><a href="#all">All 22, and how</a><a href="#not">Not doing</a></div>
+</div>
+<div class="stage" role="img" aria-label="Mock of the Island capsule at the top of a Mac screen, with a circled Send button and a speech bubble">
+<div class="menubar"><span></span>Mail&nbsp;&nbsp;File&nbsp;&nbsp;Edit&nbsp;&nbsp;View</div>
+<div class="island"><span class="orb"></span><span class="st">Working</span><b>Draft email to Sam</b><span class="stop"><i></i></span></div>
+<div class="win"><span class="to">To: Sam</span><div class="row" style="width:70%"></div><div class="row" style="width:90%"></div><div class="row" style="width:55%"></div></div>
+<div class="circle"></div>
+<div class="bubble">Send is here. Want me to?</div>
+<svg class="cursor" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 2l18 9-8 2-3 8z" fill="#0b2350" stroke="#fff" stroke-width="1.5" stroke-linejoin="round"/></svg>
+</div>
+</div>
+</section>
+
+<section class="band" id="talk">
+<div class="wrap">
+<h2>Start while you're still talking (feature 7)</h2>
+<p>Today MarsMelo waits for you to finish the whole sentence, then thinks, then acts. The voice helper on your Mac already hears your words as you say them, about every 0.15 seconds. Feature 7 uses those early words instead of waiting.</p>
+<div class="tl" aria-label="Timeline comparing today and feature 7 for the sentence: open Spotify and play my liked songs">
+<div class="axis"><div></div><div><span>0 s</span><span>1 s</span><span>2 s</span><span>3 s</span><span>4 s</span></div></div>
+<div class="lane"><div class="lb">You say</div><div class="track"><div class="seg you" style="left:0;width:55%">"open Spotify and play my liked songs"</div></div></div>
+<div class="lane"><div class="lb">Today</div><div class="track"><div class="seg wait" style="left:55%;width:15%">thinks</div><div class="seg mm" style="left:70%;width:28%">opens, plays</div></div></div>
+<div class="lane"><div class="lb">Feature 7</div><div class="track"><div class="seg mm" style="left:14%;width:14%">opens Spotify</div><div class="seg wait" style="left:30%;width:24%">reads screen early</div><div class="seg mm" style="left:56%;width:14%">plays</div></div></div>
+<p class="note">Times are illustrative, not measured.</p>
+</div>
+<div class="steps">
+<div class="step"><b>1. Listen to the words as they come</b><p>Each partial sentence goes to the instant-command matcher. Once "open Spotify" stays the same for about 0.3 s, or you say "and" or "then", it runs at once. No AI call.</p></div>
+<div class="step"><b>2. Start the AI early</b><p>For harder tasks, the stable part of the sentence goes to the model while you are still talking, so it is already reading the screen when you finish.</p></div>
+<div class="step"><b>3. Correct if you change your mind</b><p>If your later words change the meaning ("…no, Apple Music"), the early plan is thrown away and redone.</p></div>
+<div class="step"><b>4. Nothing risky early</b><p>Only safe steps run early: opening apps, reading, scrolling. Send, delete, pay and post always wait for your full sentence and the countdown.</p></div>
+</div>
+</div>
+</section>
+
+<section class="band" id="all">
+<div class="wrap">
+<h2>All 22 features, and how each gets built</h2>
+<p>I write the design spec for each one, Sonnet helpers build it on its own branch, I check every change and screenshot, then it goes to Beta.</p>
+<div class="scroll">
+<table class="stack">
+<thead><tr><th>#</th><th>Feature</th><th>How we build it</th><th>Size</th><th>When</th></tr></thead>
+<tbody id="rows"></tbody>
+</table>
+</div>
+<p class="note">Size: S is a few hours for a helper, M about half a night, L most of a night. ✅ means MarsMelo already has it.</p>
+</div>
+</section>
+
+<section class="band" id="not">
+<div class="wrap">
+<h2>Not doing, and why</h2>
+<div class="steps">
+<div class="step"><b>A live-video model like Terra</b><p>Only OpenAI has a model that hears audio and watches live video that fast. Our answer: instant commands, scripted shortcuts and starting while you talk.</p></div>
+<div class="step"><b>Pinch, zoom and camera games</b><p>Low value for a lot of work.</p></div>
+<div class="step"><b>Windows</b><p>After the Mac release, as planned.</p></div>
+</div>
+<p class="note">Research behind this page: docs/research/skydive-official.md, skydive-walkthroughs.md and skydive-clips.md in the MarsMelo repo.</p>
+</div>
+</section>
+
+<script>
+{
+const S=(t)=>({sec:t});
+const F=[
+S('A. How it looks and feels'),
+[1,'The Island','One glass capsule at the top centre: breathing orb, state word, task title, Stop. Replaces the scattered pills.','A new always-on-top window that never steals focus. The orb follows your mic level; the state comes from the agent\'s step events; the model adds a short task title to each plan. Drag to either top corner; position saved.','M','now'],
+[2,'Desktop overlay','MarsMelo draws on your screen: speech bubbles, circles, arrows, labels. Each has an ×.','Add a drawing layer to the existing see-through overlay. New tools the model can call (circle, arrow, label, bubble) aimed at real buttons found through Accessibility. Clicks pass through except on the × buttons.','M','now'],
+[3,'Show me / Do it','"Show me where dark mode is" points and circles instead of clicking.','A mode flag on each task, picked from your words ("show me", "where is") or by the model. In Show mode, click steps become overlay drawings.','S','now'],
+[4,'Speed dial','Deliberate, Balanced or Fast; say "faster" or "slow down".','One setting that controls cursor glide time, the pause between steps and the countdown length. Two new instant commands change it by voice.','S','later'],
+[5,'Own cursor, pointer left alone','Visual mode shows its cursor; Background mode never moves yours.','Already built.','','have'],
+[6,'Switch voice/typing, steer while working','⌘D flips between talking and typing; type a follow-up without stopping the task.','The call queue already holds spoken follow-ups; extend it to typed ones and add the ⌘D shortcut in the bar.','S','later'],
+S('B. Speed'),
+[7,'Start while you\'re still talking','Simple commands run mid-sentence; harder ones start thinking before you finish.','Explained above. The voice helper\'s partial words feed the instant matcher and an early plan; only safe steps run early.','M','now'],
+[8,'App bridges','One scripted step instead of 300 clicks (Mail, Finder, Music, Calendar, Notes, Safari, Chrome, Shortcuts).','A new tool with ready-made, checked AppleScript and Shortcuts actions, plus page JavaScript in Safari and Chrome. Each action has a risk level, so sending still waits for the countdown. Falls back to clicking.','L','now'],
+[9,'Watch mode','Notices pop-ups, loading and finished downloads between steps.','A light screen watcher on your Mac (2 frames a second, changed areas only) plus macOS Accessibility change alerts. It wakes the model only when something changed. Optional live mode with your own Gemini key later.','L','later'],
+[10,'Loops and repeats','"Keep going until…", "do this for every row", with a counter and Stop.','A repeat step in the plan with a maximum count and an end check after each round.','M','later'],
+[11,'Instant commands','About 90 commands with no AI call. Add: suggest new ones from what you say.','Log phrases that missed the instant list, then offer to save them as shortcuts.','S','have'],
+S('C. Trust'),
+[12,'Per-app rules','Allowed, Ask first or Never for each app and website. Password fields and macOS permission dialogs are never touched.','A rules table checked before every single action. Banking, password managers, System Settings and Terminal start on Ask first. Password fields and system dialogs are detected through Accessibility and blocked.','M','now'],
+[13,'Activity timeline','A record of every task: what it saw, each step, what changed, undo where possible.','Runs and steps are already saved in the local database. A new Timeline page shows them, with undo for actions that can be reversed (for example moving a file back out of the Trash).','M','now'],
+[14,'What leaves your Mac','A plain list of what was sent to which model, per task. Local-only mode sends nothing.','Record each model request (provider, size, what kind of content). A Local only switch allows only Ollama or LM Studio models.','S','later'],
+[15,'Safety basics','Countdown, pause on mouse move, Esc Esc, screen text never obeyed. Add: a "read as content" tag when it ignored such text.','Already built; the tag is a small addition to the pill/Island.','S','have'],
+S('D. It knows you'),
+[16,'Custom instructions','"Use Apple Mail for email", "sign off with Cheers". Plus Reset memory.','A Settings text box added to every plan\'s instructions, and a reset button.','S','later'],
+[17,'Memory, skills, routines','Remembers you, learns skills, runs schedules.','Routines are built. Merge memory and skills from the features branch into main.','M','have'],
+[18,'Usage and budget','Cost per task, a daily cap you choose, notices at 50/80/100%.','Cost is already tracked per task; add the cap, the notices and a Settings control.','S','later'],
+S('E. Reach'),
+[19,'Phone remote, Telegram, Android app','Control your Mac from your phone or Telegram. Skydive can\'t.','Merge the features branch into Beta: remove the test key file first, fix the 5 bugs the last code review found, run every test.','L','now'],
+[20,'Away mode','Routines run while you are not looking, with the timeline as the record.','Routines already run on schedule; add an "away" setting that skips steps needing your eyes and saves questions for later. macOS still needs the Mac unlocked.','M','later'],
+[21,'One-minute onboarding','Try MarsMelo in a practice Mail window with no key, then connect a model.','The practice mode exists; add it as the first onboarding step, then Connect a model. A free OpenRouter key still needs a quick sign-up.','S','later'],
+S('F. Launch'),
+[22,'Launch video','30 to 40 s film in the style of your reference, plus a 9:16 cut for reels.','Storyboard first, then scenes in HyperFrames (HTML + GSAP) using real MarsMelo screens, the glowing cursor and the Island. Render, check frames, fix, render.','L','now']
+];
+const tag={now:'<span class="tag t-now">Tonight</span>',have:'<span class="tag t-have">✅ Have</span>',later:'<span class="tag t-later">Next</span>'};
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+document.getElementById('rows').innerHTML=F.map(r=>r.sec?`<tr><td class="sec" colspan="5">${esc(r.sec)}</td></tr>`:`<tr><td>${r[0]}</td><td class="f"><b>${esc(r[1])}</b><span>${esc(r[2])}</span></td><td>${esc(r[3])}</td><td>${esc(r[4])}</td><td>${tag[r[5]]}</td></tr>`).join('');
+}
+</script>
+</body>
+</html>
