@@ -19,8 +19,8 @@ Android APK when `mobile/src-tauri` exists on the tagged commit, then publishes 
 Release with `SHA256SUMS`. You can also run it by hand from the Actions tab (workflow_dispatch);
 that builds artifacts but does not publish a release.
 
-The Android app lives on branch `additional-features`; merge it before tagging if you want
-the APK in the release.
+The Android app lives in `mobile/` and is part of the main tree; the release workflow builds the APK
+when `mobile/src-tauri` exists on the tagged commit.
 
 ## Channels and branches
 
@@ -111,6 +111,14 @@ base64 -i MarsmeloLocal.p12 | pbcopy    # paste as MACOS_CERT_P12
 Set `MACOS_CERT_PASSWORD` to the password you chose and `MACOS_CERT_NAME` to `Marsmelo Local`.
 Keep the `.p12` private (it is gitignored); losing it means a new identity and one more re-grant for users.
 This does not remove the "Open Anyway" step on first install; only Apple's paid program does.
+
+## Android notes
+
+- `mobile/ui` is generated from `crates/mm-relay/web` by `mobile/build-ui.sh` (git-ignored). Run it once after a fresh
+  checkout, before `cargo build --workspace` or `cargo test --workspace`, because the mobile crate embeds that folder.
+  The release and CI workflows run it first.
+- The APK cannot be built on every Mac (it needs the Android SDK/NDK and `cargo tauri android build`); CI does it.
+- Never commit a keystore or key files. `.gitignore` already blocks `*.jks`, `*.keystore`, `*.p12` and `*.pem`.
 
 ## Android keystore (free)
 

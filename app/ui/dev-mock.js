@@ -8,7 +8,7 @@ const mm=p=>emit('mm',p);
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 
 const db={
-  settings:{provider:'openrouter',base_url:'https://api.example.com/v1',brain_model:'google/gemini-2.5-flash',checker_model:'',grounder_model:'',locator_model:'',fast_mode:true,mouse_speed:'normal',mode:'background',confirm_seconds:4,always_ask:false,takeover:true,practice:false,learn:true,max_rounds:30,custom_instructions:'Keep replies short. Prefer Safari.',delegate_writes:false,hotkey:'Alt+Space',voice_locale:'',voice_auto_send:true,speak_replies:'when_asked',speech_voice:'',speech_rate:1,update_channel:/channel=beta/.test(location.search)?'beta':'stable',push_to_talk_hotkey:'Alt+Shift+Space',theme:(/theme=(light|dark)/.exec(location.search)||[0,'system'])[1],onboarded:!/onboard/.test(location.search)?true:false},
+  settings:{provider:'openrouter',base_url:'https://api.example.com/v1',brain_model:'google/gemini-2.5-flash',checker_model:'',grounder_model:'',locator_model:'',fast_mode:true,mouse_speed:'normal',mode:'background',confirm_seconds:4,always_ask:false,remote_can_use_connectors:false,takeover:true,practice:false,learn:true,max_rounds:30,custom_instructions:'Keep replies short. Prefer Safari.',delegate_writes:false,hotkey:'Alt+Space',voice_locale:'',voice_auto_send:true,speak_replies:'when_asked',speech_voice:'',speech_rate:1,update_channel:/channel=beta/.test(location.search)?'beta':'stable',push_to_talk_hotkey:'Alt+Shift+Space',theme:(/theme=(light|dark)/.exec(location.search)||[0,'system'])[1],remote_enabled:false,relay_url:'http://127.0.0.1:8787',relay_embedded:true,onboarded:!/onboard/.test(location.search)?true:false},
   has_key:true,
   perms:{accessibility:true,screen_recording:false},
   running:false,
@@ -29,6 +29,11 @@ const db={
   skills:[
     {id:1,name:'Open a website in Safari',trigger:'open <site> in safari',steps_json:JSON.stringify(['Activate Safari','Press ⌘L','Type the address','Press Return']),uses:5,successes:5,created_at:now()-86400*3,updated_at:now()-3600},
     {id:2,name:'Draft an email in Mail',trigger:'write an email to <person>',steps_json:JSON.stringify(['Open Mail','Press ⌘N','Fill To, Subject, Body']),uses:2,successes:1,created_at:now()-86400*2,updated_at:now()-7200}],
+  tg:{enabled:false,token:null,chats:[{id:42,name:'Amal'}]},
+  dreamLog:[{at:now()-3600*5,merged:2,deleted:1,changes:['Merged 2 notes into: Prefers short replies','Forgot: Mail window was blue']}],
+  skillFiles:[
+    {name:'mail-write-and-send',description:'Write an email in Mail and send it',apps:['Mail'],triggers:['email','mail'],body:'1. open_app Mail…',content:'---\nname: mail-write-and-send\ndescription: Write an email in Mail and send it\napps: [Mail]\ntriggers: [email, mail]\n---\n1. open_app Mail, then press New Message.\n2. Fill To, Subject and body.\n'},
+    {name:'notes-create-a-note',description:'Create a new note in Notes',apps:['Notes'],triggers:['note'],body:'1. open_app Notes…',content:'---\nname: notes-create-a-note\ndescription: Create a new note in Notes\napps: [Notes]\ntriggers: [note]\n---\n1. open_app Notes, press New Note.\n'}],
   schedules:[
     {id:1,name:'Morning news',task:'Open Safari and read the top headlines',spec:'every day at 9am',human:'Every day at 9:00 AM',enabled:true,next_run:now()+3600*14,last_run:now()-3600*10,last_status:'done',created_at:now()-86400*5}],
   connectors:[{id:1,name:'Filesystem',kind:'mcp-stdio',command:'npx',args:['-y','@modelcontextprotocol/server-filesystem','/Users/demo/Documents'],env:{},enabled:true,created_at:now()-86400},
@@ -159,6 +164,8 @@ const cmFinish=(r,cfg)=>{r.picks=r.models.filter(m=>m.rank).map(m=>({id:m.id,ran
   r.selected=has?cfg:top;if(!has&&top)r.notice=`Your saved model "${cfg}" is not available with this key, so I picked "${top}" for you.`;return r;};
 const H={
   app_state:()=>({settings:db.settings,has_key:db.has_key,permissions:db.perms,running:db.running,agents:[{kind:'codex',path:'/opt/homebrew/bin/codex',version:'0.46.0',signed_in:true},{kind:'claude-code',path:'/usr/local/bin/claude',version:'2.1.0',signed_in:false}],version:'0.1.0',data_dir:'/Users/demo/Library/Application Support/Marsmelo'}),
+  remote_status:()=>({enabled:!!db.settings.remote_enabled,connected:true,phones:db.phones||0,note:null,error:null,insecure_http:true,pairing_link:'http://192.168.1.20:8787/#r=demo&k=demo',qr_svg:'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 21 21" shape-rendering="crispEdges"><rect width="21" height="21" fill="#fff"/>'+Array.from({length:21*21},(_,i)=>{const x=i%21,y=Math.floor(i/21);const f=(x<7&&y<7)||(x>13&&y<7)||(x<7&&y>13);return (f?((x%6===0||y%6===0||x%6===6||y%6===6||(x%7>1&&x%7<5&&y%7>1&&y%7<5))):((x*7+y*13+x*y)%3===0))?'<rect x="'+x+'" y="'+y+'" width="1" height="1" fill="#121212"/>':'';}).join('')+'</svg>'}),
+  remote_reset_pairing:()=>{db.phones=0;return null;},
   save_settings:({settings})=>{db.settings=settings;emit('settings',settings);return null;},
   set_mode:({mode})=>{db.settings.mode=mode;emit('settings',db.settings);return null;},
   set_api_key:({key})=>{db.has_key=!!key;return db.has_key;},
@@ -211,6 +218,23 @@ const H={
   update_memory:({id,content})=>{db.memories.find(m=>m.id===id).content=content;return null;},
   delete_memory:({id})=>{db.memories=db.memories.filter(m=>m.id!==id);return null;},
   skills:()=>db.skills,
+  telegram_status:()=>({enabled:!!db.tg.enabled,has_token:!!db.tg.token,running:!!db.tg.enabled&&!!db.tg.token,error:null,pairing:db.tg.enabled&&db.tg.token&&!db.tg.chats.length?{code:'482913',name:'Amal',expires_in:540}:null,chats:db.tg.chats}),
+  set_telegram_token:({token})=>{db.tg.token=token&&token.trim();if(db.tg.token&&!db.tg.token.includes(':'))throw 'That does not look like a bot token (it looks like 123456:ABC…). Copy it from @BotFather.';return H.telegram_status();},
+  set_telegram_enabled:({enabled})=>{db.tg.enabled=enabled;return H.telegram_status();},
+  remove_telegram_chat:({id})=>{db.tg.chats=db.tg.chats.filter(c=>c.id!==id);return H.telegram_status();},
+  dream_status:()=>({enabled:db.dream!==false,last:db.dreamLog[0]||null,log:db.dreamLog}),
+  dream_now:()=>{const l={at:now(),merged:1,deleted:0,changes:['Merged 2 notes into: Sam\'s work email is sam@example.com']};db.dreamLog.unshift(l);return l;},
+  list_skill_files:()=>db.skillFiles,
+  save_skill_file:({name,content})=>{const n=name.trim().toLowerCase().replace(/[^a-z0-9_]+/g,'-').replace(/^-|-$/g,'');if(!n)throw 'give the skill a name';
+    const m=k=>((content.match(new RegExp('^'+k+':\\s*(.*)$','m'))||[])[1]||'').trim();const l=v=>v.replace(/^\[|\]$/g,'').split(',').map(x=>x.trim()).filter(Boolean);
+    const sf={name:n,description:m('description'),apps:l(m('apps')),triggers:l(m('triggers')),body:content.replace(/^---[\s\S]*?\n---/,'').trim(),content};
+    db.skillFiles=db.skillFiles.filter(x=>x.name!==n).concat(sf).sort((a,b)=>a.name<b.name?-1:1);return sf;},
+  delete_skill_file:({name})=>{db.skillFiles=db.skillFiles.filter(x=>x.name!==name);return null;},
+  import_skill_file:({path})=>{if(!path.trim())throw 'pick a skill folder or a .md file';return null;},
+  export_skill_file:({id})=>{const s=db.skills.find(x=>x.id===id);const n=s.name.toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'');const steps=JSON.parse(s.steps_json);
+    const content='---\nname: '+n+'\ndescription: '+s.trigger+'\n---\n# '+s.name+'\n\n'+steps.map((t,i)=>(i+1)+'. '+t).join('\n')+'\n';
+    db.skillFiles.push({name:n,description:s.trigger,apps:[],triggers:[],body:content,content});return db.skillFiles.at(-1);},
+  reveal_skills_dir:()=>null,
   delete_skill:({id})=>{db.skills=db.skills.filter(m=>m.id!==id);return null;},
   schedules:()=>db.schedules,
   preview_schedule:({spec})=>{

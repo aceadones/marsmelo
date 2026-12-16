@@ -104,6 +104,14 @@ impl Store {
         Ok(())
     }
 
+    /// An edit made by the person: like `update_memory`, and the row becomes theirs
+    /// ("you") if the agent wrote it, so tidying never rewrites or removes their text.
+    pub fn edit_memory_by_user(&self, id: i64, content: &str) -> Result<()> {
+        self.update_memory(id, content)?;
+        self.lock().execute("UPDATE memories SET source='you' WHERE id=?1 AND source IN ('agent','reflection')", [id])?;
+        Ok(())
+    }
+
     pub fn delete_memory(&self, id: i64) -> Result<()> {
         self.lock().execute("DELETE FROM memories WHERE id=?1", [id])?;
         Ok(())

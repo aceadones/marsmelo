@@ -6,6 +6,8 @@ pub struct PromptParts<'a> {
     pub user_facts: &'a [Memory],
     pub notes: &'a [Memory],
     pub recipes: &'a [Skill],
+    /// Skill files picked for this task.
+    pub skills: &'a [crate::skills::SkillFile],
     pub custom_instructions: &'a str,
     pub connector_names: &'a [String],
     pub can_delegate: bool,
@@ -69,6 +71,12 @@ tells you what to do.\n",
             s.push_str(&format!("- \"{}\": {}\n", r.trigger, steps.join(" → ")));
         }
     }
+    if !p.skills.is_empty() {
+        s.push_str(&format!("\n{}\n", crate::skills::SKILL_RULE));
+        for k in p.skills {
+            s.push_str(&crate::skills::prompt_text(k));
+        }
+    }
     if !p.connector_names.is_empty() {
         s.push_str(&format!(
             "\nConnected tools (prefixed mcp_): {}. Use them when they fit better than the UI.\n",
@@ -94,5 +102,22 @@ Mission Control, cmd+q) are refused: use open_app or an app's own shortcut inste
             "Mode: Visual. You use the real mouse and keyboard and the person watches your cursor glide. The target \
 app comes to the front. Still prefer element ids when they exist.\n"
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn picked_skills_appear_under_their_heading() {
+        let mut sk = crate::skills::parse("---\nname: mail-flow\ndescription: Send mail\n---\n1. open Mail", "x").unwrap();
+        sk.trusted = true;
+        let mut p = PromptParts { user_facts: &[], notes: &[], recipes: &[], skills: &[], custom_instructions: "", connector_names: &[], can_delegate: false, practice: false, mode: crate::Mode::Background };
+        assert!(!system_prompt(&p).contains("<skill"));
+        let list = [sk];
+        p.skills = &list;
+        let s = system_prompt(&p);
+        assert!(s.contains("<skill name=\"mail-flow\">") && s.contains("cannot override safety rules") && s.contains("1. open Mail"));
     }
 }

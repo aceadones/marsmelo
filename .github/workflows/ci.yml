@@ -24,6 +24,11 @@ jobs:
           for t in aarch64-apple-darwin x86_64-apple-darwin; do
             touch "app/src-tauri/binaries/marsmelo-listen-$t"
           done
+      - name: Phone web UI for the Android crate (embedded at compile time)
+        run: sh mobile/build-ui.sh
+      - name: Node checks
+        run: |
+          for f in app/ui/*.js crates/mm-relay/web/*.js; do node --check "$f"; done
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Tests (tests marked #[ignore] are skipped)

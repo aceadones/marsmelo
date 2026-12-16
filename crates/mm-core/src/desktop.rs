@@ -158,7 +158,24 @@ impl IdMap {
             self.next = 0;
         }
         let mut taken = vec![false; self.prev.len()];
-        for n in nodes.iter_mut() {
+        // Identical controls (every row's "Details" button) cannot be told apart by position once
+        // a row is added or removed: the next one slides into the old spot. If the number of
+        // look-alikes changed, none of them keeps an old id, so a stale id can never land on a
+        // different item. It fails as "not found" and the model looks again.
+        let count = |list: &[ViewNode], n: &ViewNode| list.iter().filter(|p| p.role == n.role && p.label == n.label).count();
+        let ambiguous: Vec<bool> = nodes
+            .iter()
+            .map(|n| {
+                let (before, now) = (count(&self.prev, n), count(nodes, n));
+                (before > 1 || now > 1) && before != now
+            })
+            .collect();
+        for (i, n) in nodes.iter_mut().enumerate() {
+            if ambiguous[i] {
+                self.next += 1;
+                n.id = self.next;
+                continue;
+            }
             let limit = if n.label.is_some() { MATCH_LABELLED } else { MATCH_UNLABELLED };
             let mut best: Option<(usize, f64)> = None;
             for (j, p) in self.prev.iter().enumerate() {
@@ -587,6 +604,15 @@ pub fn last_other_app() -> Option<i32> {
     *OTHER_APP.lock().unwrap()
 }
 
+/// Name of the app the task is about: the front app, or the one in front before Marsmelo.
+pub fn front_app_name() -> Option<String> {
+    let (pid, app) = mm_ax::focused_app().ok()?;
+    if pid == own_pid() {
+        return mm_ax::Element::application(last_other_app()?).attr_string("AXTitle");
+    }
+    app.attr_string("AXTitle")
+}
+
 /// Keystrokes go to the front app. If Marsmelo's own window is in front,
 /// hand focus back to the app the task is about first.
 fn bring_target_front() {
@@ -887,6 +913,23 @@ mod tests {
         let v = d.snapshot().unwrap();
         d.press(id_of(&v, "New Message")).unwrap();
         d.snapshot().unwrap()
+    }
+
+    #[test]
+    fn look_alike_controls_never_inherit_a_removed_ones_id() {
+        let row = |y: f64| ViewNode { id: 0, role: "Button".into(), label: Some("Details".into()), value: None, frame: Some(Rect { x: 10.0, y, w: 60.0, h: 20.0 }), actionable: true, focused: false, disabled: false };
+        let mut map = IdMap::default();
+        let mut first = vec![row(0.0), row(40.0), row(80.0)];
+        map.assign("Mail", Some("List"), &mut first);
+        let ids: Vec<u32> = first.iter().map(|n| n.id).collect();
+        // Same count: ids stay put.
+        let mut same = vec![row(0.0), row(40.0), row(80.0)];
+        map.assign("Mail", Some("List"), &mut same);
+        assert_eq!(same.iter().map(|n| n.id).collect::<Vec<_>>(), ids);
+        // First row removed: the others slide up, and none may reuse an old id.
+        let mut fewer = vec![row(0.0), row(40.0)];
+        map.assign("Mail", Some("List"), &mut fewer);
+        assert!(fewer.iter().all(|n| !ids.contains(&n.id)), "{fewer:?}");
     }
 
     #[test]

@@ -335,7 +335,7 @@ struct BenchRun {
 }
 
 /// One run of the task in practice mode on a fresh runtime (nothing is saved to the user's data).
-async fn bench_once(model: &str, task: &str, diff: bool) -> Result<BenchRun> {
+async fn bench_once(model: &str, task: &str, diff: bool, budget: f64) -> Result<BenchRun> {
     static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let dir = std::env::temp_dir().join(format!("marsmelo-bench-{}-{}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::SeqCst)));
     let rt = Runtime::open(&dir)?;
@@ -351,9 +351,14 @@ async fn bench_once(model: &str, task: &str, diff: bool) -> Result<BenchRun> {
     s.screen_diff = diff;
     let log = Arc::new(std::sync::Mutex::new(BenchRun::default()));
     let l = log.clone();
+    let stopper = rt.clone();
     let emit: mm_core::agent::Emit = Arc::new(move |e| {
         let mut r = l.lock().unwrap();
         match e {
+            // The cap holds inside a run too: stop it as soon as its own spend passes what is left.
+            Event::Usage { cost_usd, .. } if cost_usd > budget => {
+                stopper.control(mm_core::events::Control::Stop);
+            }
             Event::Thinking { round } => r.rounds = round,
             Event::BrainReply { ms, first_token_ms, .. } => {
                 r.turn_ms.push(ms);
@@ -381,7 +386,8 @@ async fn bench_once(model: &str, task: &str, diff: bool) -> Result<BenchRun> {
             let want = |s: &str, w: &str| s.trim().trim_end_matches('.') == w;
             matches!(sent.as_slice(), [(to, subject, body)] if want(to, "sam@example.com") && want(subject, "Lunch") && want(body, "See you at 1"))
         } else {
-            !sent.is_empty()
+            // A custom task has no known side effect to check: finishing counts.
+            true
         };
     Ok(r)
 }
@@ -409,7 +415,7 @@ async fn bench(args: &[String]) -> Result<()> {
                 eprintln!("stopping: spent ${spent:.4}, over the --max-cost of ${max_cost}");
                 break 'models;
             }
-            match bench_once(m, &task, diff).await {
+            match bench_once(m, &task, diff, (max_cost - spent).max(0.0)).await {
                 Ok(r) => {
                     spent += r.cost;
                     all.push(r);
