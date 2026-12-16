@@ -112,15 +112,42 @@ fn request_permissions() -> Value {
 
 #[tauri::command]
 fn open_privacy(pane: String) -> R<()> {
+    // Ask first, so Marsmelo is registered and shows up in the list when the pane opens.
+    match pane.as_str() {
+        "screen" => {
+            if !mm_core::desktop::permissions().screen_recording {
+                mm_core::desktop::request_permissions();
+            }
+        }
+        "mic" => {}
+        _ => {
+            if !mm_core::desktop::permissions().accessibility {
+                mm_core::desktop::request_permissions();
+            }
+        }
+    }
     let anchor = match pane.as_str() {
         "screen" => "Privacy_ScreenCapture",
         "mic" => "Privacy_Microphone",
         _ => "Privacy_Accessibility",
     };
-    std::process::Command::new("open")
-        .arg(format!("x-apple.systempreferences:com.apple.preference.security?{anchor}"))
-        .spawn()
-        .map_err(err)?;
+    // Newer macOS versions moved the privacy panes; try the current link, then the old one.
+    let modern = format!("x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?{anchor}");
+    let legacy = format!("x-apple.systempreferences:com.apple.preference.security?{anchor}");
+    let ok = std::process::Command::new("open").arg(&modern).status().map(|s| s.success()).unwrap_or(false);
+    if !ok {
+        std::process::Command::new("open").arg(&legacy).spawn().map_err(err)?;
+    }
+    Ok(())
+}
+
+/// Forget Marsmelo's saved permission so macOS asks again. Fixes the "it is switched on but
+/// still says Needed" case that happens after the app is rebuilt or updated.
+#[tauri::command]
+fn reset_permissions() -> R<()> {
+    for svc in ["Accessibility", "ScreenCapture"] {
+        let _ = std::process::Command::new("tccutil").args(["reset", svc, "app.marsmelo.desktop"]).status();
+    }
     Ok(())
 }
 
@@ -951,6 +978,7 @@ fn main() {
             test_key,
             list_models,
             request_permissions,
+            reset_permissions,
             open_privacy,
             chats,
             messages,
