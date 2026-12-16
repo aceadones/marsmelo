@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en" class="pillpage">
+<head>
+<meta charset="utf-8">
+<title>Marsmelo call</title>
+<link rel="stylesheet" href="app.css">
+<link rel="stylesheet" href="call.css">
+<style>body{font:13px/1.3 var(--font);cursor:default}</style>
+</head>
+<body>
+<div class="cp-wrap"><div class="cp" id="cp" data-m="0" title="Click to open Marsmelo">
+  <span class="cp-grip" id="grip" data-tauri-drag-region title="Drag to move. Double-click to put it back."><i></i><i></i><i></i><i></i><i></i><i></i></span>
+  <span class="cp-meter" id="meter"></span>
+  <span class="cp-tx" id="tx">Listening</span>
+  <span class="cp-q" id="q" hidden></span>
+  <button class="cp-b mute" id="mute" title="Mute the microphone (the call stays on)">Mute</button>
+  <button class="cp-b end" id="end" title="End the call">End</button>
+</div></div>
+<script>if(!window.__TAURI__)document.write('<script src="dev-mock.js"><\/script>')</script>
+<script src="callpill.js"></script>
+</body>
+</html>

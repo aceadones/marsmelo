@@ -68,7 +68,14 @@ const V=MMVoice.create({
   },
   onError:m=>{inp.placeholder=m;setTimeout(()=>{if(!V.active)inp.placeholder='Tell Marsmelo what to do…';},4000);}
 });
-mic.onclick=()=>{invoke('speak_stop').catch(()=>{});V.toggle();};
+mic.onclick=()=>{invoke('speak_stop').catch(()=>{});if(V.active)V.toggle();else MMPerm.gate().then(ok=>{if(ok)V.toggle();});};
+/* ---------- call mode (hands-free): see call.js. Hooks only. ---------- */
+const callBtn=$('#callbtn');callBtn.innerHTML=MMCall.ICON;
+MMCall.init({role:'bar',onMessage:(m)=>{inp.placeholder=m;setTimeout(()=>{if(!V.active)inp.placeholder='Tell Marsmelo what to do…';},5000);}});
+callBtn.onclick=()=>MMCall.toggle();
+let openedAt=0;
+/* Clicking away (focus goes to another app) shrinks the call into the small pill. */
+window.addEventListener('blur',()=>{if(MMCall.state.active&&Date.now()-openedAt>500)invoke('call_minimize').catch(()=>{});});
 let alwaysAsk=false;
 invoke('app_state').then(s=>{alwaysAsk=!!s.settings.always_ask;}).catch(()=>{});
 listen('settings',e=>{if(e.payload)alwaysAsk=!!e.payload.always_ask;});
@@ -129,6 +136,7 @@ run.addEventListener('keydown',e=>{if(e.key==='Enter'&&e.target.id==='ask-in')se
 function sendAnswer(){const i=$('#ask-in');if(!i||!i.value.trim())return;invoke('control',{c:{type:'answer',text:i.value.trim()}});st.ask=null;paint();}
 
 listen('bar-open',()=>{
+  openedAt=Date.now();if(MMCall.state.active&&MMCall.state.minimized)invoke('call_expand',{openBar:false}).catch(()=>{});
   if(st&&st.fin){st=null;setRunning(false);inp.disabled=false;inp.value='';paint();}
   loadThread();
   inp.focus();if(!V.active)inp.select();

@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Marsmelo bar</title>
 <link rel="stylesheet" href="app.css">
+<link rel="stylesheet" href="call.css">
 <style>
 html,body{background:transparent!important;overflow:hidden;height:auto;min-height:0}
 /* The window is the card plus 36px of transparent padding, so the shadow always fits. */
@@ -64,13 +65,17 @@ body{width:712px;padding:36px;-webkit-user-select:none}
     <input id="inp" type="text" placeholder="Tell Marsmelo what to do…" autocomplete="off" spellcheck="false" autofocus>
     <span class="vpill" id="vpill"></span>
     <div class="mode" id="mode" title="Background works inside the app without moving your pointer. Visual uses the real mouse and keyboard."><button data-m="background">Background</button><button data-m="visual">Visual</button></div>
+    <button class="callbtn" id="callbtn" title="Start a call: hands-free, Marsmelo keeps listening"></button>
     <button class="mic" id="mic" title="Speak (click to start, click again to finish)"></button>
     <button class="go" id="go" title="Send"><svg class="i" viewBox="0 0 16 16"><path d="M8 13V3M3.5 7.5 8 3l4.5 4.5"/></svg></button>
   </div>
+  <div data-slot="perm" hidden></div>
+  <div data-slot="call" hidden></div>
   <div id="run" hidden></div>
 </div>
 <script>if(!window.__TAURI__)document.write('<script src="dev-mock.js"><\/script>')</script>
 <script src="voice.js"></script>
+<script src="call.js"></script>
 <script src="bar.js"></script>
 </body>
 </html>

@@ -108,6 +108,7 @@ function create(opts){
         }
         break;}
       case 'error':
+        window.MMPerm&&MMPerm.fromError(p);
         endSession();setState('idle');restore();
         opts.onError&&opts.onError(p.message||'Voice input failed.');break;
       case 'end':

@@ -254,7 +254,17 @@ const H={
     ev({type:'status',text:'Waiting'});
     window.__vt=setTimeout(()=>{ev({type:'ready'});window.__vi=setInterval(()=>{n++;ev({type:'level',rms:Math.abs(Math.sin(n/3))*.8*Math.random()+.1});if(n%6===0&&n/6<=words.length)ev({type:'partial',text:words.slice(0,n/6).join(' ')});},66);},300);return sid;},
   voice_stop:()=>{const ev=o=>emit('voice',{...o,session:window.__vsid});clearInterval(window.__vi);setTimeout(()=>{ev({type:'final',text:'open Safari and go to apple dot com'});ev({type:'end'});},300);return true;},
-  voice_cancel:()=>{const ev=o=>emit('voice',{...o,session:window.__vsid});clearTimeout(window.__vt);clearInterval(window.__vi);ev({type:'end'});return true;},hide_bar:()=>{console.log('[mock] hide_bar');return null;},bar_reset_pos:()=>null,bar_glass:()=>false,active_chat:()=>db.chats&&db.chats[0]?db.chats[0].id:null,new_conversation:()=>{window.__mockNew=true;return null;},bar_thread:()=>window.__mockNew?null:{chat_id:1,title:'Open Safari and go to apple.com',last:[{role:'user',content:'Open Safari and go to apple.com'},{role:'assistant',content:'Done. Safari is open on apple.com.'}]},bar_resize:({height})=>{console.log('[mock] bar_resize',height);return null;}
+  voice_cancel:()=>{const ev=o=>emit('voice',{...o,session:window.__vsid});clearTimeout(window.__vt);clearInterval(window.__vi);ev({type:'end'});return true;},hide_bar:()=>{console.log('[mock] hide_bar');return null;},
+  /* call mode + permissions (?perm=denied|speech|ask|ok, ?call=1|muted|working|queued|speaking, ?callmin) */
+  voice_permissions:()=>{const m=(/[?&]perm=(\w+)/.exec(location.search)||[0,'ok'])[1];return m==='denied'?{mic:'denied',speech:'authorized'}:m==='speech'?{mic:'authorized',speech:'denied'}:m==='both'?{mic:'denied',speech:'denied'}:m==='ask'?{mic:'notDetermined',speech:'notDetermined'}:{mic:'authorized',speech:'authorized'};},
+  call_start:()=>{emit('call',{type:'ui',active:true,minimized:false,muted:false});return null;},
+  call_stop:()=>{emit('call',{type:'ui',active:false,minimized:false,muted:false});emit('call',{type:'ended',reason:'ended'});return null;},
+  call_toggle:()=>null,call_mute:()=>{window.__cm=!window.__cm;emit('call',{type:'ui',active:true,minimized:!!window.__cmin,muted:window.__cm});return null;},
+  call_minimize:()=>{window.__cmin=true;emit('call',{type:'ui',active:true,minimized:true,muted:!!window.__cm});return null;},
+  call_expand:()=>{window.__cmin=false;emit('call',{type:'ui',active:true,minimized:false,muted:!!window.__cm});return null;},
+  call_state:()=>({active:/[?&]call/.test(location.search),minimized:false,muted:/call=muted/.test(location.search)}),
+  call_requeue:()=>null,call_pill_saved:()=>null,call_pill_reset:()=>null,open_privacy:a=>{console.log('[mock] open_privacy',a);return null;},
+  bar_reset_pos:()=>null,bar_glass:()=>false,active_chat:()=>db.chats&&db.chats[0]?db.chats[0].id:null,new_conversation:()=>{window.__mockNew=true;return null;},bar_thread:()=>window.__mockNew?null:{chat_id:1,title:'Open Safari and go to apple.com',last:[{role:'user',content:'Open Safari and go to apple.com'},{role:'assistant',content:'Done. Safari is open on apple.com.'}]},bar_resize:({height})=>{console.log('[mock] bar_resize',height);return null;}
 };
 const invoke=async(cmd,args)=>{
   await sleep(20);
@@ -263,6 +273,8 @@ const invoke=async(cmd,args)=>{
 };
 window.__TAURI__={core:{invoke},event:{listen}};
 window.__mock={emit,mm,db,H};
+// ?still freezes transitions so headless screenshots show the settled state.
+if(/[?&]still/.test(location.search)){const st=document.createElement('style');st.textContent='*,*::before,*::after{transition:none!important;animation-duration:0s!important;animation-delay:0s!important}';document.head.appendChild(st);}
 // Overlay page: loop a cursor demo so it can be previewed.
 if(/overlay\.html/.test(location.pathname)&&!/[?&]manual/.test(location.search)){
   setTimeout(async()=>{
@@ -271,6 +283,19 @@ if(/overlay\.html/.test(location.pathname)&&!/[?&]manual/.test(location.search))
     for(const [x,y] of pts){mm({type:'step',index:0,label:'Click at '+x+', '+y,status:'running'});mm({type:'cursor',x,y,phase:'move'});await sleep(900);mm({type:'cursor',x,y,phase:'click'});mm({type:'highlight',rect:{x:x-80,y:y-20,w:200,h:44},label:'Button'});await sleep(900);}
   },600);
 }
+{const c=(/[?&]call(?:=(\w+))?/.exec(location.search)||[])[1]||(/[?&]call\b/.test(location.search)?'1':'');
+ if(c||/callpill\.html/.test(location.pathname)){
+  const m=c==='muted';window.__cm=m;
+  setTimeout(()=>{
+    emit('call',{type:'ui',active:true,minimized:/callpill/.test(location.pathname),muted:m});emit('call',{type:'state',state:'listening'});
+    const status={working:'Working',speaking:'Speaking',muted:'Muted'}[c]||'Listening';
+    emit('call',{type:'status',status,queued:c==='queued'?1:0});
+    if(c==='working'||c==='queued')mm({type:'step',index:1,label:'Typing in Subject',pill:'Typing in Subject',status:'running'});
+    if(c==='speaking'||c==='working'||c==='queued')emit('call',{type:'utterance',text:'Open Spotify and play my focus playlist',action:'send'});
+    else emit('call',{type:'transcript',text:c==='muted'?'':'send a message to Anna saying I will be ten minutes late'});
+    let n=0;setInterval(()=>{n++;emit('call',{type:'level',rms:status==='Muted'?0:Math.abs(Math.sin(n/2.3))*.8*(.4+Math.random()*.6)+.08});},66);
+  },400);}}
+if(/[?&]gate/.test(location.search))setTimeout(()=>window.MMPerm&&MMPerm.gate(),900);
 if(/bar\.html/.test(location.pathname)&&location.search.includes('open'))setTimeout(()=>emit('bar-open',null),300);
 // Preview helpers: ?page=bots opens a page; ?page=cta also presses "Get it first on Beta"; &channel=beta starts on Beta.
 {const m=/[?&]page=(\w+)/.exec(location.search);

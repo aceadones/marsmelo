@@ -126,7 +126,7 @@ const hasThread=()=>S.chatId!=null||S.msgs.length>0||!!S.R;
 /* ---------- composer ---------- */
 const running=()=>!!(S.R&&!S.R.fin);
 function compBox(ph){
-  return `<div class="comp-box"><textarea id="cin" rows="1" placeholder="${esc(ph)}" spellcheck="true"></textarea><span class="vpill">${MMVoice.BARS}<span>Listening</span></span><button class="mic" data-act="mic" title="Speak (click to start, click again to finish)">${ic('mic')}</button><button class="send" id="send" data-act="send" title="Send">${ic('up')}</button></div>`;
+  return `<div data-slot="perm" hidden></div><div data-slot="call" hidden></div><div class="comp-box"><textarea id="cin" rows="1" placeholder="${esc(ph)}" spellcheck="true"></textarea><span class="vpill">${MMVoice.BARS}<span>Listening</span></span><button class="callbtn" data-act="call">${MMCall.ICON}</button><button class="mic" data-act="mic" title="Speak (click to start, click again to finish)">${ic('mic')}</button><button class="send" id="send" data-act="send" title="Send">${ic('up')}</button></div>`;
 }
 /* ---------- voice ---------- */
 const V=MMVoice.create({
@@ -141,10 +141,18 @@ const V=MMVoice.create({
   sameContext:c=>!!c&&S.page===c.page&&S.chatId===c.chatId&&!!$('#cin'),
   stash:(c,text)=>{if(c&&c.page==='home')S.drafts[c.chatId==null?'new':c.chatId]=text;}
 });
+/* Call mode (hands-free): the section, banners and driver live in call.js. Hooks only. */
+MMCall.init({role:'main',
+  onMessage:(m,k)=>toast(m,k),
+  // Start a spoken task in the chat that is open (or the last one), else a new chat.
+  send:async text=>{
+    const r=await inv('run_task',{task:text,chatId:S.chatId??MMCall.chat??null,byVoice:true});
+    return r!==ERR;
+  }});
 function draftKey(){return S.chatId==null?'new':S.chatId;}
 function bindComposer(){
   const t=$('#cin');if(!t)return;
-  V.paintMics();
+  V.paintMics();MMCall.paint();MMPerm.paint();
   t.addEventListener('input',()=>{autogrow();updateSend();});
   t.addEventListener('keydown',e=>{
     if(e.isComposing)return;
@@ -491,12 +499,13 @@ const sw=(k,on)=>`<label class="switch"><input type="checkbox" data-s="${k}" ${o
 const seg=(k,opts,cur)=>`<div class="seg" data-seg="${k}">${opts.map(([v,l])=>`<button data-v="${v}" class="${cur===v?'on':''}">${l}</button>`).join('')}</div>`;
 const row=(t,sub,ctl,col)=>`<div class="row ${col?'col':''}"><div class="lbl"><b>${t}</b>${sub?`<small>${sub}</small>`:''}</div>${ctl||''}</div>`;
 async function pSettings(){
-  await refreshState();
+  await refreshState();await MMPerm.refresh(false);
   const s=S.settings,st=S.st||{},p=st.permissions||{};
   const ch=s.update_channel==='beta'?'beta':'stable',chLabel=ch==='beta'?'Beta':'Stable';
   const us=await _inv('update_status',{check:false}).catch(()=>null);
   const chanNote=ch==='beta'||(us&&us.note)?`<div class="row col chan-note">${ch==='beta'?'<p>You’re on the <b>Beta</b> channel. You’ll be offered prerelease builds, which can be rough around the edges. You can switch back any time; switching back never installs an older version.</p>':''}${us&&us.note?`<p>${esc(us.note)}</p>`:''}</div>`:'';
   const perm=(ok,label,sub,key,pane)=>row(label,sub,`<span class="badge ${ok?'ok':'warn'}">${ok?'Granted':'Needed'}</span>${ok?'':`<button class="btn sm primary" data-act="perm-grant">Grant</button>`}<button class="btn sm" data-act="perm-open" data-pane="${pane}">Open Settings</button>`);
+  const vperm=(k,label,sub)=>{const v=MMPerm.state[k],ok=v==='authorized';return row(label,sub+(v==='restricted'?' This Mac restricts it.':''),`<span class="badge ${ok?'ok':'warn'}">${ok?'Granted':'Needed'}</span>${ok?'':`<button class="btn sm primary" data-act="perm-voice">${v==='notDetermined'||v==='unknown'?'Grant':'Try again'}</button>`}<button class="btn sm" data-act="perm-open" data-pane="${k}">Open Settings</button><button class="btn sm" data-act="perm-voice-check">Check again</button>`);};
   const agents=(st.agents||[]).map(a=>row(a.kind==='codex'?'Codex':'Claude Code',`${esc(a.path)}`,`<span class="badge">${esc(a.version||'')}</span><span class="badge ${a.signed_in?'ok':'warn'}">${a.signed_in?'Signed in':'Not signed in'}</span>`)).join('')||row('No agents found','Install Codex or Claude Code to let Marsmelo delegate coding work to them.','');
   return `<div class="page"><h1>Settings</h1><p class="sub">Changes save automatically.</p>
   <h2>Model</h2><div class="card pad cm" id="cm"></div>
@@ -524,16 +533,20 @@ async function pSettings(){
   <h2>Permissions</h2><div class="card rows" id="perms">
     ${perm(p.accessibility,'Accessibility','Lets Marsmelo click and type for you.','a','accessibility')}
     ${perm(p.screen_recording,'Screen Recording','Lets Marsmelo see what is on screen. After switching it on, quit and reopen Marsmelo.','s','screen')}
+    ${vperm('mic','Microphone','Lets Marsmelo hear you. Speech is turned into text on this Mac.')}
+    ${vperm('speech','Speech Recognition','Turns what you say into text, on this Mac.')}
     ${row('Switched on but still says Needed?','This happens after an update. Reset Marsmelo’s permissions, press Grant, switch both on, then restart Marsmelo.',`<button class="btn sm" data-act="perm-reset">Reset permissions</button>`)}</div>
   <h2>Shortcut</h2><div class="card rows">${row('Command bar','Open the command bar from anywhere.',`<input class="input mono" data-s="hotkey" value="${esc(s.hotkey)}" style="width:150px">`)}</div>
   <h2>Voice</h2><div class="card rows">
+    ${row('Call shortcut','Press to start or end a hands-free call. Leave empty to turn it off.',`<input class="input mono" data-s="call_hotkey" value="${esc(s.call_hotkey||'')}" placeholder="Alt+Shift+C" style="width:150px">`)}
+    ${row('Talk back during calls','Speak replies while on a call, even if “Speak replies” below is off.',sw('call_speak_replies',s.call_speak_replies!==false))}
     ${row('Send when I stop talking','Start the task as soon as push-to-talk finishes. Off means the words wait in the box for you.',sw('voice_auto_send',s.voice_auto_send!==false))}
     ${row('Language','Speech language, like en-US or de-DE. Leave empty to use your Mac’s language.',`<input class="input mono" data-s="voice_locale" value="${esc(s.voice_locale||'')}" placeholder="System language" style="width:150px">`)}
     ${row('Push-to-talk shortcut','Hold to talk, let go to finish. Leave empty to turn it off.',`<input class="input mono" data-s="push_to_talk_hotkey" value="${esc(s.push_to_talk_hotkey||'')}" placeholder="Alt+Shift+Space" style="width:150px">`)}
     ${row('Speak replies','Short spoken answers with your Mac’s own voice. Nothing leaves your Mac. Esc or the talk shortcut silences it.',seg('speak_replies',[['off','Off'],['when_asked','When I use voice'],['always','Always']],s.speak_replies||'when_asked'))}
     ${row('Voice','Any voice installed on this Mac.',`<div style="display:flex;gap:8px"><select class="input" id="voice-sel" data-s="speech_voice" style="width:200px"><option value="">System default</option>${s.speech_voice?`<option value="${esc(s.speech_voice)}" selected>${esc(s.speech_voice)}</option>`:''}</select><button class="btn sm" data-act="speak-test">Try it</button></div>`)}
     ${row('Speaking speed','','<div style="display:flex;gap:10px;align-items:center"><input class="range" type="range" min="0.6" max="1.6" step="0.1" data-s="speech_rate" data-num="1" value="'+(s.speech_rate||1)+'"><b id="sr-v" style="width:36px">'+Number(s.speech_rate||1).toFixed(1)+'×</b></div>')}
-    ${row('Microphone','Marsmelo asks the first time you use voice. Speech is transcribed on this Mac.',`<button class="btn sm" data-act="perm-open" data-pane="mic">Open Settings</button>`)}
+    <div data-slot="perm" hidden></div>
   </div>
   <h2>Appearance</h2><div class="card rows">${row('Theme','',seg('theme',[['system','System'],['light','Light'],['dark','Dark']],s.theme||'system'))}</div>
   <h2>About</h2><div class="card rows">${row('Marsmelo',`<span class="sel">v${esc(st.version||'')} · ${chLabel}</span>`,'')}${row('Release channel','<b class="chan-line">Stable</b>: tested releases. <b class="chan-line">Beta</b>: new features first, may have rough edges.',seg('update_channel',[['stable','Stable'],['beta','Beta']],ch))}${chanNote}${row('Check for updates','Looks at GitHub Releases when Marsmelo opens and every 6 hours. Updates never install while a task is running.',sw('auto_check_updates',s.auto_check_updates!==false)+`<button class="btn sm" data-act="upd-check">Check now</button>`)}${row('Data folder',`<span class="mono sel">${esc(st.data_dir||'')}</span>`,`<button class="btn sm" data-act="reveal-data">Show in Finder</button>`)}</div></div>`;
@@ -542,6 +555,7 @@ const cmCtx=()=>({raw:_inv,toast,settings:()=>S.settings,hasKey:()=>!!(S.st&&S.s
   saved:o=>{if(o&&o.settings)S.settings=o.settings;if(S.st&&o)S.st.has_key=!!o.has_key;updateFoot();if(S.page==='settings'){const y=view.scrollTop;renderMain().then(()=>{view.scrollTop=y;});}}});
 AFTER.settings=tok=>{
   const cm=$('#cm');if(cm)MMConnect.mount(cm,cmCtx());
+  MMPerm.paint();
   if(S.hlChannel){S.hlChannel=false;const r=$('[data-seg="update_channel"]');const row=r&&r.closest('.row');
     if(row){row.scrollIntoView({block:'center',behavior:'smooth'});row.classList.add('flash');setTimeout(()=>row.classList.remove('flash'),2600);}}
   inv('voices').then(l=>{const sel=$('#voice-sel');if(!sel||l===ERR||!Array.isArray(l))return;const cur=S.settings.speech_voice||'';
@@ -634,7 +648,10 @@ document.addEventListener('click',async e=>{
       await loadChats();renderNav();renderMain();break;}
     case 'send':doSend();break;
     case 'speak-test':inv('speak_test',{voice:S.settings.speech_voice||'',rate:Number(S.settings.speech_rate)||1});break;
-    case 'mic':inv('speak_stop');V.toggle();break;
+    case 'mic':inv('speak_stop');if(V.active)V.toggle();else MMPerm.gate().then(ok=>{if(ok)V.toggle();});break;
+    case 'call':MMCall.toggle();break;
+    case 'perm-voice':await MMPerm.gate();await MMPerm.refresh(true);S.page==='settings'&&renderMain();break;
+    case 'perm-voice-check':await MMPerm.refresh(false);S.page==='settings'&&renderMain();break;
     case 'stop':inv('control',{c:{type:'stop'}});break;
     case 'chip':{const t=$('#cin');if(t){t.value=el.dataset.t;autogrow();updateSend();t.focus();}break;}
     case 'toggle-practice':{S.settings.practice=!S.settings.practice;queueSave();renderMain();updateFoot();break;}
