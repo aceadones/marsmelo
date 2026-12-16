@@ -126,6 +126,8 @@ pub struct Agent {
     recipe: Mutex<Vec<String>>,
     /// Risky actions already carried out in this run (by reason).
     risky_done: Mutex<Vec<String>>,
+    /// Rules the person approved ("ask") during this run: one approval covers the run.
+    gate_ok: Mutex<HashSet<String>>,
 }
 
 /// Replace every full screen list in the history with a short note.
@@ -182,6 +184,7 @@ impl Agent {
             step_no: Mutex::new(0),
             recipe: Mutex::new(vec![]),
             risky_done: Mutex::new(vec![]),
+            gate_ok: Mutex::new(HashSet::new()),
         }
     }
 
@@ -197,7 +200,18 @@ impl Agent {
 
     async fn look(&self) -> Result<View> {
         let d = self.desktop.clone();
-        let v = blocking(move || d.snapshot()).await?;
+        let mut v = blocking(move || d.snapshot()).await?;
+        // An app the rules never allow (or a permission dialog) is not described to the model at all.
+        let rules = self.rt.app_rules();
+        let d = self.desktop.clone();
+        let ctx = blocking(move || Ok(d.front_context())).await?;
+        let hidden = crate::rules::system_dialog(&ctx.target)
+            || ctx.also_front.as_ref().is_some_and(crate::rules::system_dialog)
+            || crate::rules::evaluate(&rules, &ctx) == crate::rules::Level::Never;
+        if hidden {
+            v.text = format!("App: {} | Window: (hidden)\nThis screen is off limits: your rules or macOS protect it, so you cannot see or act here. Tell the person.\n", v.app);
+            v.nodes.clear();
+        }
         self.emit(Event::Screen { app: v.app.clone(), window: v.window.clone(), elements: v.nodes.len(), ms: v.took_ms });
         Ok(v)
     }
@@ -327,6 +341,31 @@ impl Agent {
             return StepResult::fail("The person moved the mouse, so this step was skipped. Check the new screen before continuing.");
         }
 
+        // The one gate: app and website rules, password fields, permission dialogs, Local only.
+        let mut gate_ask: Option<(String, String)> = None;
+        if call.name == "delegate" && self.settings.local_only {
+            let reason = "Local only is on, so Marsmelo does not hand tasks to cloud agents.".to_string();
+            self.emit(step(StepStatus::Failed, Some(reason.clone())));
+            self.emit(Event::Blocked { code: crate::privacy::LOCAL_ONLY_CODE.into(), reason: reason.clone() });
+            return StepResult::fail(format!("Marsmelo blocked this step: {reason}"));
+        }
+        match crate::rules::gate(&self.desktop, self.rt.app_rules(), &call.name, args, node.as_ref().map(|n| n.id)).await {
+            crate::rules::Verdict::Allow => {}
+            crate::rules::Verdict::Block { reason, code } => {
+                self.emit(step(StepStatus::Failed, Some(reason.clone())));
+                self.emit(Event::Blocked { code: code.into(), reason: reason.clone() });
+                self.emit(Event::Say { text: reason.clone() });
+                return StepResult::fail(format!(
+                    "Marsmelo blocked this step: {reason} Do not look for another way around it; tell the person what you need them to do."
+                ));
+            }
+            crate::rules::Verdict::Ask { reason, key } => {
+                if !self.gate_ok.lock().unwrap().contains(&key) {
+                    gate_ask = Some((reason, key));
+                }
+            }
+        }
+
         self.emit(step(StepStatus::Running, None));
         if let Some(f) = node.as_ref().and_then(|n| n.frame) {
             let (cx, cy) = f.center();
@@ -336,11 +375,13 @@ impl Agent {
             }
         }
 
-        if let Some(mut reason) = risk(&call.name, args, label.as_deref()) {
+        let risk_reason = risk(&call.name, args, label.as_deref());
+        let gate_reason = gate_ask.as_ref().map(|(r, _)| format!("{r}. Allow this task to work there?"));
+        if let Some(mut reason) = risk_reason.clone().or(gate_reason) {
             let secs = self.settings.confirm_seconds.max(1);
             // Doing the same risky thing twice in one run is usually a model
             // looping (sending an email twice): always wait for a click then.
-            let repeat = self.risky_done.lock().unwrap().contains(&reason);
+            let repeat = risk_reason.is_some() && self.risky_done.lock().unwrap().contains(&reason);
             let key = reason.clone();
             if repeat {
                 reason = format!("Again? {reason} (this already happened once in this task)");
@@ -349,7 +390,12 @@ impl Agent {
             self.emit(Event::Confirm { id: index, reason: reason.clone(), seconds: secs, needs_click, action: crate::pill::confirm_action(&reason) });
             let go = self.inbox.countdown(index, secs, needs_click).await;
             if go {
-                self.risky_done.lock().unwrap().push(key);
+                if risk_reason.is_some() {
+                    self.risky_done.lock().unwrap().push(key);
+                }
+                if let Some((_, k)) = &gate_ask {
+                    self.gate_ok.lock().unwrap().insert(k.clone());
+                }
             }
             self.emit(Event::ConfirmResolved { id: index, approved: go });
             if !go {
@@ -561,6 +607,26 @@ impl Agent {
         Ok(StepResult { ok, stop_batch: false, text: tools::short(&text, 6000), finished: None, recipe: None })
     }
 
+    /// At the daily cap the run waits for "Continue anyway". Returns a message when the person says no
+    /// (or stops), None when it may go on.
+    async fn budget_pause(&self, live_cost: f64) -> Option<String> {
+        let st = self.rt.budget_status(live_cost);
+        if !st.paused {
+            return None;
+        }
+        let reason = format!("Today's budget of ${:.2} is reached (${:.2} spent). Continue anyway?", st.cap_usd, st.spent_usd);
+        self.emit(Event::Budget { level: 100, spent_usd: st.spent_usd, cap_usd: st.cap_usd, paused: true, message: crate::budget::message(100, st.spent_usd, st.cap_usd) });
+        self.emit(Event::Confirm { id: crate::budget::CONTINUE_ID, reason, seconds: 60, needs_click: true, action: "Continue".into() });
+        let go = self.inbox.countdown(crate::budget::CONTINUE_ID, 60, true).await;
+        self.emit(Event::ConfirmResolved { id: crate::budget::CONTINUE_ID, approved: go });
+        if go {
+            self.rt.budget_continue();
+            None
+        } else {
+            Some("Paused at your daily budget. Raise it or choose Continue anyway in Usage to go on.".into())
+        }
+    }
+
     /// Run the task to the end.
     pub async fn run(&self, task: &str, tools: Vec<ToolSpec>, system: String, history: Vec<Message>) -> Outcome {
         let started = Instant::now();
@@ -582,6 +648,9 @@ impl Agent {
         for round in 1..=self.settings.max_rounds {
             if self.inbox.stopped() {
                 return finish(RunStatus::Stopped, "Stopped.".into(), steps, usage);
+            }
+            if let Some(stopped) = self.budget_pause(usage.cost_usd).await {
+                return finish(RunStatus::Stopped, stopped, steps, usage);
             }
             self.emit(Event::Thinking { round });
             let req = ChatRequest {
@@ -626,11 +695,12 @@ impl Agent {
             let (resp, results) = tokio::join!(chat, exec);
             let resp = match resp {
                 Ok(r) => r,
-                Err(e) => return finish(RunStatus::Failed, format!("The model failed: {e:#}"), steps, usage),
+                Err(e) => return finish(RunStatus::Failed, crate::privacy::explain(&e), steps, usage),
             };
             usage.add(&resp.usage);
             self.emit(Event::BrainReply { ms: resp.total_ms, first_token_ms: resp.first_token_ms, steps: resp.tool_calls.len() });
             self.emit(Event::Usage { tokens_in: usage.input_tokens, tokens_out: usage.output_tokens, cost_usd: usage.cost_usd });
+            self.rt.budget_check(usage.cost_usd, &self.emit);
             steps += results.iter().filter(|(_, r)| r.ok).count() as u32;
             said.push_str(&resp.text);
 

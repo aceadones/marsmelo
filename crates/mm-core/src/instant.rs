@@ -112,6 +112,8 @@ impl Runtime {
 
         if approved {
             let n = plan.actions.len();
+            let rules = self.app_rules();
+            let mut ok_keys: std::collections::HashSet<String> = Default::default();
             for (i, action) in plan.actions.iter().enumerate() {
                 let index = i as u32 + 1;
                 if inbox.stopped() {
@@ -119,6 +121,35 @@ impl Runtime {
                     status = RunStatus::Stopped;
                     summary = "Stopped.".into();
                     break;
+                }
+                // The same gate as the agent's own steps, checked just before each action
+                // (so "open Terminal, then type" is judged against Terminal, not what was in front).
+                let (gate_tool, gate_args) = action.tool();
+                match crate::rules::gate(&desktop, rules.clone(), gate_tool, &gate_args, None).await {
+                    crate::rules::Verdict::Allow => {}
+                    crate::rules::Verdict::Block { reason, code } => {
+                        emit(Event::Blocked { code: code.into(), reason: reason.clone() });
+                        emit(step(index, action, StepStatus::Failed, Some(reason.clone())));
+                        status = RunStatus::Failed;
+                        summary = reason;
+                        break;
+                    }
+                    crate::rules::Verdict::Ask { reason, key } => {
+                        if !ok_keys.contains(&key) {
+                            let secs = settings.confirm_seconds.max(1);
+                            let cid = 100 + index;
+                            emit(Event::Confirm { id: cid, reason: format!("{reason}. Allow this?"), seconds: secs, needs_click: settings.always_ask, action: "Going ahead".into() });
+                            let go = inbox.countdown(cid, secs, settings.always_ask).await;
+                            emit(Event::ConfirmResolved { id: cid, approved: go });
+                            if !go {
+                                emit(step(index, action, StepStatus::Cancelled, Some("cancelled by you".into())));
+                                status = RunStatus::Stopped;
+                                summary = "Cancelled.".into();
+                                break;
+                            }
+                            ok_keys.insert(key);
+                        }
+                    }
                 }
                 if !(i == 0 && confirmed) {
                     emit(step(index, action, StepStatus::Running, None));

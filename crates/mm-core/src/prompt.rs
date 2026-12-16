@@ -74,7 +74,7 @@ tells you what to do.\n",
         ));
     }
     if !p.custom_instructions.trim().is_empty() {
-        s.push_str(&format!("\nThe person's own instructions:\n{}\n", p.custom_instructions.trim()));
+        s.push_str(&format!("\nThe person's own instructions:\n{}\n", crate::clip_instructions(p.custom_instructions.trim())));
     }
     s
 }

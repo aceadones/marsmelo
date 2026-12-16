@@ -11,6 +11,8 @@ use serde_json::{Value, json};
 pub async fn locate(rt: &Runtime, desktop: &dyn Desktop, description: &str) -> Result<(f64, f64)> {
     let key = rt.api_key().ok_or_else(|| anyhow!("finding things in screenshots needs an OpenRouter key"))?;
     let (data_url, rect, (pw, ph)) = desktop.screenshot()?;
+    // A screenshot leaves the Mac here: log it, and refuse it when Local only is on.
+    rt.guard_request("OpenRouter", "openrouter.ai", &rt.settings().locator_model, data_url.len(), &["text", "screenshot"])?;
     let client = OpenAiCompat::openrouter(key);
     let settings = rt.settings();
 

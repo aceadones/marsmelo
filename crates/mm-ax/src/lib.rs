@@ -5,6 +5,9 @@
 //! the agent can say `press(12)` instead of guessing pixels.
 
 mod ffi;
+mod info;
+
+pub use info::{ElementInfo, app_name, focused_info, info_at, info_of};
 
 use anyhow::{Result, anyhow, bail};
 use core_foundation::array::{CFArray, CFArrayRef};
