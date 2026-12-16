@@ -5,6 +5,30 @@ computer-use agent for macOS: it reads the front window through the Accessibilit
 plans with a fast model, and presses, types and clicks in your real apps while its own
 cursor shows you what it is doing.
 
+## Install
+
+Marsmelo is free and open source. It is **not** signed with a paid Apple Developer ID
+(that costs money), so macOS treats downloaded copies as "unidentified". The code is
+public, so you can read it, or build it yourself and skip the warning entirely.
+
+**(a) Download from Releases**
+
+1. Download the `.dmg` for your Mac (`arm64` = Apple Silicon, `x86_64` = Intel) from the Releases page, and check it against `SHA256SUMS`.
+2. Open the DMG and drag Marsmelo to Applications.
+3. First launch: macOS will refuse it. Open System Settings → Privacy & Security, scroll down and click **Open Anyway** (macOS 15 and later removed the old right-click → Open trick for unsigned apps). Or run once in Terminal: `xattr -dr com.apple.quarantine /Applications/Marsmelo.app`
+
+**(b) Build from source** (no Gatekeeper prompt, since you built it)
+
+```bash
+git clone https://github.com/marsmelo/marsmelo.git && cd marsmelo && ./scripts/install.sh
+```
+
+Needs Xcode Command Line Tools and Rust. Optional: `./scripts/make-signing-cert.sh` creates a free local signing identity ("Marsmelo Local") so macOS keeps your permissions across rebuilds. Remove with `./scripts/uninstall.sh`.
+
+**(c) Android**: download the `.apk` from Releases and allow "Install unknown apps" for your browser or file manager when Android asks. A Play Store listing is optional later (one-time $25).
+
+**Permissions after updates.** macOS ties Accessibility, Screen Recording and Microphone grants to the app's signature. Ad-hoc signed builds change signature every time, so you re-grant after each update. Builds signed with the same identity each time (see `docs/RELEASING.md`) keep them.
+
 ## What's in the box
 
 | Part | What it does |

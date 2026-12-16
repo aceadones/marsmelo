@@ -1,0 +1,201 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  mac:
+    name: macOS ${{ matrix.arch }}
+    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            target: aarch64-apple-darwin
+          - arch: x86_64
+            target: x86_64-apple-darwin
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install tauri-cli
+        run: cargo install tauri-cli --version "^2" --locked
+
+      - name: Build speech sidecar
+        run: ./voice/build.sh ${{ matrix.arch }}
+
+      - name: Import optional self-signed certificate
+        id: cert
+        env:
+          MACOS_CERT_P12: ${{ secrets.MACOS_CERT_P12 }}
+          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+          MACOS_CERT_NAME: ${{ secrets.MACOS_CERT_NAME }}
+        run: |
+          if [ -n "$MACOS_CERT_P12" ] && [ -n "$MACOS_CERT_PASSWORD" ] && [ -n "$MACOS_CERT_NAME" ]; then
+            KC="$RUNNER_TEMP/marsmelo-build.keychain-db"
+            KC_PASS="$(uuidgen)"
+            echo "$MACOS_CERT_P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+            security create-keychain -p "$KC_PASS" "$KC"
+            security set-keychain-settings -lut 3600 "$KC"
+            security unlock-keychain -p "$KC_PASS" "$KC"
+            security import "$RUNNER_TEMP/cert.p12" -k "$KC" -P "$MACOS_CERT_PASSWORD" -T /usr/bin/codesign
+            security set-key-partition-list -S apple-tool:,apple: -s -k "$KC_PASS" "$KC" >/dev/null
+            security list-keychains -d user -s "$KC" login.keychain-db
+            rm -f "$RUNNER_TEMP/cert.p12"
+            echo "identity=$MACOS_CERT_NAME" >> "$GITHUB_OUTPUT"
+            echo "Signing with stable self-signed identity."
+          else
+            echo "identity=-" >> "$GITHUB_OUTPUT"
+            echo "No certificate secrets set: ad-hoc signing."
+          fi
+
+      - name: Build app (.app and .dmg)
+        working-directory: app/src-tauri
+        env:
+          APPLE_SIGNING_IDENTITY: ${{ steps.cert.outputs.identity }}
+        run: cargo tauri build --target ${{ matrix.target }} --bundles app,dmg
+
+      - name: Build CLI
+        run: cargo build --release -p mm-cli --target ${{ matrix.target }}
+
+      - name: Collect artifacts
+        run: |
+          mkdir -p out
+          T="target/${{ matrix.target }}/release"
+          VERSION="${GITHUB_REF_NAME:-dev}"
+          cp "$T"/bundle/dmg/*.dmg "out/Marsmelo-${VERSION}-macos-${{ matrix.arch }}.dmg"
+          tar -C "$T/bundle/macos" -czf "out/Marsmelo-${VERSION}-macos-${{ matrix.arch }}.app.tar.gz" Marsmelo.app
+          tar -C "$T" -czf "out/marsmelo-cli-${VERSION}-macos-${{ matrix.arch }}.tar.gz" marsmelo
+          ls -l out
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mac-${{ matrix.arch }}
+          path: out/*
+
+  android:
+    name: Android APK
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Is there a mobile app on this ref?
+        id: chk
+        run: |
+          if [ -d mobile/src-tauri ]; then echo "present=true" >> "$GITHUB_OUTPUT"; else echo "present=false" >> "$GITHUB_OUTPUT"; echo "No mobile/src-tauri here; skipping Android."; fi
+
+      - uses: actions/setup-java@v4
+        if: steps.chk.outputs.present == 'true'
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: android-actions/setup-android@v3
+        if: steps.chk.outputs.present == 'true'
+
+      - name: Install NDK and platform
+        if: steps.chk.outputs.present == 'true'
+        run: |
+          sdkmanager --install "platforms;android-36" "build-tools;36.0.0" "ndk;27.2.12479018"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
+          echo "NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
+
+      - uses: dtolnay/rust-toolchain@stable
+        if: steps.chk.outputs.present == 'true'
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,i686-linux-android,x86_64-linux-android
+      - uses: Swatinem/rust-cache@v2
+        if: steps.chk.outputs.present == 'true'
+        with:
+          workspaces: mobile/src-tauri
+
+      - name: Install tauri-cli
+        if: steps.chk.outputs.present == 'true'
+        run: cargo install tauri-cli --version "^2" --locked
+
+      - name: Build UI
+        if: steps.chk.outputs.present == 'true'
+        working-directory: mobile
+        run: ./build-ui.sh
+
+      - name: Build APK
+        if: steps.chk.outputs.present == 'true'
+        id: build
+        working-directory: mobile
+        env:
+          HAS_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_B64 != '' }}
+        run: |
+          if [ "$HAS_KEYSTORE" = "true" ]; then
+            cargo tauri android build --apk
+          else
+            cargo tauri android build --apk --debug
+          fi
+          find . -name "*.apk" -path "*outputs*" -print
+
+      - name: Sign or name the APK
+        if: steps.chk.outputs.present == 'true'
+        env:
+          KS_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          mkdir -p out
+          VERSION="${GITHUB_REF_NAME:-dev}"
+          BT="$ANDROID_HOME/build-tools/36.0.0"
+          if [ -n "$KS_B64" ]; then
+            APK="$(find mobile -name "*release-unsigned.apk" -path "*outputs*" | head -n1)"
+            echo "$KS_B64" | base64 --decode > "$RUNNER_TEMP/release.keystore"
+            "$BT/zipalign" -p -f 4 "$APK" "$RUNNER_TEMP/aligned.apk"
+            "$BT/apksigner" sign --ks "$RUNNER_TEMP/release.keystore" \
+              --ks-key-alias "$KEY_ALIAS" --ks-pass env:KS_PASS --key-pass env:KEY_PASS \
+              --out "out/Marsmelo-${VERSION}-android.apk" "$RUNNER_TEMP/aligned.apk"
+            "$BT/apksigner" verify "out/Marsmelo-${VERSION}-android.apk"
+            rm -f "$RUNNER_TEMP/release.keystore"
+          else
+            APK="$(find mobile -name "*debug.apk" -path "*outputs*" | head -n1)"
+            cp "$APK" "out/Marsmelo-${VERSION}-android-debug.apk"
+          fi
+          ls -l out
+
+      - uses: actions/upload-artifact@v4
+        if: steps.chk.outputs.present == 'true'
+        with:
+          name: android
+          path: out/*
+
+  release:
+    name: GitHub Release
+    needs: [mac, android]
+    if: always() && needs.mac.result == 'success' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Checksums
+        working-directory: dist
+        run: |
+          sha256sum -- * > SHA256SUMS
+          cat SHA256SUMS
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          generate_release_notes: true
+          body: |
+            Free, unsigned-by-Apple builds. First launch on macOS needs one extra step; see the
+            "Install" section of the README. Verify downloads against `SHA256SUMS`.

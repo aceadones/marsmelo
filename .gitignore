@@ -7,3 +7,14 @@ node_modules/
 .env
 /app/src-tauri/binaries/
 .build/
+
+.env*
+*.p12
+*.pfx
+*.keystore
+*.jks
+*.pem
+/dist/
+dist/
+binaries/
+out/

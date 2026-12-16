@@ -1,0 +1,30 @@
+name: CI
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Placeholder sidecar (Tauri checks externalBin exists at build time)
+        run: |
+          mkdir -p app/src-tauri/binaries
+          for t in aarch64-apple-darwin x86_64-apple-darwin; do
+            touch "app/src-tauri/binaries/marsmelo-listen-$t"
+          done
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Tests (tests marked #[ignore] are skipped)
+        run: cargo test --workspace
