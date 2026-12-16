@@ -1,0 +1,88 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><link rel="stylesheet" href="common.css"><script src="common.js"></script>
+<style>
+.canvas{width:900px;height:340px}
+.stage{left:20px;top:172px;width:860px;height:142px}
+.col{position:absolute;top:0;width:215px;height:340px}
+.col .scene{inset:0;perspective:900px;perspective-origin:50% 40%}
+.lbl{position:absolute;left:0;right:0;top:214px;text-align:center}
+.lbl .mono{display:block;font-size:10.5px;color:#8A8883}
+.lbl h3{font:400 23px/1.1 Serif;letter-spacing:-.015em;color:#F2F0EA;margin-top:7px}
+.lbl p{font:400 13px Inter;color:#A3A19B;margin-top:7px}
+.chev{position:absolute;top:239px;width:10px;height:10px;border-top:1.5px solid #55534F;border-right:1.5px solid #55534F;transform:rotate(45deg)}
+
+/* 1: speech bubble */
+.bub{position:absolute;left:24px;top:80px;width:170px;height:104px;border-radius:22px 22px 22px 8px;padding:14px 16px;transform:rotateY(20deg) rotateX(12deg) rotateZ(-3deg) translateZ(30px)}
+.bub .mic{width:30px;height:30px;border-radius:50%;background:#0E0E0D;display:grid;place-items:center;box-shadow:0 1px 2px rgba(0,0,0,.3)}
+.bub .t{font:500 15.5px/1.3 Inter;color:#0E0E0D;margin-top:10px;letter-spacing:-.01em}
+.bub .row{display:flex;align-items:center;gap:8px}
+.bub .row .wave{display:flex;gap:3px;align-items:center}.bub .row .wave i{width:3px;border-radius:2px;background:#A3A19B}
+
+/* 2: window with focused element */
+.win{position:absolute;left:24px;top:72px;width:168px;height:118px;border-radius:14px;overflow:hidden;transform:rotateY(-18deg) rotateX(12deg) rotateZ(2deg) translateZ(30px)}
+.win .tb{height:22px;display:flex;gap:5px;align-items:center;padding-left:10px;background:#F2F0EA;border-bottom:1px solid #E4E2DC}
+.win .tb i{width:7px;height:7px;border-radius:50%;background:#C9C7C1}
+.win .sk{height:7px;border-radius:4px;background:#E7E5DF;margin:9px 12px 0}
+.win .focus{position:absolute;left:12px;top:72px;width:72px;height:28px;border-radius:8px;background:#0E0E0D;color:#fff;font:500 12px Inter;display:grid;place-items:center}
+.win .ring2{position:absolute;left:6px;top:66px;width:84px;height:40px;border-radius:12px;border:1.5px dashed #0E0E0D}
+.tag{position:absolute;left:96px;top:74px;font:600 9px Mono;letter-spacing:.04em;color:#6B6A66;line-height:1.35}
+
+/* 3: cursor clicking */
+.btnchip{position:absolute;left:44px;top:118px;width:128px;height:44px;border-radius:13px;display:flex;align-items:center;gap:8px;padding-left:16px;font:600 14px Inter;color:#0E0E0D;transform:rotateX(26deg) rotateY(-8deg) translateZ(10px)}
+.c3{position:absolute;left:118px;top:134px;transform:rotateX(14deg) rotateY(-12deg) rotateZ(8deg) translateZ(50px)}
+
+/* 4: countdown + esc keys */
+.pill4{position:absolute;left:8px;top:150px;transform:rotateY(-14deg) rotateX(14deg) translateZ(30px);padding:8px 8px 8px 9px;gap:8px}
+.pill4 .btn{padding:7px 11px;font-size:12.5px}
+.keys{position:absolute;left:44px;top:74px;display:flex;gap:10px;transform:rotateX(34deg) rotateY(-12deg) rotateZ(-4deg) translateZ(40px);transform-style:preserve-3d}
+.key{width:58px;height:52px;border-radius:12px;font:500 13px Inter;color:#3A3936;display:flex;align-items:flex-end;justify-content:flex-start;padding:0 0 8px 10px;
+  background:linear-gradient(180deg,#fff,#F3F2EE);box-shadow:inset 0 0 0 1px rgba(14,14,13,.08),inset 0 -3px 0 rgba(14,14,13,.06),0 5px 0 #C9C7C1,0 6px 0 #B5B3AD,0 14px 18px -4px rgba(0,0,0,.35)}
+</style></head>
+<body><div class="canvas">
+  <div class="stage"></div>
+
+  <div class="col" style="left:20px">
+    <div class="pool" style="left:20px;top:150px;width:175px;height:56px"></div>
+    <div class="scene"><div class="bub card float">
+      <div class="row"><div class="mic"><svg width="14" height="16" viewBox="0 0 14 16" fill="none" stroke="#fff" stroke-width="1.7" stroke-linecap="round"><rect x="4" y="1" width="6" height="9" rx="3"/><path d="M1.5 7.5a5.5 5.5 0 0 0 11 0M7 13v2"/></svg></div>
+        <div class="wave"><i style="height:6px"></i><i style="height:12px"></i><i style="height:17px"></i><i style="height:10px"></i><i style="height:14px"></i><i style="height:7px"></i><i style="height:11px"></i></div></div>
+      <div class="t">“Open Spotify and play Focus”</div>
+    </div></div>
+    <div class="lbl"><span class="mono">01</span><h3>You ask</h3><p>voice or text, ⌥⇧Space</p></div>
+  </div>
+  <div class="chev" style="left:231px"></div>
+
+  <div class="col" style="left:235px">
+    <div class="pool" style="left:20px;top:150px;width:175px;height:56px"></div>
+    <div class="scene"><div class="win card float">
+      <div class="tb"><i></i><i></i><i></i></div>
+      <div class="sk" style="width:120px"></div><div class="sk" style="width:90px"></div><div class="sk" style="width:104px"></div>
+      <div class="ring2"></div><div class="focus">Send</div>
+      <div class="tag">AXButton<br>“Send”</div>
+    </div></div>
+    <div class="lbl"><span class="mono">02</span><h3>It looks</h3><p>reads the front window</p></div>
+  </div>
+  <div class="chev" style="left:446px"></div>
+
+  <div class="col" style="left:450px">
+    <div class="pool" style="left:20px;top:150px;width:175px;height:56px"></div>
+    <div class="scene">
+      <div class="btnchip card float"><svg width="11" height="12" viewBox="0 0 11 12"><path d="M1 1.2v9.6c0 .6.6.9 1.1.6l7.7-4.8c.5-.3.5-.9 0-1.2L2.1.6C1.6.3 1 .6 1 1.2z" fill="#0E0E0D"/></svg>Play
+        <span class="ripple" style="left:84px;top:24px;width:30px;height:30px;opacity:.95"></span>
+        <span class="ripple" style="left:84px;top:24px;width:58px;height:58px;opacity:.4;border-width:1.5px"></span>
+      </div>
+      <div class="c3" data-cursor='{"size":76,"depth":10,"step":0.9}'></div>
+    </div>
+    <div class="lbl"><span class="mono">03</span><h3>It acts</h3><p>presses, types, clicks</p></div>
+  </div>
+  <div class="chev" style="left:661px"></div>
+
+  <div class="col" style="left:665px">
+    <div class="pool" style="left:20px;top:150px;width:175px;height:56px"></div>
+    <div class="scene">
+      <div class="keys"><div class="key">esc</div><div class="key">esc</div></div>
+      <div class="pill pill4"><span data-ring="3"></span><span class="btn">Cancel</span><span class="btn go">Now</span></div>
+    </div>
+    <div class="lbl"><span class="mono">04</span><h3>You stay in control</h3><p>risky steps wait for you</p></div>
+  </div>
+</div></body></html>

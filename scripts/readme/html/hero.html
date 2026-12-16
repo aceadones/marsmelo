@@ -1,0 +1,66 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><link rel="stylesheet" href="common.css"><script src="common.js"></script>
+<style>
+.canvas{width:900px;height:560px;margin-top:-30px}
+.stage{left:20px;top:282px;width:860px;height:248px}
+.scene{inset:0;perspective-origin:450px 180px}
+
+.bar{position:absolute;left:176px;top:238px;width:600px;height:82px;border-radius:24px;display:flex;align-items:center;gap:16px;padding:0 18px 0 18px;
+  transform:rotateX(16deg) rotateY(-9deg) rotateZ(-1.2deg) translateZ(40px)}
+.bar .tile{width:46px;height:46px;flex:none}
+.bar kbd{white-space:nowrap;flex:none}
+.bar .txt{font:500 21px Inter;letter-spacing:-.01em;color:#0E0E0D;white-space:nowrap;display:flex;align-items:center}
+.caret{display:inline-block;width:2.5px;height:26px;background:#0E0E0D;border-radius:2px;margin-left:3px}
+.wave{display:flex;gap:4px;align-items:center;margin-left:auto}
+.wave i{width:3.5px;border-radius:2px;background:#A3A19B}
+.bar .shwrap{position:absolute;inset:0;border-radius:inherit;overflow:hidden;transform:translateZ(1px);pointer-events:none}
+
+.cur{position:absolute;left:574px;top:92px;transform:rotateX(16deg) rotateY(-14deg) rotateZ(9deg) translateZ(120px)}
+
+.spill{position:absolute;left:680px;top:180px;display:flex;align-items:center;gap:9px;padding:10px 16px 10px 12px;border-radius:999px;
+  font:500 15px Inter;color:#F2F0EA;white-space:nowrap;transform:rotateY(-14deg) rotateX(8deg) translateZ(90px)}
+.spill .dot{width:8px;height:8px;border-radius:50%;background:#F2F0EA;box-shadow:0 0 0 4px rgba(242,240,234,.14)}
+
+.icon3d{position:absolute;left:56px;top:196px;width:112px;height:112px;transform:rotateX(22deg) rotateY(26deg) rotateZ(-7deg) translateZ(70px);transform-style:preserve-3d}
+.icon3d .layer{position:absolute;inset:0;border-radius:28%}
+.icon3d .face{display:grid;place-items:center}
+
+.word{position:absolute;left:0;right:0;top:338px;text-align:center}
+.word h1{font-size:88px;line-height:1;color:#F2F0EA}
+.word p{margin-top:16px;font:400 20px Inter;color:#A3A19B;letter-spacing:-.005em}
+.word .mono{margin-top:22px;display:block;color:#85837D}
+</style></head>
+<body><div class="canvas">
+  <div class="stage"></div>
+  <div class="pool" style="left:190px;top:258px;width:560px;height:90px"></div>
+  <div class="pool" style="left:30px;top:266px;width:200px;height:70px"></div>
+
+  <div class="scene">
+    <div class="icon3d" id="icon"></div>
+
+    <div class="bar card float">
+      <div class="shwrap"><div data-cshadow='{"size":100,"blur":11,"opacity":0.14}' style="position:absolute;left:420px;top:-46px"></div></div>
+      <div class="tile"><span data-arrow='{"size":22,"fill":"#fff"}' style="transform:translate(2px,2px)"></span></div>
+      <div class="txt">Email Sam that I'm running late<span class="caret"></span></div>
+      <div class="wave"><i style="height:8px"></i><i style="height:16px"></i><i style="height:24px"></i><i style="height:13px"></i><i style="height:19px"></i><i style="height:9px"></i></div>
+      <kbd>⌥ Space</kbd>
+    </div>
+
+    <div class="cur" data-cursor='{"size":124,"depth":14,"step":1}'></div>
+    <div class="spill dcard"><span class="dot"></span>Writing to Sam<span class="dots"><i></i><i></i><i></i></span></div>
+  </div>
+
+  <div class="word">
+    <h1 class="serif">MarsMelo</h1>
+    <p>Say it. Your Mac does it.</p>
+    <span class="mono">Free &amp; open source&nbsp;&nbsp;·&nbsp;&nbsp;macOS 13+&nbsp;&nbsp;·&nbsp;&nbsp;NextLayer Labs</span>
+  </div>
+</div>
+<script>
+// app icon with real thickness
+const ic = document.getElementById('icon'); let h = '';
+for (let i = 12; i >= 1; i--) h += `<div class="layer" style="transform:translateZ(${-i}px);background:${mix('#3A3936', '#0B0B0A', i / 12)}"></div>`;
+h += `<div class="layer face tile" style="transform:translateZ(0)"><span data-arrow='{"size":50,"fill":"#fff"}' style="transform:translate(4px,4px)"></span></div>`;
+ic.innerHTML = h;
+</script>
+</body></html>

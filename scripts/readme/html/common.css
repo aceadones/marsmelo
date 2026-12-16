@@ -1,0 +1,69 @@
+/* MarsMelo README art: shared look. Monochrome, warm, editorial. Rendered to PNG by ../render.py */
+@font-face{font-family:Serif;src:url(../fonts/SourceSerif4-Regular.woff2) format('woff2');font-weight:400}
+@font-face{font-family:Serif;src:url(../fonts/SourceSerif4-Semibold.woff2) format('woff2');font-weight:600}
+@font-face{font-family:Serif;src:url(../fonts/SourceSerif4-It.woff2) format('woff2');font-weight:400;font-style:italic}
+@font-face{font-family:Inter;src:url(../fonts/Inter-400.woff2) format('woff2');font-weight:400}
+@font-face{font-family:Inter;src:url(../fonts/Inter-500.woff2) format('woff2');font-weight:500}
+@font-face{font-family:Inter;src:url(../fonts/Inter-600.woff2) format('woff2');font-weight:600}
+@font-face{font-family:Mono;src:url(../fonts/SourceCodePro-Regular.woff2) format('woff2');font-weight:400}
+@font-face{font-family:Mono;src:url(../fonts/SourceCodePro-Semibold.woff2) format('woff2');font-weight:600}
+
+:root{
+  --ink:#0E0E0D; --stage:#141413; --char:#2A2A28; --g1:#3A3936; --g2:#6B6A66; --g3:#A3A19B; --g4:#D6D4CE;
+  --paper:#F2F0EA; --white:#FFFFFF; --coral:#D97757;
+  --sh-card:0 1px 1px rgba(0,0,0,.10),0 3px 6px rgba(0,0,0,.10),0 12px 24px -4px rgba(0,0,0,.18),0 30px 60px -12px rgba(0,0,0,.30);
+  --sh-float:0 2px 2px rgba(0,0,0,.10),0 8px 16px -2px rgba(0,0,0,.18),0 24px 40px -8px rgba(0,0,0,.28),0 50px 80px -20px rgba(0,0,0,.35);
+}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{background:transparent;overflow:hidden}
+body{font-family:Inter,sans-serif;color:var(--paper);-webkit-font-smoothing:antialiased;position:relative}
+.canvas{position:relative;overflow:visible}
+
+/* the dark stage */
+.stage{position:absolute;border-radius:30px;
+  background:radial-gradient(90% 120% at 50% -10%,#262623 0%,#181817 45%,#111110 100%);
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.10),inset 0 0 0 1px rgba(255,255,255,.055),inset 0 -1px 0 rgba(0,0,0,.6),
+             0 1px 2px rgba(0,0,0,.20),0 18px 36px -14px rgba(0,0,0,.45)}
+.stage::after{content:'';position:absolute;inset:0;border-radius:inherit;pointer-events:none;
+  background:linear-gradient(180deg,rgba(255,255,255,.035),rgba(255,255,255,0) 30%)}
+/* light pool on the stage floor under floating things */
+.pool{position:absolute;border-radius:50%;background:radial-gradient(closest-side,rgba(255,255,255,.13),rgba(255,255,255,0));pointer-events:none}
+/* contact shadow on the floor */
+.contact{position:absolute;border-radius:50%;background:radial-gradient(closest-side,rgba(0,0,0,.55),rgba(0,0,0,0));filter:blur(4px);pointer-events:none}
+
+.scene{position:absolute;perspective:1400px;transform-style:preserve-3d}
+.p3{transform-style:preserve-3d}
+
+/* type */
+.serif{font-family:Serif,serif;font-weight:400;letter-spacing:-.02em}
+.mono{font-family:Mono,monospace;letter-spacing:.14em;text-transform:uppercase;font-size:11px;color:var(--g2)}
+.muted{color:var(--g3)}
+
+/* white card */
+.card{background:linear-gradient(180deg,#FFFFFF 0%,#FAF9F6 100%);border-radius:18px;color:var(--ink);
+  box-shadow:inset 0 0 0 1px rgba(14,14,13,.08),inset 0 1px 0 #fff,var(--sh-card)}
+.card.float{box-shadow:inset 0 0 0 1px rgba(14,14,13,.08),inset 0 1px 0 #fff,var(--sh-float)}
+/* dark card */
+.dcard{background:linear-gradient(180deg,#232321 0%,#161615 100%);border-radius:18px;color:var(--paper);
+  box-shadow:inset 0 0 0 1px rgba(255,255,255,.10),inset 0 1px 0 rgba(255,255,255,.16),var(--sh-float)}
+
+/* mini MarsMelo tile (dark rounded square, white cursor) */
+.tile{display:grid;place-items:center;border-radius:28%;background:radial-gradient(120% 120% at 30% 0%,#3A3936,#151514 60%,#0E0E0D);
+  box-shadow:inset 0 0 0 1px rgba(255,255,255,.12),inset 0 1px 0 rgba(255,255,255,.22),0 2px 6px rgba(0,0,0,.25)}
+
+kbd{font-family:Inter;font-weight:500;font-size:13px;color:var(--g2);background:#F2F0EA;border-radius:8px;padding:5px 9px;
+  box-shadow:inset 0 0 0 1px rgba(14,14,13,.08),inset 0 -1px 0 rgba(14,14,13,.12)}
+
+/* countdown pill (light) */
+.pill{display:flex;align-items:center;gap:12px;padding:10px 10px 10px 12px;border-radius:999px;color:var(--ink);font-weight:500;
+  background:linear-gradient(180deg,#fff,#F7F6F2);box-shadow:inset 0 0 0 1px rgba(14,14,13,.09),inset 0 1px 0 #fff,var(--sh-float);white-space:nowrap}
+.ring{position:relative;width:34px;height:34px;flex:none}
+.ring svg{position:absolute;inset:0}
+.ring b{position:absolute;inset:0;display:grid;place-items:center;font:600 15px Inter;color:var(--ink)}
+.btn{font:500 13.5px Inter;padding:8px 14px;border-radius:999px;color:var(--ink);box-shadow:inset 0 0 0 1px rgba(14,14,13,.14)}
+.btn.go{background:var(--ink);color:#fff;box-shadow:inset 0 1px 0 rgba(255,255,255,.18),0 1px 2px rgba(0,0,0,.3)}
+.dots i{display:inline-block;width:5px;height:5px;border-radius:50%;background:currentColor;margin-left:3px;opacity:.35}
+.dots i:nth-child(2){opacity:.6}.dots i:nth-child(3){opacity:.9}
+
+/* click ripple (the one warm accent) */
+.ripple{position:absolute;border-radius:50%;border:2px solid var(--coral);transform:translate(-50%,-50%)}
