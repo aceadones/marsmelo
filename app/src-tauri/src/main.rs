@@ -175,6 +175,8 @@ fn open_privacy(pane: String) -> R<()> {
         }
         // Microphone and Speech Recognition prompts come from the voice helper (voice_permissions).
         "mic" | "speech" => {}
+        // Automation is asked per app the first time a bridge runs; nothing to request up front.
+        "automation" => {}
         _ => {
             if !mm_core::desktop::permissions().accessibility {
                 mm_core::desktop::request_permissions();
@@ -185,6 +187,7 @@ fn open_privacy(pane: String) -> R<()> {
         "screen" => "Privacy_ScreenCapture",
         "mic" => "Privacy_Microphone",
         "speech" => "Privacy_SpeechRecognition",
+        "automation" => "Privacy_Automation",
         _ => "Privacy_Accessibility",
     };
     // Newer macOS versions moved the privacy panes; try the current link, then the old one.
