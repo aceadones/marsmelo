@@ -69,12 +69,12 @@ Separate folder `~/NLL/MarsMelo-video` (not in the app repo). HyperFrames (HTML 
 31-35s Logo cloud on black, glow bottom-right: `MarsMelo` / `by NextLayer Labs`, small `nextlayerlabs.pages.dev/marsmelo`.
 
 ## State log (update as work lands)
-- [ ] G0 features merged into beta
-- [ ] G1 Island
-- [ ] G2 Overlay / Show me
+- [x] G0 features merged into beta (done 2026-12-17)
+- [x] G1 Island (merged)
+- [x] G2 Overlay / Show me (merged)
 - [ ] G3 Early start
-- [ ] G4 Bridges / loops
+- [x] G4 Bridges / loops (merged)
 - [ ] G5 Control and trust
 - [ ] G6 Timeline / away / onboarding
-- [ ] G7 Launch video
+- [x] G7 Launch video (rendered, /Users/xo/NLL/MarsMelo-video)
 - [ ] Beta rebuilt (signed "Marsmelo Local"), tests green, morning report written (docs/MORNING-REPORT-2.md)
