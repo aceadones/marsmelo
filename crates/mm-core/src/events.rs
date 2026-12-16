@@ -44,6 +44,8 @@ pub enum Event {
     Ignored { reason: String },
     /// The speed dial moved ("faster"): deliberate | balanced | fast.
     Speed { speed: String },
+    /// Away mode skipped a step that needs someone watching and saved a question for later.
+    Queued { question: String, reason: String },
     Finished { run_id: i64, status: RunStatus, summary: String, steps: u32, cost_usd: f64, ms: u64 },
 }
 

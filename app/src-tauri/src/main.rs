@@ -21,6 +21,7 @@ use call::{call_expand, call_minimize, call_mute, call_pill_reset, call_pill_sav
 mod call;
 mod draw;
 mod island;
+mod timeline;
 mod updates;
 
 struct AppState {
@@ -647,6 +648,7 @@ fn emitter(app: &AppHandle, scheduled: bool) -> mm_core::agent::Emit {
         island::on_event(&app, &e);
         match &e {
             Event::AskUser { .. } => notify(&app, scheduled, "Needs you".into()),
+            Event::Queued { question, .. } => notify(&app, true, format!("Away: saved a question for you: {}", short(question, 80))),
             Event::Confirm { needs_click: true, .. } => notify(&app, scheduled, "Needs you".into()),
             Event::Finished { status, summary, .. } => notify(
                 &app,
@@ -1363,14 +1365,16 @@ fn main() {
             let cur = rt.settings().mode;
             let bg_item = CheckMenuItem::with_id(app, "mode-background", "Background mode", true, cur == mm_core::Mode::Background, None::<&str>)?;
             let vis_item = CheckMenuItem::with_id(app, "mode-visual", "Visual mode", true, cur == mm_core::Mode::Visual, None::<&str>)?;
+            let away_item = CheckMenuItem::with_id(app, "away", "Away mode", true, rt.settings().away, None::<&str>)?;
             let sep = PredefinedMenuItem::separator(app)?;
-            let menu = Menu::with_items(app, &[&open, &bar, &stop, &upd, &sep, &bg_item, &vis_item, &sep, &quit])?;
+            let menu = Menu::with_items(app, &[&open, &bar, &stop, &upd, &sep, &bg_item, &vis_item, &away_item, &sep, &quit])?;
             *app.state::<updates::TrayItem>().0.lock().unwrap() = Some(upd);
             // Keep the checkmarks in step with the mode, whoever changed it.
             {
-                let (b, v) = (bg_item.clone(), vis_item.clone());
+                let (b, v, a) = (bg_item.clone(), vis_item.clone(), away_item.clone());
                 handle.listen("settings", move |e| {
                     if let Ok(s) = serde_json::from_str::<Settings>(e.payload()) {
+                        let _ = a.set_checked(s.away);
                         let _ = b.set_checked(s.mode == mm_core::Mode::Background);
                         let _ = v.set_checked(s.mode == mm_core::Mode::Visual);
                     }
@@ -1391,6 +1395,11 @@ fn main() {
                         let name = e.id.as_ref().trim_start_matches("mode-").to_string();
                         let st = app.state::<AppState>();
                         let _ = set_mode(st, app.clone(), name);
+                    }
+                    "away" => {
+                        let st = app.state::<AppState>();
+                        let on = !st.rt.settings().away;
+                        let _ = timeline::set_away(st, app.clone(), on);
                     }
                     "update" => updates::on_tray(app),
                     "quit" => app.exit(0),
@@ -1448,6 +1457,15 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             draw::draw_hits,
+            timeline::timeline_runs,
+            timeline::timeline_detail,
+            timeline::timeline_export,
+            timeline::timeline_undo,
+            timeline::questions,
+            timeline::question_resolve,
+            timeline::away_status,
+            timeline::set_away,
+            timeline::automation_status,
             app_state,
             save_settings,
             set_mode,

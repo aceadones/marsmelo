@@ -10,9 +10,11 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 mod memory;
 pub mod schedule;
+pub mod timeline;
 mod text;
 
 pub use schedule::Spec;
+pub use timeline::{PendingQuestion, RunFilter, StepRec, TimelineRun};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Chat {
@@ -214,6 +216,8 @@ CREATE TABLE connectors (
 "#,
 // Where a run came from: local | scheduled | phone | telegram.
 "ALTER TABLE runs ADD COLUMN origin TEXT NOT NULL DEFAULT 'local';",
+// Timeline: per-step history, what it saw, queued questions (see timeline.rs).
+timeline::MIGRATION,
 ];
 
 pub(crate) fn now_ts() -> i64 {

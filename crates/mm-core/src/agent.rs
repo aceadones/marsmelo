@@ -374,10 +374,20 @@ impl Agent {
         let practice = self.settings.practice;
         let activate = self.settings.mode == Mode::Visual;
         let inbox = self.inbox.clone();
+        // A file moved to the Trash can be put back: remember where it was before it goes.
+        let undo = (!practice
+            && crate::undo::is_trash_call(a["app"].as_str().unwrap_or(""), a["action"].as_str().unwrap_or("")))
+        .then(|| a["args"]["path"].as_str().and_then(crate::undo::untrash_record))
+        .flatten();
         let r = tokio::task::spawn_blocking(move || {
             crate::bridge_tool::run(&a, practice, activate, &mm_bridge::OsaRunner, &|| inbox.stopped())
         })
         .await;
+        if let (Some(u), Ok(reply)) = (&undo, &r)
+            && reply.ok
+        {
+            let _ = self.rt.store.set_latest_step_undo(self.run_id, u);
+        }
         match r {
             Ok(r) => {
                 if let Some(app) = &r.denied_app {
@@ -477,6 +487,25 @@ impl Agent {
             self.emit(step(StepStatus::Ok, None));
             tokio::time::sleep(Duration::from_millis(250)).await;
             return StepResult::ok("Shown on screen only (Show mode): nothing was clicked or typed. Continue with the next thing to point at, or call done.");
+        }
+
+        // Away mode: nobody is watching, so steps that need a person are queued as questions.
+        let risky = risk(&call.name, args, label.as_deref());
+        match crate::away::decide(self.settings.away, self.origin, &call.name, risky.as_deref(), args) {
+            crate::away::Decision::Run => {}
+            crate::away::Decision::Skip { reason } => {
+                self.emit(step(StepStatus::Skipped, Some(reason)));
+                return StepResult::ok("Skipped: you are in Away mode and nobody can see the screen. Carry on without it.");
+            }
+            crate::away::Decision::Queue { question, reason } => {
+                let _ = self.rt.store.add_pending_question(Some(self.run_id), &question, &reason);
+                self.emit(Event::Queued { question: question.clone(), reason: reason.clone() });
+                self.emit(step(StepStatus::Skipped, Some("Queued for when you are back".into())));
+                return StepResult {
+                    stop_batch: true,
+                    ..StepResult::fail("The person is away, so this step was skipped and saved as a question for later. Do not retry it; finish what you can without it, then call done and say what is waiting.")
+                };
+            }
         }
 
         self.emit(step(StepStatus::Running, None));
@@ -1059,6 +1088,44 @@ mod tests {
         let _ = agent.run("t", vec![], "sys".into(), vec![]).await;
         let evs = events.lock().unwrap().clone();
         (evs, desktop)
+    }
+
+    /// One scripted call (`ask_user`) in a run with the given origin and Away setting.
+    async fn away_run(origin: crate::RunOrigin, away: bool) -> (Vec<Event>, Arc<Runtime>) {
+        let rt = Runtime::open_in_memory().unwrap();
+        let events = Arc::new(Mutex::new(vec![]));
+        let ev = events.clone();
+        let emit: Emit = Arc::new(move |e| ev.lock().unwrap().push(e));
+        let mut settings = rt.settings();
+        settings.practice = true;
+        settings.away = away;
+        let run_id = rt.store.start_run(None, "t", "p", "m").unwrap();
+        let agent = Agent::new(
+            rt.clone(),
+            Arc::new(PracticeDesktop::default()),
+            Arc::new(Scripted(Mutex::new(vec![call("ask_user", json!({"question": "Which folder?"}))].into()))),
+            "scripted".into(),
+            settings,
+            Arc::new(Inbox::default()),
+            emit,
+            run_id,
+            ["done", "ask_user"].iter().map(|s| s.to_string()),
+        )
+        .with_origin(origin);
+        let _ = agent.run("t", vec![], "sys".into(), vec![]).await;
+        let evs = events.lock().unwrap().clone();
+        (evs, rt)
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn away_mode_queues_a_scheduled_question_instead_of_asking() {
+        let (evs, rt) = away_run(crate::RunOrigin::Scheduled, true).await;
+        assert!(evs.iter().any(|e| matches!(e, Event::Queued { question, .. } if question == "Which folder?")), "{evs:?}");
+        assert!(!evs.iter().any(|e| matches!(e, Event::AskUser { .. })), "nobody may be asked");
+        assert!(evs.iter().any(|e| matches!(e, Event::Step { tool, status: StepStatus::Skipped, .. } if tool == "ask_user")));
+        let q = rt.store.pending_questions(true).unwrap();
+        assert_eq!(q.len(), 1);
+        assert_eq!(q[0].question, "Which folder?");
     }
 
     fn failures(evs: &[Event]) -> Vec<(String, String)> {

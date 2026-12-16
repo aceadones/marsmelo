@@ -35,6 +35,7 @@ const P={
   mem:'<path d="M5 3.5h6a1 1 0 0 1 1 1V13l-4-2.5L4 13V4.5a1 1 0 0 1 1-1z"/>',
   cursor:'<path d="M4.2 3.4l.9 8.2c.1.6.6.7 1 .3l1.7-1.8c.3-.3.6-.4 1-.3l2.6.4c.7.1.9-.4.4-.8L4.9 3.2c-.5-.4-.8-.2-.7.2z"/>',
   eye:'<path d="M1.8 8S4 3.8 8 3.8 14.2 8 14.2 8 12 12.2 8 12.2 1.8 8 1.8 8z"/><circle cx="8" cy="8" r="1.8"/>',
+  list:'<path d="M5.5 4h8M5.5 8h8M5.5 12h8"/><circle cx="2.8" cy="4" r=".6"/><circle cx="2.8" cy="8" r=".6"/><circle cx="2.8" cy="12" r=".6"/>',
   chev:'<path d="m6 4 4 4-4 4"/>',
   mic:'<rect x="5.9" y="1.8" width="4.2" height="7.6" rx="2.1"/><path d="M3.6 7.6a4.4 4.4 0 0 0 8.8 0M8 12v2.2"/>'
 };
@@ -52,8 +53,8 @@ const provName=p=>({claude:'Claude',codex:'Codex',openrouter:'OpenRouter'}[p]||c
 
 /* ---------- state ---------- */
 const S={drafts:{},st:null,settings:{},chats:[],page:'home',chatId:null,msgs:[],R:null,pending:false,collapsed:false,tok:0};
-const PAGES=[['home','Chats','chat'],['routines','Routines','clock'],['memory','Memory','layers'],['connectors','Connectors','plug'],['bots','Bots','cloud','Soon'],['usage','Usage','chart'],['settings','Settings','sliders']];
-const TITLES={routines:'Routines',memory:'Memory',connectors:'Connectors',bots:'Bots',usage:'Usage',settings:'Settings'};
+const PAGES=[['home','Chats','chat'],['timeline','Timeline','list'],['routines','Routines','clock'],['memory','Memory','layers'],['connectors','Connectors','plug'],['bots','Bots','cloud','Soon'],['usage','Usage','chart'],['settings','Settings','sliders']];
+const TITLES={timeline:'Timeline',routines:'Routines',memory:'Memory',connectors:'Connectors',bots:'Bots',usage:'Usage',settings:'Settings'};
 const view=$('#view');
 
 /* ---------- toast / modal ---------- */
@@ -80,6 +81,7 @@ function updateFoot(){
   d.className='dot '+(run?'pulse':need?'warn':'ok');
   $('#st-text').textContent=run?'Working':need?'Needs permission':'Ready';
   $('#st-practice').hidden=!S.settings.practice;
+  window.MMTimeline&&MMTimeline.paintChip();
 }
 async function refreshState(){
   const s=await inv('app_state');if(s===ERR)return;
@@ -114,7 +116,7 @@ async function renderMain(){
   const tok=++S.tok;setTitle();clearInterval(pollT);if(S.page!=='settings'&&window.MMConnect)MMConnect.reset();
   view.style.overflow=(S.page==='home'&&hasThread())?'hidden':'';
   view.scrollTop=0;
-  const fn={home:pHome,routines:pRoutines,memory:pMemory,connectors:pConnectors,bots:pBots,usage:pUsage,settings:pSettings}[S.page];
+  const fn={home:pHome,timeline:()=>MMTimeline.page(),routines:pRoutines,memory:pMemory,connectors:pConnectors,bots:pBots,usage:pUsage,settings:pSettings}[S.page];
   const html=await fn(tok);
   if(tok!==S.tok||html==null)return;
   if(typeof html==='string')view.innerHTML=html;
@@ -537,6 +539,7 @@ async function pSettings(){
     ${row('Always ask first','Never auto-proceed: risky actions wait for your approval.',sw('always_ask',s.always_ask))}
     ${row('Pause when I move the mouse','Take-over protection: your hand always wins.',sw('takeover',s.takeover))}
     ${row('Practice mode','Work in a safe practice desktop instead of your Mac.',sw('practice',s.practice))}
+    ${row('Away mode','Routines keep running on schedule; anything that needs you at the screen is skipped and saved as a question in Timeline. The Mac must stay awake and unlocked.',sw('away',!!s.away))}
     ${row('Notify when done','A macOS notification when a task finishes or needs you while Marsmelo is in the background.',sw('notify',s.notify!==false))}
     ${row('Tidy memory when idle','Merge repeats and drop stale notes Marsmelo wrote, at most every 6 hours.',sw('dream',s.dream!==false))}
     ${row('Learn from tasks','Remember facts and routines after tasks finish.',sw('learn',s.learn))}
@@ -577,7 +580,7 @@ async function pSettings(){
     <div data-slot="perm" hidden></div>
   </div>
   <h2>Appearance</h2><div class="card rows">${row('Theme','',seg('theme',[['system','System'],['light','Light'],['dark','Dark']],s.theme||'system'))}</div>
-  <h2>About</h2><div class="card rows">${row('Marsmelo',`<span class="sel">v${esc(st.version||'')} · ${chLabel}</span>`,'')}${row('Release channel','<b class="chan-line">Stable</b>: tested releases. <b class="chan-line">Beta</b>: new features first, may have rough edges.',seg('update_channel',[['stable','Stable'],['beta','Beta']],ch))}${chanNote}${row('Check for updates','Looks at GitHub Releases when Marsmelo opens and every 6 hours. Updates never install while a task is running.',sw('auto_check_updates',s.auto_check_updates!==false)+`<button class="btn sm" data-act="upd-check">Check now</button>`)}${row('Data folder',`<span class="mono sel">${esc(st.data_dir||'')}</span>`,`<button class="btn sm" data-act="reveal-data">Show in Finder</button>`)}</div></div>`;
+  <h2>About</h2><div class="card rows">${row('Marsmelo',`<span class="sel">v${esc(st.version||'')} · ${chLabel}</span>`,'')}${row('Release channel','<b class="chan-line">Stable</b>: tested releases. <b class="chan-line">Beta</b>: new features first, may have rough edges.',seg('update_channel',[['stable','Stable'],['beta','Beta']],ch))}${chanNote}${row('Check for updates','Looks at GitHub Releases when Marsmelo opens and every 6 hours. Updates never install while a task is running.',sw('auto_check_updates',s.auto_check_updates!==false)+`<button class="btn sm" data-act="upd-check">Check now</button>`)}${row('Welcome tour','Permissions, a practice run and connecting a model.',`<button class="btn sm" data-act="ob-open">Open</button>`)}${row('Data folder',`<span class="mono sel">${esc(st.data_dir||'')}</span>`,`<button class="btn sm" data-act="reveal-data">Show in Finder</button>`)}</div></div>`;
 }
 function tgHtml(t){
   if(!t)return row('Telegram','Not available.','');
@@ -639,39 +642,8 @@ async function openModels(){
   $('#mq').focus();load('');
 }
 
-/* ---------- onboarding ---------- */
-const OB={step:0};
-function openOnboarding(){OB.step=0;renderOB();}
-function renderOB(){
-  clearInterval(S.obPoll);
-  const dots=`<div class="dots">${[0,1,2].map(i=>`<i class="${i===OB.step?'on':''}"></i>`).join('')}</div>`;
-  const p=(S.st&&S.st.permissions)||{};
-  let body='',foot='';
-  if(OB.step===0){
-    body=`<div class="ob"><img class="ob-logo" src="logo.png" alt=""><h3>Welcome to Marsmelo</h3><p>Tell it what you want, in words or by voice, and it does it on your Mac while you watch — opening apps, clicking, typing, filling in forms.</p>
-    <ul><li>${ic('shield')}<span><b style="color:var(--text)">Risky actions wait.</b> Sending, deleting or paying shows a countdown first, and you can cancel or approve it at any moment.</span></li>
-    <li>${ic('hand')}<span><b style="color:var(--text)">Your hand always wins.</b> Move your mouse and Marsmelo pauses right away.</span></li>
-    <li>${ic('cursor')}<span><b style="color:var(--text)">You can follow along.</b> Marsmelo’s own cursor shows exactly what it is doing.</span></li></ul></div>`;
-    foot=`${dots}<span class="sp"></span><button class="btn primary" data-act="ob-next">Continue</button>`;
-  }else if(OB.step===1){
-    body=`<div class="ob"><h3>Two permissions</h3><p>macOS asks you to allow these once. Marsmelo only uses them while a task is running.</p><div class="card rows" style="margin-top:14px;color:var(--text)">
-      ${row('Accessibility','Click and type for you.',`<span class="badge ${p.accessibility?'ok':'warn'}">${p.accessibility?'Granted':'Needed'}</span>${p.accessibility?'':`<button class="btn sm primary" data-act="perm-grant">Grant</button><button class="btn sm" data-act="perm-open" data-pane="accessibility">Open</button>`}`)}
-      ${row('Screen Recording','See what is on screen.',`<span class="badge ${p.screen_recording?'ok':'warn'}">${p.screen_recording?'Granted':'Needed'}</span>${p.screen_recording?'':`<button class="btn sm primary" data-act="perm-grant">Grant</button><button class="btn sm" data-act="perm-open" data-pane="screen">Open</button>`}`)}</div>
-      <p style="margin-top:12px;font-size:12.5px;color:var(--text-3)">This page re-checks every couple of seconds. You can also skip and try practice mode first.</p></div>`;
-    foot=`${dots}<span class="sp"></span><button class="btn ghost" data-act="ob-back">Back</button><button class="btn primary" data-act="ob-next">${p.accessibility&&p.screen_recording?'Continue':'Skip for now'}</button>`;
-    S.obPoll=setInterval(async()=>{const s=await _inv('app_state').catch(()=>null);if(!s)return;const o=JSON.stringify(S.st&&S.st.permissions);S.st=s;S.settings=s.settings;if(JSON.stringify(s.permissions)!==o&&OB.step===1)renderOB();},2000);
-  }else{
-    body=`<div class="ob"><h3>Connect a model</h3><p>Paste any API key, or look around first with the offline demo.</p>
-    <div class="card pad cm cm-ob" id="cm" style="margin-top:12px"></div>
-    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px"><button class="btn" data-act="ob-demo">Use offline demo</button><button class="pill ${S.settings.practice?'on':''}" data-act="ob-practice" style="padding:7px 14px">${ic('shield')}Practice mode: ${S.settings.practice?'on':'off'}</button></div>
-    <p style="margin-top:12px;font-size:12.5px;color:var(--text-3)">Practice mode runs tasks in a safe sandbox desktop instead of your Mac.</p></div>`;
-    foot=`${dots}<span class="sp"></span><button class="btn ghost" data-act="ob-back">Back</button><button class="btn primary" data-act="ob-finish">Finish</button>`;
-  }
-  const inner=`<div class="modal-b" style="padding-top:22px">${body}</div><div class="modal-f">${foot}</div>`;
-  const ex=$('#modal-root .modal.ob-m');
-  if(ex)ex.innerHTML=inner;else modal(inner,'ob-m');
-  if(OB.step===2&&$('#cm'))MMConnect.mount($('#cm'),{...cmCtx(),saved:o=>{if(o&&o.settings)S.settings=o.settings;if(S.st&&o)S.st.has_key=!!o.has_key;updateFoot();}});
-}
+/* ---------- onboarding (see onboarding.js) ---------- */
+const openOnboarding=()=>MMOnboarding.open();
 
 /* ---------- events ---------- */
 async function newTask(){
@@ -711,7 +683,7 @@ document.addEventListener('click',async e=>{
     case 'close-modal':closeModal();break;
     case 'bots-beta':S.hlChannel=true;navigate('settings',null);break;
     case 'upd-check':window.MMUpdate&&window.MMUpdate.openSheet(true);break;
-    case 'perm-grant':{const r=await inv('request_permissions');if(r!==ERR){S.st.permissions=r;updateFoot();OB.step===1&&$('.ob')?renderOB():S.page==='settings'&&renderMain();
+    case 'perm-grant':{const r=await inv('request_permissions');if(r!==ERR){S.st.permissions=r;updateFoot();S.page==='settings'&&renderMain();
       /* macOS shows its prompt only once. If something is still missing, take the user straight to the right Settings page. */
       const miss=!r.accessibility?'accessibility':!r.screen_recording?'screen':null;if(miss){await inv('open_privacy',{pane:miss});toast(miss==='screen'?'Switch Marsmelo on under Screen & System Audio Recording, then restart it.':'Switch Marsmelo on under Accessibility.');}}break;}
     case 'perm-open':inv('open_privacy',{pane:el.dataset.pane});break;
@@ -767,13 +739,7 @@ document.addEventListener('click',async e=>{
     case 'conn-restart':{const r=await inv('restart_connector',{id});if(r!==ERR){toast('Restarted');renderMain();}break;}
     case 'conn-del':{const r=await inv('delete_connector',{id});if(r!==ERR)renderMain();break;}
     case 'usage-refresh':renderMain();break;
-    case 'ob-next':OB.step++;renderOB();break;
-    case 'ob-back':OB.step--;renderOB();break;
-    case 'ob-demo':{S.settings.provider='demo';await inv('save_settings',{settings:S.settings});toast('Offline demo on');break;}
-    case 'ob-practice':S.settings.practice=!S.settings.practice;renderOB();updateFoot();break;
-    case 'ob-finish':{
-      S.settings.onboarded=true;const r=await inv('save_settings',{settings:S.settings});if(r===ERR)break;
-      closeModal();await refreshState();if(S.page==='home')renderMain();break;}
+    case 'ob-open':MMOnboarding.open();break;
   }
 });
 document.addEventListener('change',async e=>{
@@ -824,6 +790,9 @@ document.addEventListener('dblclick',e=>{
   inlineEdit(sp,c.title,async v=>{if(v){const r=await inv('rename_chat',{chatId:id,title:v});if(r!==ERR)c.title=v;}renderChats();setTitle();});
 });
 window.addEventListener('focus',()=>{if(S.page==='settings')return;refreshState();});
+
+/* ---------- shared with timeline.js and onboarding.js ---------- */
+window.MMApp={S,inv,ERR,toast,modal,closeModal,esc,ic,ago,when,money,dur,cap,nf,navigate,renderMain,updateFoot,refreshState,cmCtx,listen,$,$$};
 
 /* ---------- boot ---------- */
 listen('mm',e=>onMM(e.payload||{}));

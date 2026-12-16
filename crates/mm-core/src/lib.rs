@@ -2,6 +2,7 @@
 //! agent runs; both the app and the command-line tool sit on top of it.
 
 pub mod agent;
+pub mod away;
 pub mod background;
 pub mod bridge_tool;
 pub mod call;
@@ -19,7 +20,9 @@ pub mod pill;
 pub mod prompt;
 pub mod speech;
 pub mod skills;
+pub mod timeline;
 pub mod tools;
+pub mod undo;
 
 use agent::{Agent, Emit, Inbox};
 use anyhow::{Result, anyhow, bail};
@@ -143,6 +146,8 @@ pub struct Settings {
     pub action_speed: island::Speed,
     /// Bring back the old cursor pill, countdown pill and minimised call pill instead of the Island.
     pub legacy_pills: bool,
+    /// Away mode: routines still run, but steps that need someone watching are queued as questions.
+    pub away: bool,
 }
 
 impl Settings {
@@ -229,6 +234,7 @@ impl Default for Settings {
             remote_can_use_connectors: false,
             action_speed: island::Speed::Balanced,
             legacy_pills: false,
+            away: false,
         }
     }
 }
@@ -573,6 +579,8 @@ impl Runtime {
             let _ = events.send(e.clone());
             emit(e);
         });
+        // The Timeline keeps every step of the run.
+        let emit = timeline::record(self.store.clone(), emit);
         let task = task.trim();
         if task.is_empty() {
             bail!("empty task");
