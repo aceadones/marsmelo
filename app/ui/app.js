@@ -144,9 +144,9 @@ const V=MMVoice.create({
 /* Call mode (hands-free): the section, banners and driver live in call.js. Hooks only. */
 MMCall.init({role:'main',
   onMessage:(m,k)=>toast(m,k),
-  // Start a spoken task in the chat that is open (or the last one), else a new chat.
+  // Start a spoken task in the open chat; null makes the backend continue the one active conversation.
   send:async text=>{
-    const r=await inv('run_task',{task:text,chatId:S.chatId??MMCall.chat??null,byVoice:true});
+    const r=await inv('run_task',{task:text,chatId:S.page==='home'?S.chatId:null,byVoice:true});
     return r!==ERR;
   }});
 function draftKey(){return S.chatId==null?'new':S.chatId;}
