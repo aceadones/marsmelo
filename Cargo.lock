@@ -2127,6 +2127,7 @@ dependencies = [
  "mm-core",
  "mm-mcp",
  "mm-models",
+ "mm-update",
  "serde",
  "serde_json",
  "tauri",
@@ -2227,6 +2228,7 @@ dependencies = [
  "mm-input",
  "mm-mcp",
  "mm-models",
+ "mm-update",
  "serde_json",
  "tokio",
 ]
@@ -2293,6 +2295,20 @@ dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "mm-update"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "reqwest",
+ "semver",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]

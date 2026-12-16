@@ -1,0 +1,84 @@
+//! SHA-256 checking against a release's `SHA256SUMS`.
+
+use crate::UpdateError;
+use sha2::{Digest, Sha256};
+use std::collections::HashMap;
+use std::io::Read;
+use std::path::Path;
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+pub fn sha256_bytes(data: &[u8]) -> String {
+    hex(&Sha256::digest(data))
+}
+
+pub fn sha256_file(path: &Path) -> std::io::Result<String> {
+    let mut f = std::fs::File::open(path)?;
+    let mut h = Sha256::new();
+    let mut buf = vec![0u8; 1 << 20];
+    loop {
+        let n = f.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        h.update(&buf[..n]);
+    }
+    Ok(hex(&h.finalize()))
+}
+
+/// Parse `sha256sum` output: `<64 hex>  <name>` or `<64 hex> *<name>`.
+pub fn parse_sums(text: &str) -> HashMap<String, String> {
+    let mut m = HashMap::new();
+    for line in text.lines() {
+        let line = line.trim();
+        let Some((hash, rest)) = line.split_once(char::is_whitespace) else { continue };
+        let name = rest.trim().trim_start_matches('*');
+        if hash.len() == 64 && hash.chars().all(|c| c.is_ascii_hexdigit()) && !name.is_empty() {
+            m.insert(name.to_string(), hash.to_ascii_lowercase());
+        }
+    }
+    m
+}
+
+/// Compare a downloaded file with the expected hash for `name`.
+pub fn verify_file(path: &Path, name: &str, sums: &HashMap<String, String>) -> Result<(), UpdateError> {
+    let expected = sums.get(name).ok_or_else(|| UpdateError::MissingChecksum(name.to_string()))?;
+    let actual = sha256_file(path).map_err(|e| UpdateError::Other(format!("could not read {}: {e}", path.display())))?;
+    if &actual != expected {
+        return Err(UpdateError::ChecksumMismatch { name: name.to_string(), expected: expected.clone(), actual });
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn known_hash_and_parsing() {
+        assert_eq!(sha256_bytes(b"abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+        let t = "BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD  a.zip\n\
+                 not a line\n\
+                 ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad *b.zip\n";
+        let m = parse_sums(t);
+        assert_eq!(m.len(), 2);
+        assert!(m["a.zip"].starts_with("ba78"));
+        assert!(m.contains_key("b.zip"));
+    }
+
+    #[test]
+    fn mismatch_and_missing_are_refused() {
+        let d = std::env::temp_dir().join(format!("mm-verify-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let f = d.join("x.zip");
+        std::fs::write(&f, b"abc").unwrap();
+        let mut m = parse_sums("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  x.zip");
+        verify_file(&f, "x.zip", &m).unwrap();
+        m.insert("x.zip".into(), "0".repeat(64));
+        assert!(matches!(verify_file(&f, "x.zip", &m), Err(UpdateError::ChecksumMismatch { .. })));
+        assert!(matches!(verify_file(&f, "y.zip", &m), Err(UpdateError::MissingChecksum(_))));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+}

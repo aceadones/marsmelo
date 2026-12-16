@@ -8,6 +8,8 @@ use mm_core::{Runtime, default_data_dir};
 use std::io::IsTerminal;
 use std::sync::Arc;
 
+mod update_cmd;
+
 const HELP: &str = "marsmelo — operate your Mac by typing what you want
 
 USAGE:
@@ -22,6 +24,9 @@ USAGE:
   marsmelo mcp                                                 Serve Marsmelo's tools over MCP (stdio)
   marsmelo bench [--models a,b] [--runs N] [--task \"...\"]      Time models on the practice email task
   marsmelo models [filter]                                     OpenRouter models with tool calling
+  marsmelo update [--check] [--yes] [--rollback]               Update Marsmelo from GitHub Releases
+  marsmelo uninstall [--yes] [--purge]                         Remove the app and this command (--purge: also your data)
+  marsmelo --version                                           Show the version
 
 ENV:
   OPENROUTER_API_KEY   use this key instead of the one saved in the Keychain
@@ -101,8 +106,16 @@ async fn main() -> Result<()> {
         print!("{HELP}");
         return Ok(());
     }
+    if matches!(cmd, "--version" | "-V" | "version") {
+        println!("marsmelo {}", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
+    if cmd == "uninstall" {
+        return update_cmd::uninstall(&args, &data_dir());
+    }
     let rt = Runtime::open(&data_dir())?;
     match cmd {
+        "update" => update_cmd::update(&args, &rt, &data_dir()).await?,
         "run" => {
             let task = args.get(1).filter(|t| !t.starts_with("--")).cloned().unwrap_or_default();
             if task.is_empty() {

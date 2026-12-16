@@ -503,7 +503,7 @@ async function pSettings(){
     ${row('Microphone','Marsmelo asks the first time you use voice. Speech is transcribed on this Mac.',`<button class="btn sm" data-act="perm-open" data-pane="mic">Open Settings</button>`)}
   </div>
   <h2>Appearance</h2><div class="card rows">${row('Theme','',seg('theme',[['system','System'],['light','Light'],['dark','Dark']],s.theme||'system'))}</div>
-  <h2>About</h2><div class="card rows">${row('Marsmelo',`Version ${esc(st.version||'')}`,'')}${row('Data folder',`<span class="mono sel">${esc(st.data_dir||'')}</span>`,`<button class="btn sm" data-act="reveal-data">Show in Finder</button>`)}</div></div>`;
+  <h2>About</h2><div class="card rows">${row('Marsmelo',`Version ${esc(st.version||'')}`,'')}${row('Check for updates','Looks at GitHub Releases when Marsmelo opens and every 6 hours. Updates never install while a task is running.',sw('auto_check_updates',s.auto_check_updates!==false)+`<button class="btn sm" data-act="upd-check">Check now</button>`)}${row('Data folder',`<span class="mono sel">${esc(st.data_dir||'')}</span>`,`<button class="btn sm" data-act="reveal-data">Show in Finder</button>`)}</div></div>`;
 }
 AFTER.settings=tok=>{
   pollT=setInterval(async()=>{if(S.page!=='settings')return;const s=await _inv('app_state').catch(()=>null);if(!s)return;
@@ -589,6 +589,7 @@ document.addEventListener('click',async e=>{
     case 'cancel':inv('control',{c:{type:'cancel',id}});break;
     case 'answer':{const i=$('#ask-in');if(i&&i.value.trim()){const t=i.value.trim();await inv('control',{c:{type:'answer',text:t}});S.R.askEl&&S.R.askEl.remove();S.R.askEl=null;S.R.lines.push({k:'steer',text:t});paintRun();}break;}
     case 'close-modal':closeModal();break;
+    case 'upd-check':window.MMUpdate&&window.MMUpdate.openSheet(true);break;
     case 'perm-grant':{const r=await inv('request_permissions');if(r!==ERR){S.st.permissions=r;updateFoot();OB.step===1&&$('.ob')?renderOB():S.page==='settings'&&renderMain();}break;}
     case 'perm-open':inv('open_privacy',{pane:el.dataset.pane});break;
     case 'key-save':{const v=$('#keyin').value.trim();if(!v){toast('Paste a key first','err');break;}const r=await inv('set_api_key',{key:v});if(r!==ERR){toast('Key saved');renderMain();}break;}

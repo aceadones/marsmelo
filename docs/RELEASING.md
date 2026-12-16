@@ -10,6 +10,10 @@ git tag v0.1.0
 git push origin v0.1.0
 ```
 
+The tag must equal the app version (`v0.2.0` for `"version": "0.2.0"` in `tauri.conf.json`); the
+workflow fails early if they differ, because the in-app updater refuses an app whose version is not
+its release's.
+
 The `Release` workflow builds macOS (Apple Silicon and Intel), the `marsmelo` CLI, and the
 Android APK when `mobile/src-tauri` exists on the tagged commit, then publishes a GitHub
 Release with `SHA256SUMS`. You can also run it by hand from the Actions tab (workflow_dispatch);
@@ -17,6 +21,36 @@ that builds artifacts but does not publish a release.
 
 The Android app lives on branch `additional-features`; merge it before tagging if you want
 the APK in the release.
+
+## What a release contains
+
+| Asset | Used by |
+|---|---|
+| `Marsmelo-<tag>-macos-<arch>.app.zip` | `install.sh` and the in-app updater (made with `ditto`) |
+| `Marsmelo-<tag>-macos-<arch>.dmg` | people who download in a browser |
+| `marsmelo-cli-<tag>-macos-<arch>.tar.gz` | `install.sh` and `marsmelo update` (contains the `marsmelo` binary) |
+| `install.sh` | the one-liner: `curl -fsSL https://github.com/<owner>/<repo>/releases/latest/download/install.sh \| sh` |
+| `SHA256SUMS` | verified by `install.sh`, the app and `marsmelo update` before anything is installed |
+
+`<arch>` is `arm64` or `x86_64`. Do not rename assets: `crates/mm-update/src/release.rs`
+(`select_assets`) and `scripts/install.sh` look them up by these names. The release body is what the
+update sheet and the "What's new" card show, so write it for users (markdown; raw HTML is never rendered).
+
+Where the repository lives is set in two places: `REPO` in `crates/mm-update/src/lib.rs` and `REPO` in
+`scripts/install.sh` (also the URLs in the README). Both default to `nextlayerlabs/marsmelo`.
+
+## How updating works
+
+- The app and `marsmelo update` read `https://api.github.com/repos/<repo>/releases/latest`
+  (override with `MARSMELO_UPDATE_URL`). Drafts and prereleases are never offered.
+- Checks run at launch and every 6 hours (15 minutes after a failure), use an ETag, and stay quiet offline.
+  State lives in `<data folder>/update.json` (skipped version, last check, last result).
+- The zip is downloaded, its SHA-256 compared with `SHA256SUMS`, unpacked, checked (it must be a
+  Marsmelo app of the release's version), and swapped in: the old app is renamed to
+  `.Marsmelo.app.mm-backup` next to it, the new one renamed into place, quarantine cleared on that app only.
+- The backup is deleted when the new version has launched and shown its "What's new" card.
+  Until then `marsmelo update --rollback` puts the old app back.
+- Nothing is installed while a task is running, and a second update cannot start while one is.
 
 ## Optional secrets (Settings → Secrets and variables → Actions)
 

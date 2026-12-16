@@ -66,6 +66,8 @@ pub struct Settings {
     pub notify: bool,
     /// After the first round, send the model only what changed on screen.
     pub screen_diff: bool,
+    /// Look for new Marsmelo releases on GitHub at launch and every 6 hours.
+    pub auto_check_updates: bool,
 }
 
 impl Default for Settings {
@@ -96,6 +98,7 @@ impl Default for Settings {
             onboarded: false,
             notify: true,
             screen_diff: true,
+            auto_check_updates: true,
         }
     }
 }

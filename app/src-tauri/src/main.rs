@@ -16,6 +16,8 @@ use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 use tauri_plugin_notification::NotificationExt;
 
+mod updates;
+
 struct AppState {
     rt: Arc<Runtime>,
     voice: VoiceState,
@@ -714,6 +716,7 @@ fn main() {
                 .build(),
         )
         .manage(AppState { rt: rt.clone(), voice: VoiceState::default() })
+        .manage(updates::TrayItem::default())
         .setup(move |app| {
             let handle = app.handle().clone();
             build_windows(&handle)?;
@@ -723,8 +726,10 @@ fn main() {
             let open = MenuItem::with_id(app, "open", "Open Marsmelo", true, None::<&str>)?;
             let bar = MenuItem::with_id(app, "bar", "New task…", true, None::<&str>)?;
             let stop = MenuItem::with_id(app, "stop", "Stop current task", true, None::<&str>)?;
+            let upd = MenuItem::with_id(app, "update", "Check for updates…", true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "Quit Marsmelo", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&open, &bar, &stop, &quit])?;
+            let menu = Menu::with_items(app, &[&open, &bar, &stop, &upd, &quit])?;
+            *app.state::<updates::TrayItem>().0.lock().unwrap() = Some(upd);
             let icon = tauri::image::Image::from_bytes(include_bytes!("../icons/tray.png"))?;
             TrayIconBuilder::with_id("tray")
                 .icon_templated(icon)
@@ -736,10 +741,13 @@ fn main() {
                     "stop" => {
                         app.state::<AppState>().rt.control(Control::Stop);
                     }
+                    "update" => updates::on_tray(app),
                     "quit" => app.exit(0),
                     _ => {}
                 })
                 .build(app)?;
+
+            updates::start(&handle, rt.clone());
 
             // Remember which app the person was using (Marsmelo acts there).
             std::thread::spawn(|| loop {
@@ -807,6 +815,10 @@ fn main() {
             voice_start,
             voice_stop,
             voice_cancel,
+            updates::update_status,
+            updates::update_skip,
+            updates::update_launched,
+            updates::update_apply,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Marsmelo")
