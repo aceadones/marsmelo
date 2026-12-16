@@ -174,7 +174,7 @@ choose_app_dir() {
 }
 
 install_release() {
-  [ "$(uname -s)" = Darwin ] || die "Marsmelo is a macOS app."
+  [ "$(uname -s)" = Darwin ] || die "Marsmelo is a Mac app for now (Apple Silicon and Intel). Windows is planned after the Mac release."
   command -v curl >/dev/null 2>&1 || die "curl is needed."
   command -v shasum >/dev/null 2>&1 || die "shasum is needed (it ships with macOS)."
   ARCH="$(detect_arch)"
@@ -270,7 +270,7 @@ MSG
 
 # The old flow: build from a checkout. Piped from curl there is no checkout, so clone one.
 from_source() {
-  [ "$(uname -s)" = Darwin ] || die "Marsmelo is a macOS app."
+  [ "$(uname -s)" = Darwin ] || die "Marsmelo is a Mac app for now (Apple Silicon and Intel). Windows is planned after the Mac release."
   CLI_DEST="${MARSMELO_BIN_DIR:-$HOME/.local/bin}"
   here="$(cd "$(dirname "$0")" 2>/dev/null && pwd || true)"
   if [ -n "$here" ] && [ -f "$here/../Cargo.toml" ] && [ -d "$here/../crates" ]; then
