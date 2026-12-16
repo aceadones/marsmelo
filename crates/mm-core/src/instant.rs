@@ -81,6 +81,7 @@ impl Runtime {
             pill: crate::pill::clip(&plan.label),
             status,
             detail,
+            progress: None,
         };
 
         let mut done = 0u32;
