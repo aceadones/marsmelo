@@ -11,7 +11,7 @@ use std::sync::Arc;
 const HELP: &str = "marsmelo — operate your Mac by typing what you want
 
 USAGE:
-  marsmelo run \"<task>\" [--practice] [--demo] [--model <id>]   Do a task (streams steps)
+  marsmelo run \"<task>\" [--mode background|visual|practice] [--practice] [--demo] [--model <id>]   Do a task (streams steps)
   marsmelo screen [--pid <pid>] [--json]                       Show the front window as Marsmelo sees it
   marsmelo doctor                                              Permissions, keys, agents, connectors
   marsmelo usage                                               AI usage on this Mac (Claude, Codex, Cursor, OpenRouter)
@@ -112,6 +112,9 @@ async fn main() -> Result<()> {
             if flag(&args, "--practice") {
                 s.practice = true;
             }
+            if let Some(m) = opt(&args, "--mode") {
+                s.apply_mode_name(&m)?;
+            }
             if flag(&args, "--demo") {
                 s.provider = "demo".into();
             }
@@ -179,6 +182,7 @@ async fn main() -> Result<()> {
             println!("Screen Recording:  {}", if p.screen_recording { "allowed" } else { "not allowed (only needed for screenshots)" });
             println!("Model key:         {}", if rt.has_api_key() { "found" } else { "none (offline demo brain)" });
             println!("Brain:             {} via {}", s.brain_model, s.provider);
+            println!("Mode:              {}", if s.practice { "practice (dry run)" } else { s.mode.as_str() });
             println!("Practice mode:     {}", s.practice);
             for a in rt.agents().await {
                 println!("Agent:             {} at {} ({})", a.kind.label(), a.path, a.version.unwrap_or_default());

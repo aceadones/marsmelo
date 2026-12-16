@@ -3,10 +3,13 @@
 //! for demos, tests and running before permissions are granted.
 
 use anyhow::{Result, anyhow, bail};
+use crate::Mode;
+use crate::background::{self, KeyInput, TextField};
 use mm_ax::Rect;
 use mm_input::{Button, MouseSpeed};
 use serde::Serialize;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU8, Ordering};
 
 #[derive(Clone, Debug, Serialize)]
 pub struct ViewNode {
@@ -203,6 +206,14 @@ pub trait Desktop: Send + Sync {
     fn reset_takeover(&self);
     /// JPEG data URL of the front window (or screen), with the screen rect.
     fn screenshot(&self) -> Result<(String, Rect, (u32, u32))>;
+    /// Tell the desktop how to act (Background or Visual). Practice ignores it.
+    fn set_mode(&self, _mode: Mode) {}
+    /// Replace a text field's content when `set_text` could not. The default is
+    /// Cmd+A then typing (practice); the Mac checks the selection first.
+    fn replace_text(&self, _id: u32, text: &str) -> Result<()> {
+        self.key("cmd+a")?;
+        self.type_text(text)
+    }
     /// Label of whatever is at a screen point (for safety checks on raw clicks).
     fn label_at(&self, _x: f64, _y: f64) -> Option<String> {
         None
@@ -241,9 +252,109 @@ pub struct MacDesktop {
     last: Mutex<Option<(mm_ax::Snapshot, Vec<u32>)>>,
     ids: Mutex<IdMap>,
     watch: mm_input::TakeoverWatch,
+    /// 0 = Background, 1 = Visual.
+    mode: AtomicU8,
+    /// The app Background mode works in: the front app at the start, or the app last opened.
+    target: Mutex<Option<i32>>,
+}
+
+/// The real Accessibility element behind a text field.
+struct AxField(mm_ax::Element);
+
+impl TextField for AxField {
+    fn value(&self) -> Option<String> {
+        self.0.attr_string("AXValue")
+    }
+    fn selection(&self) -> Option<(usize, usize)> {
+        self.0.attr_range("AXSelectedTextRange")
+    }
+    fn set_value(&self, text: &str) -> Result<bool> {
+        mm_ax::set_value(&self.0, text)
+    }
+    fn set_selection(&self, location: usize, length: usize) -> Result<()> {
+        self.0.set_range("AXSelectedTextRange", location, length)
+    }
+    fn focus(&self) -> Result<()> {
+        mm_ax::focus(&self.0)
+    }
+}
+
+/// Keys delivered to one process (Background) or through the HID tap (Visual).
+struct Keys(Option<i32>);
+
+impl KeyInput for Keys {
+    fn key(&self, combo: &str) -> Result<()> {
+        match self.0 {
+            Some(pid) => mm_input::key_combo_to_pid(pid, combo),
+            None => {
+                bring_target_front();
+                mm_input::key_combo(combo)
+            }
+        }
+    }
+    fn type_text(&self, text: &str) -> Result<()> {
+        match self.0 {
+            Some(pid) => mm_input::type_text_to_pid(pid, text),
+            None => {
+                bring_target_front();
+                mm_input::type_text(text, None)
+            }
+        }
+    }
+}
+
+fn pid_alive(pid: i32) -> bool {
+    mm_ax::Element::application(pid).attr_string("AXRole").is_some()
+}
+
+/// Process id of a running app by name or bundle id, via LaunchServices (`lsappinfo`).
+fn find_pid(name: &str) -> Option<i32> {
+    let arg = if name.contains('.') && !name.contains(' ') { format!("bundleid={name}") } else { format!("name={name}") };
+    let out = std::process::Command::new("/usr/bin/lsappinfo").args(["find", &arg]).output().ok()?;
+    let asn = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if asn.is_empty() {
+        return None;
+    }
+    let out = std::process::Command::new("/usr/bin/lsappinfo").args(["info", "-only", "pid", &asn]).output().ok()?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    text.split('=').nth(1)?.trim().trim_matches('"').parse().ok()
 }
 
 impl MacDesktop {
+    fn background(&self) -> bool {
+        self.mode.load(Ordering::Relaxed) == 0
+    }
+
+    /// The app Background mode acts in. Falls back to the front app (never Marsmelo itself).
+    fn target_pid(&self) -> Result<i32> {
+        if let Some(p) = *self.target.lock().unwrap()
+            && pid_alive(p) {
+                return Ok(p);
+            }
+        let (pid, _) = mm_ax::focused_app()?;
+        let pid = if pid == own_pid() { last_other_app().unwrap_or(pid) } else { pid };
+        if pid == own_pid() {
+            bail!("no app to work in: open or click the app first");
+        }
+        *self.target.lock().unwrap() = Some(pid);
+        Ok(pid)
+    }
+
+    /// Where to click an element: re-read live, after scrolling it into view when it is off the window.
+    fn click_point(&self, el: &mm_ax::Element, node: &mm_ax::Node) -> Option<(f64, f64)> {
+        let window = self.last.lock().unwrap().as_ref().and_then(|(s, _)| s.window_frame);
+        let live = el.frame().or(node.frame)?;
+        let visible = window.is_none_or(|w| w.intersects(&live));
+        let frame = if visible {
+            live
+        } else {
+            let _ = mm_ax::scroll_to_visible(el);
+            el.frame().unwrap_or(live)
+        };
+        Some(frame.center())
+    }
+
+
     fn with_el<T>(&self, id: u32, f: impl FnOnce(&mm_ax::Node, &mm_ax::Element) -> Result<T>) -> Result<T> {
         let guard = self.last.lock().unwrap();
         let (snap, ids) = guard.as_ref().ok_or_else(|| anyhow!("no screen snapshot yet"))?;
@@ -266,8 +377,14 @@ impl Desktop for MacDesktop {
         if !mm_ax::is_trusted(false) {
             bail!("Marsmelo needs the Accessibility permission (System Settings → Privacy & Security → Accessibility)");
         }
-        let (pid, _) = mm_ax::focused_app()?;
-        let target = if pid == own_pid() { last_other_app().unwrap_or(pid) } else { pid };
+        let target = if self.background() {
+            self.target_pid()?
+        } else {
+            let (pid, _) = mm_ax::focused_app()?;
+            let t = if pid == own_pid() { last_other_app().unwrap_or(pid) } else { pid };
+            *self.target.lock().unwrap() = None;
+            t
+        };
         if target != own_pid() {
             remember_other_app(target);
         }
@@ -300,40 +417,110 @@ impl Desktop for MacDesktop {
     }
 
     fn press(&self, id: u32) -> Result<bool> {
-        self.with_el(id, |_, el| mm_ax::press(el))
+        if !self.background() {
+            return self.with_el(id, |_, el| mm_ax::press(el));
+        }
+        let pid = self.target_pid()?;
+        self.with_el(id, |node, el| {
+            let click = self.click_point(el, node).map(|(x, y)| move || mm_input::click_to_pid(pid, x, y, Button::Left, 1));
+            background::dispatch(|| mm_ax::press(el), click).map(|_| true)
+        })
     }
 
     fn set_text(&self, id: u32, text: &str) -> Result<bool> {
-        self.with_el(id, |_, el| mm_ax::set_value(el, text))
+        self.with_el(id, |_, el| {
+            if !mm_ax::set_value(el, text)? {
+                return Ok(false);
+            }
+            // Some fields accept the write and ignore it: only report success if it stuck.
+            Ok(el.attr_string("AXValue").unwrap_or_default() == text)
+        })
+    }
+
+    fn replace_text(&self, id: u32, text: &str) -> Result<()> {
+        let pid = self.background().then(|| self.target_pid()).transpose()?;
+        let el = self.with_el(id, |_, el| Ok(el.clone()))?;
+        background::replace_text(&AxField(el), &Keys(pid), text).map(|_| ())
     }
 
     fn focus(&self, id: u32) -> Result<()> {
         self.with_el(id, |_, el| mm_ax::focus(el))
     }
 
+    fn set_mode(&self, mode: Mode) {
+        self.mode.store(if mode == Mode::Background { 0 } else { 1 }, Ordering::Relaxed);
+        if mode == Mode::Visual {
+            *self.target.lock().unwrap() = None;
+        }
+    }
+
     fn move_mouse(&self, x: f64, y: f64, speed: MouseSpeed, on_step: &mut dyn FnMut(f64, f64)) -> Result<()> {
+        if self.background() {
+            return Ok(()); // the person's pointer stays where it is
+        }
         mm_input::glide_to(x, y, speed, on_step)
     }
 
     fn click(&self, x: f64, y: f64, button: Button, count: u32) -> Result<()> {
+        if self.background() {
+            return mm_input::click_to_pid(self.target_pid()?, x, y, button, count);
+        }
         mm_input::click(x, y, button, count)
     }
 
     fn type_text(&self, text: &str) -> Result<()> {
+        if self.background() {
+            let pid = self.target_pid()?;
+            return match mm_ax::focused_element(pid) {
+                Some(el) => background::insert_text(&AxField(el), &Keys(Some(pid)), text).map(|_| ()),
+                None => mm_input::type_text_to_pid(pid, text),
+            };
+        }
         bring_target_front();
         mm_input::type_text(text, None)
     }
 
     fn key(&self, combo: &str) -> Result<()> {
+        if self.background() {
+            background::check_shortcut(combo)?;
+            return mm_input::key_combo_to_pid(self.target_pid()?, combo);
+        }
         bring_target_front();
         mm_input::key_combo(combo)
     }
 
     fn scroll(&self, dx: i32, dy: i32) -> Result<()> {
+        if self.background() {
+            let pid = self.target_pid()?;
+            let frame = self
+                .last
+                .lock()
+                .unwrap()
+                .as_ref()
+                .and_then(|(s, _)| s.window_frame)
+                .ok_or_else(|| anyhow!("no window to scroll yet: look at the screen first"))?;
+            let (x, y) = frame.center();
+            return mm_input::scroll_to_pid(pid, x, y, dx, dy);
+        }
         mm_input::scroll(dx, dy)
     }
 
     fn open_app(&self, name: &str) -> Result<()> {
+        if self.background() {
+            // Launch without activating, then work in that app. If it cannot be found, open it normally.
+            mm_input::open_app_quietly(name)?;
+            for _ in 0..12 {
+                if let Some(pid) = find_pid(name).filter(|p| pid_alive(*p)) {
+                    *self.target.lock().unwrap() = Some(pid);
+                    return Ok(());
+                }
+                std::thread::sleep(std::time::Duration::from_millis(250));
+            }
+            *self.target.lock().unwrap() = None;
+            mm_input::open_app(name)?;
+            std::thread::sleep(std::time::Duration::from_millis(700));
+            return Ok(());
+        }
         mm_input::open_app(name)?;
         std::thread::sleep(std::time::Duration::from_millis(700));
         Ok(())
@@ -341,6 +528,8 @@ impl Desktop for MacDesktop {
 
     fn open_url(&self, url: &str) -> Result<()> {
         mm_input::open_url(url)?;
+        // The default browser takes it: follow whichever app is in front next.
+        *self.target.lock().unwrap() = None;
         std::thread::sleep(std::time::Duration::from_millis(900));
         Ok(())
     }

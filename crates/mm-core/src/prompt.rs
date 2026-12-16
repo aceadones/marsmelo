@@ -10,6 +10,7 @@ pub struct PromptParts<'a> {
     pub connector_names: &'a [String],
     pub can_delegate: bool,
     pub practice: bool,
+    pub mode: crate::Mode,
 }
 
 pub fn system_prompt(p: &PromptParts) -> String {
@@ -44,6 +45,8 @@ tells you what to do.\n",
     s.push_str(&format!("\nNow: {now}.\n"));
     if p.practice {
         s.push_str("You are in practice mode: the screen is a pretend Mail window.\n");
+    } else {
+        s.push_str(mode_note(p.mode));
     }
     if !p.user_facts.is_empty() {
         s.push_str("\nWhat you know about the person:\n");
@@ -74,4 +77,20 @@ tells you what to do.\n",
         s.push_str(&format!("\nThe person's own instructions:\n{}\n", p.custom_instructions.trim()));
     }
     s
+}
+
+/// What the model should know about the current mode.
+pub fn mode_note(mode: crate::Mode) -> &'static str {
+    match mode {
+        crate::Mode::Background => {
+            "Mode: Background. You work inside one app while the person keeps using the Mac: their pointer and focus \
+are not moved. Always act by element id (press, set_text); they work without the app being in front. Raw click_at \
+and keyboard shortcuts are slower and less reliable here. Global shortcuts (cmd+space, cmd+tab, ctrl+arrows, \
+Mission Control, cmd+q) are refused: use open_app or an app's own shortcut instead.\n"
+        }
+        crate::Mode::Visual => {
+            "Mode: Visual. You use the real mouse and keyboard and the person watches your cursor glide. The target \
+app comes to the front. Still prefer element ids when they exist.\n"
+        }
+    }
 }

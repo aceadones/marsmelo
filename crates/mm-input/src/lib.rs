@@ -161,6 +161,32 @@ pub fn type_text(text: &str, chars_per_sec: Option<u32>) -> Result<()> {
 
 /// Press a shortcut like "cmd+shift+n", "return", "esc", "cmd+space".
 pub fn key_combo(combo: &str) -> Result<()> {
+    let (flags, code) = parse_combo(combo)?;
+    let down = CGEvent::new_keyboard_event(source()?, code, true).map_err(|_| anyhow!("key event"))?;
+    down.set_flags(flags);
+    post(down);
+    sleep(Duration::from_millis(12));
+    let up = CGEvent::new_keyboard_event(source()?, code, false).map_err(|_| anyhow!("key event"))?;
+    up.set_flags(flags);
+    post(up);
+    sleep(Duration::from_millis(20));
+    Ok(())
+}
+
+// ------------------------------------------------------------ to one app only
+//
+// These use CGEventPostToPid: the event goes to that process's event queue and
+// never touches the visible cursor, the HID state or the front app. Behaviour
+// varies by app: some (Electron, games, a few Cocoa apps) ignore mouse events
+// while they are not frontmost, and key events need the app's key window.
+
+fn post_pid(pid: i32, e: CGEvent) {
+    tag(&e);
+    e.post_to_pid(pid);
+}
+
+/// Parse "cmd+shift+n" into (flags, virtual key code).
+pub fn parse_combo(combo: &str) -> Result<(CGEventFlags, u16)> {
     let mut flags = CGEventFlags::empty();
     let mut key: Option<u16> = None;
     for part in combo.split('+').map(|p| p.trim().to_lowercase()) {
@@ -174,14 +200,68 @@ pub fn key_combo(combo: &str) -> Result<()> {
         }
     }
     let code = key.ok_or_else(|| anyhow!("no key in '{combo}'"))?;
+    Ok((flags, code))
+}
+
+/// A shortcut sent to one app only.
+pub fn key_combo_to_pid(pid: i32, combo: &str) -> Result<()> {
+    let (flags, code) = parse_combo(combo)?;
     let down = CGEvent::new_keyboard_event(source()?, code, true).map_err(|_| anyhow!("key event"))?;
     down.set_flags(flags);
-    post(down);
+    post_pid(pid, down);
     sleep(Duration::from_millis(12));
     let up = CGEvent::new_keyboard_event(source()?, code, false).map_err(|_| anyhow!("key event"))?;
     up.set_flags(flags);
-    post(up);
+    post_pid(pid, up);
     sleep(Duration::from_millis(20));
+    Ok(())
+}
+
+/// Text typed into one app only.
+pub fn type_text_to_pid(pid: i32, text: &str) -> Result<()> {
+    let units: Vec<u16> = text.encode_utf16().collect();
+    for part in units.chunks(16) {
+        if part.len() == 1 && (part[0] == b'\n' as u16 || part[0] == b'\r' as u16) {
+            key_combo_to_pid(pid, "return")?;
+            continue;
+        }
+        let down = CGEvent::new_keyboard_event(source()?, 0, true).map_err(|_| anyhow!("key event"))?;
+        down.set_string_from_utf16_unchecked(part);
+        post_pid(pid, down);
+        let up = CGEvent::new_keyboard_event(source()?, 0, false).map_err(|_| anyhow!("key event"))?;
+        up.set_string_from_utf16_unchecked(part);
+        post_pid(pid, up);
+        sleep(Duration::from_millis(4));
+    }
+    Ok(())
+}
+
+/// A click at a screen point, delivered to one app only. The visible cursor stays put.
+pub fn click_to_pid(pid: i32, x: f64, y: f64, button: Button, count: u32) -> Result<()> {
+    let (down, up, b) = match button {
+        Button::Left => (CGEventType::LeftMouseDown, CGEventType::LeftMouseUp, CGMouseButton::Left),
+        Button::Right => (CGEventType::RightMouseDown, CGEventType::RightMouseUp, CGMouseButton::Right),
+    };
+    let p = CGPoint::new(x, y);
+    for n in 1..=count.max(1) {
+        let d = CGEvent::new_mouse_event(source()?, down, p, b).map_err(|_| anyhow!("mouse down"))?;
+        d.set_integer_value_field(EventField::MOUSE_EVENT_CLICK_STATE, n as i64);
+        post_pid(pid, d);
+        sleep(Duration::from_millis(18));
+        let u = CGEvent::new_mouse_event(source()?, up, p, b).map_err(|_| anyhow!("mouse up"))?;
+        u.set_integer_value_field(EventField::MOUSE_EVENT_CLICK_STATE, n as i64);
+        post_pid(pid, u);
+        sleep(Duration::from_millis(30));
+    }
+    Ok(())
+}
+
+/// Scroll wheel delivered to one app only, at a screen point inside its window.
+pub fn scroll_to_pid(pid: i32, x: f64, y: f64, dx: i32, dy: i32) -> Result<()> {
+    let e = CGEvent::new_scroll_event(source()?, ScrollEventUnit::PIXEL, 2, dy, dx, 0)
+        .map_err(|_| anyhow!("scroll event"))?;
+    e.set_location(CGPoint::new(x, y));
+    post_pid(pid, e);
     Ok(())
 }
 
@@ -246,6 +326,16 @@ pub fn open_app(name: &str) -> Result<()> {
     Ok(())
 }
 
+/// Launch an app without bringing it to the front (`open -g`).
+pub fn open_app_quietly(name: &str) -> Result<()> {
+    let arg = if name.contains('.') && !name.contains(' ') && !name.ends_with(".app") { "-b" } else { "-a" };
+    let out = std::process::Command::new("/usr/bin/open").args(["-g", arg]).arg(name).output()?;
+    if !out.status.success() {
+        return Err(anyhow!("could not open {name}: {}", String::from_utf8_lossy(&out.stderr).trim()));
+    }
+    Ok(())
+}
+
 pub fn open_url(url: &str) -> Result<()> {
     let ok = url.starts_with("http://") || url.starts_with("https://") || url.starts_with("mailto:");
     if !ok {
@@ -266,6 +356,14 @@ mod tests {
         assert_eq!(keycode("return"), Some(0x24));
         assert_eq!(keycode("n"), Some(0x2D));
         assert!(keycode("nope").is_none());
+    }
+    #[test]
+    fn combos_parse() {
+        let (f, c) = parse_combo("cmd+shift+n").unwrap();
+        assert_eq!(c, 0x2D);
+        assert!(f.contains(CGEventFlags::CGEventFlagCommand) && f.contains(CGEventFlags::CGEventFlagShift));
+        assert!(parse_combo("cmd+").is_err());
+        assert!(parse_combo("nope").is_err());
     }
     #[test]
     fn glide_durations() {

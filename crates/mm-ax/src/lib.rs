@@ -127,6 +127,26 @@ impl Element {
         Some(Rect { x: p.x, y: p.y, w: s.width, h: s.height })
     }
 
+    /// A CFRange attribute such as AXSelectedTextRange, as (location, length) in UTF-16 units.
+    pub fn attr_range(&self, name: &str) -> Option<(usize, usize)> {
+        let v = self.attr(name)?;
+        let mut r = CFRangeRaw::default();
+        let ok = unsafe { AXValueGetValue(v.as_CFTypeRef(), kAXValueCFRangeType, &mut r as *mut _ as *mut c_void) };
+        (ok && r.location >= 0 && r.length >= 0).then_some((r.location as usize, r.length as usize))
+    }
+
+    pub fn set_range(&self, attr: &str, location: usize, length: usize) -> Result<()> {
+        let r = CFRangeRaw { location: location as isize, length: length as isize };
+        let v = unsafe { AXValueCreate(kAXValueCFRangeType, &r as *const _ as *const c_void) };
+        if v.is_null() {
+            bail!("could not build a range");
+        }
+        let v: CFType = unsafe { CFType::wrap_under_create_rule(v) };
+        let k = cfstr(attr);
+        let err = unsafe { AXUIElementSetAttributeValue(self.0, k.as_concrete_TypeRef(), v.as_CFTypeRef()) };
+        ax_result(err, attr)
+    }
+
     pub fn actions(&self) -> Vec<String> {
         let mut arr: CFArrayRef = std::ptr::null();
         let err = unsafe { AXUIElementCopyActionNames(self.0, &mut arr) };
@@ -506,6 +526,45 @@ pub fn set_value(el: &Element, text: &str) -> Result<bool> {
 
 pub fn raise_window(el: &Element) -> Result<()> {
     el.perform("AXRaise")
+}
+
+/// Run one named action if the element offers it. False when it does not.
+fn perform_if_offered(el: &Element, action: &str) -> Result<bool> {
+    if !el.actions().iter().any(|a| a == action) {
+        return Ok(false);
+    }
+    el.perform(action)?;
+    Ok(true)
+}
+
+/// Step a slider, stepper or similar up. False when the element cannot.
+pub fn increment(el: &Element) -> Result<bool> {
+    perform_if_offered(el, "AXIncrement")
+}
+
+pub fn decrement(el: &Element) -> Result<bool> {
+    perform_if_offered(el, "AXDecrement")
+}
+
+/// Open an element's context or pop-up menu.
+pub fn show_menu(el: &Element) -> Result<bool> {
+    perform_if_offered(el, "AXShowMenu")
+}
+
+/// Scroll an element into view inside its scroll area.
+pub fn scroll_to_visible(el: &Element) -> Result<bool> {
+    perform_if_offered(el, "AXScrollToVisible")
+}
+
+/// The element that has keyboard focus inside an app.
+pub fn focused_element(pid: i32) -> Option<Element> {
+    Element::application(pid).attr_element("AXFocusedUIElement")
+}
+
+/// A text field's value, selection (UTF-16 location, length) and whether
+/// its value can be set. Used to verify edits really happened.
+pub fn text_state(el: &Element) -> (Option<String>, Option<(usize, usize)>) {
+    (el.attr_string("AXValue"), el.attr_range("AXSelectedTextRange"))
 }
 
 /// Names of running apps' windows are not needed; this lists the app at a point.

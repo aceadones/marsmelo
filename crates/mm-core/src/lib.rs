@@ -2,6 +2,7 @@
 //! agent runs; both the app and the command-line tool sit on top of it.
 
 pub mod agent;
+pub mod background;
 pub mod connectors;
 pub mod desktop;
 pub mod events;
@@ -27,6 +28,34 @@ pub use mm_usage;
 const KEYCHAIN_SERVICE: &str = "Marsmelo";
 const KEYCHAIN_OPENROUTER: &str = "openrouter-api-key";
 
+/// How Marsmelo acts on the Mac (Practice is the separate dry-run switch).
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Mode {
+    /// Works inside the target app; the person's pointer and focus stay theirs.
+    #[default]
+    Background,
+    /// Real mouse and keyboard with a visible gliding cursor.
+    Visual,
+}
+
+impl Mode {
+    pub fn parse(s: &str) -> Option<Mode> {
+        match s.trim().to_lowercase().as_str() {
+            "background" => Some(Mode::Background),
+            "visual" => Some(Mode::Visual),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Mode::Background => "background",
+            Mode::Visual => "visual",
+        }
+    }
+}
+
 /// User settings, stored as one JSON value in the store.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
@@ -41,7 +70,8 @@ pub struct Settings {
     pub fast_mode: bool,
     /// "slow" | "normal" | "fast" | "instant"
     pub mouse_speed: String,
-    pub move_pointer: bool,
+    /// Background (default) or Visual. Replaces the old `move_pointer` switch.
+    pub mode: Mode,
     pub confirm_seconds: u32,
     /// Wait for a click on "Do it" instead of a countdown.
     pub always_ask: bool,
@@ -68,6 +98,33 @@ pub struct Settings {
     pub screen_diff: bool,
 }
 
+impl Settings {
+    /// Apply a mode name from the command line: "background", "visual" or "practice".
+    pub fn apply_mode_name(&mut self, name: &str) -> Result<()> {
+        match name.trim().to_lowercase().as_str() {
+            "practice" => self.practice = true,
+            other => match Mode::parse(other) {
+                Some(m) => self.mode = m,
+                None => bail!("mode must be background, visual or practice (got '{name}')"),
+            },
+        }
+        Ok(())
+    }
+
+    /// Read stored settings, upgrading older ones: a saved `move_pointer: true`
+    /// becomes Visual mode, `false` becomes Background.
+    pub fn from_json(raw: &str) -> Result<Settings> {
+        let mut v: serde_json::Value = serde_json::from_str(raw)?;
+        if let Some(o) = v.as_object_mut()
+            && !o.contains_key("mode")
+            && let Some(mp) = o.get("move_pointer").and_then(|m| m.as_bool())
+        {
+            o.insert("mode".into(), serde_json::json!(if mp { Mode::Visual } else { Mode::Background }));
+        }
+        Ok(serde_json::from_value(v)?)
+    }
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Settings {
@@ -79,7 +136,7 @@ impl Default for Settings {
             locator_model: mm_models::picks::LOCATOR.into(),
             fast_mode: true,
             mouse_speed: "normal".into(),
-            move_pointer: true,
+            mode: Mode::Background,
             confirm_seconds: 3,
             always_ask: false,
             takeover: true,
@@ -175,7 +232,7 @@ impl Runtime {
             .get_setting("settings")
             .ok()
             .flatten()
-            .and_then(|s| serde_json::from_str(&s).ok())
+            .and_then(|s| Settings::from_json(&s).ok())
             .unwrap_or_default()
     }
 
@@ -372,6 +429,7 @@ impl Runtime {
             connector_names: &connector_names,
             can_delegate,
             practice: settings.practice,
+            mode: settings.mode,
         });
 
         let agent = Agent::new(self.clone(), desktop, brain.clone(), model.clone(), settings.clone(), inbox, emit.clone(), run_id, tool_specs.iter().map(|t| t.name.clone()));
@@ -463,6 +521,71 @@ impl Runtime {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn background_is_the_default_mode() {
+        assert_eq!(Settings::default().mode, Mode::Background);
+        assert_eq!(Settings::from_json("{}").unwrap().mode, Mode::Background);
+    }
+
+    #[test]
+    fn old_move_pointer_settings_migrate() {
+        assert_eq!(Settings::from_json(r#"{"move_pointer":true}"#).unwrap().mode, Mode::Visual);
+        assert_eq!(Settings::from_json(r#"{"move_pointer":false}"#).unwrap().mode, Mode::Background);
+        // An explicit mode wins over the old switch.
+        assert_eq!(Settings::from_json(r#"{"move_pointer":true,"mode":"background"}"#).unwrap().mode, Mode::Background);
+        assert_eq!(Settings::from_json(r#"{"mode":"visual"}"#).unwrap().mode, Mode::Visual);
+        // Round trip.
+        let s = Settings { mode: Mode::Visual, ..Settings::default() };
+        let back = Settings::from_json(&serde_json::to_string(&s).unwrap()).unwrap();
+        assert_eq!(back.mode, Mode::Visual);
+    }
+
+    #[test]
+    fn saved_old_settings_load_through_the_runtime() {
+        let rt = Runtime::open_in_memory().unwrap();
+        rt.store.set_setting("settings", r#"{"move_pointer":true,"hotkey":"Alt+X"}"#).unwrap();
+        let s = rt.settings();
+        assert_eq!((s.mode, s.hotkey.as_str()), (Mode::Visual, "Alt+X"));
+    }
+
+    #[test]
+    fn cli_mode_names() {
+        let mut s = Settings::default();
+        s.apply_mode_name("visual").unwrap();
+        assert_eq!((s.mode, s.practice), (Mode::Visual, false));
+        s.apply_mode_name("Practice").unwrap();
+        assert!(s.practice);
+        assert!(s.apply_mode_name("stealth").is_err());
+    }
+
+    #[test]
+    fn mode_names_parse() {
+        assert_eq!(Mode::parse("Background"), Some(Mode::Background));
+        assert_eq!(Mode::parse(" visual "), Some(Mode::Visual));
+        assert_eq!(Mode::parse("practice"), None);
+        assert_eq!(Mode::Visual.as_str(), "visual");
+    }
+
+    #[test]
+    fn the_prompt_names_the_mode() {
+        let note = |practice, mode| {
+            prompt::system_prompt(&prompt::PromptParts {
+                user_facts: &[],
+                notes: &[],
+                recipes: &[],
+                custom_instructions: "",
+                connector_names: &[],
+                can_delegate: false,
+                practice,
+                mode,
+            })
+        };
+        assert!(note(false, Mode::Background).contains("Mode: Background"));
+        assert!(note(false, Mode::Visual).contains("Mode: Visual"));
+        let p = note(true, Mode::Background);
+        assert!(p.contains("practice mode") && !p.contains("Mode: Background"));
+    }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn practice_run_with_demo_brain() {

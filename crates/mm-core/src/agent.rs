@@ -5,7 +5,7 @@
 use crate::desktop::{Desktop, ScreenUpdate, View, screen_update};
 use crate::events::{Control, CursorPhase, Event, RunStatus, StepStatus};
 use crate::tools::{self, describe, risk};
-use crate::{Runtime, Settings};
+use crate::{Mode, Runtime, Settings};
 use anyhow::Result;
 use mm_input::{Button, MouseSpeed};
 use mm_models::{Brain, ChatRequest, Message, StreamEvent, ToolCall, ToolSpec, Usage};
@@ -167,6 +167,7 @@ impl Agent {
         run_id: i64,
         advertised: impl IntoIterator<Item = String>,
     ) -> Self {
+        desktop.set_mode(settings.mode);
         Agent {
             rt,
             desktop,
@@ -186,6 +187,12 @@ impl Agent {
 
     fn emit(&self, e: Event) {
         (self.emit)(e)
+    }
+
+    /// Background runs leave the person's pointer alone and never pause for it.
+    /// Practice shows the glide so demos look right.
+    fn visible_cursor(&self) -> bool {
+        self.settings.practice || self.settings.mode == Mode::Visual
     }
 
     async fn look(&self) -> Result<View> {
@@ -312,7 +319,7 @@ impl Agent {
             self.emit(step(StepStatus::Failed, Some("not on screen".into())));
             return StepResult::fail(format!("Element [{}] is not on the current screen. Look at the new screen list.", i));
         }
-        if self.settings.takeover && self.desktop.user_moved() {
+        if self.settings.takeover && self.settings.mode == Mode::Visual && self.desktop.user_moved() {
             self.emit(step(StepStatus::Skipped, Some("paused".into())));
             self.wait_for_still().await;
             return StepResult::fail("The person moved the mouse, so this step was skipped. Check the new screen before continuing.");
@@ -322,7 +329,7 @@ impl Agent {
         if let Some(f) = node.as_ref().and_then(|n| n.frame) {
             let (cx, cy) = f.center();
             self.emit(Event::Highlight { rect: f, label: label.clone().unwrap_or_default() });
-            if self.settings.move_pointer && call.name != "click" {
+            if self.visible_cursor() && call.name != "click" {
                 self.glide_overlay(cx, cy).await;
             }
         }
@@ -394,18 +401,22 @@ impl Agent {
                 let d2 = d.clone();
                 let done = blocking(move || d2.set_text(i, &t2)).await?;
                 if !done {
-                    if let Some((x, y)) = center {
+                    if self.settings.mode == Mode::Background && !self.settings.practice {
+                        // Focus through Accessibility; click (posted to the app only) if that fails.
+                        let d3 = d.clone();
+                        if blocking(move || d3.focus(i)).await.is_err()
+                            && let Some((x, y)) = center {
+                                self.real_click(x, y, Button::Left, 1).await?;
+                            }
+                    } else if let Some((x, y)) = center {
                         self.real_click(x, y, Button::Left, 1).await?;
                     } else {
                         let d3 = d.clone();
                         blocking(move || d3.focus(i)).await?;
                     }
+                    // Checks that Cmd+A really selected the whole field before typing.
                     let d4 = d.clone();
-                    blocking(move || {
-                        d4.key("cmd+a")?;
-                        d4.type_text(&t)
-                    })
-                    .await?;
+                    blocking(move || d4.replace_text(i, &t)).await?;
                 }
                 StepResult::ok("text set")
             }

@@ -15,6 +15,10 @@ body{width:640px;padding:10px 12px 18px;-webkit-user-select:none}
 .in-row input::placeholder{color:var(--text-3)}
 .in-row input:disabled{color:var(--text-2)}
 .in-row .mic{width:30px;height:30px}
+.mode{display:flex;flex:none;padding:2px;border-radius:999px;background:var(--border);gap:1px}
+.mode button{border:0;background:none;padding:3px 9px;border-radius:999px;font-size:11.5px;color:var(--text-3);cursor:pointer;transition:var(--t)}
+.mode button.on{background:var(--glass);color:var(--text);box-shadow:0 1px 3px rgba(0,0,0,.12)}
+.mode button:disabled{cursor:default;opacity:.7}
 .go{width:30px;height:30px;border-radius:50%;background:var(--accent);color:var(--accent-fg);display:flex;align-items:center;justify-content:center;flex:none;transition:var(--t)}
 .go[hidden]{display:none}
 .go.stop svg{fill:currentColor;stroke:none}
@@ -40,6 +44,7 @@ body{width:640px;padding:10px 12px 18px;-webkit-user-select:none}
     <img src="logo.png" alt="" data-tauri-drag-region>
     <input id="inp" type="text" placeholder="Tell Marsmelo what to do…" autocomplete="off" spellcheck="false" autofocus>
     <span class="vpill" id="vpill"></span>
+    <div class="mode" id="mode" title="Background works inside the app without moving your pointer. Visual uses the real mouse and keyboard."><button data-m="background">Background</button><button data-m="visual">Visual</button></div>
     <button class="mic" id="mic" title="Speak (click to start, click again to finish)"></button>
     <button class="go" id="go" title="Send"><svg class="i" viewBox="0 0 16 16"><path d="M8 13V3M3.5 7.5 8 3l4.5 4.5"/></svg></button>
   </div>

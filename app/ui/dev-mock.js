@@ -8,7 +8,7 @@ const mm=p=>emit('mm',p);
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 
 const db={
-  settings:{provider:'openrouter',base_url:'https://api.example.com/v1',brain_model:'google/gemini-2.5-flash',checker_model:'',grounder_model:'',locator_model:'',fast_mode:true,mouse_speed:'normal',move_pointer:true,confirm_seconds:4,always_ask:false,takeover:true,practice:false,learn:true,max_rounds:30,custom_instructions:'Keep replies short. Prefer Safari.',delegate_writes:false,hotkey:'Alt+Space',voice_locale:'',voice_auto_send:true,push_to_talk_hotkey:'Alt+Shift+Space',theme:'system',onboarded:!/onboard/.test(location.search)?true:false},
+  settings:{provider:'openrouter',base_url:'https://api.example.com/v1',brain_model:'google/gemini-2.5-flash',checker_model:'',grounder_model:'',locator_model:'',fast_mode:true,mouse_speed:'normal',mode:'background',confirm_seconds:4,always_ask:false,takeover:true,practice:false,learn:true,max_rounds:30,custom_instructions:'Keep replies short. Prefer Safari.',delegate_writes:false,hotkey:'Alt+Space',voice_locale:'',voice_auto_send:true,push_to_talk_hotkey:'Alt+Shift+Space',theme:'system',onboarded:!/onboard/.test(location.search)?true:false},
   has_key:true,
   perms:{accessibility:true,screen_recording:false},
   running:false,
@@ -126,6 +126,7 @@ async function simulate(task,chatId){
 const H={
   app_state:()=>({settings:db.settings,has_key:db.has_key,permissions:db.perms,running:db.running,agents:[{kind:'codex',path:'/opt/homebrew/bin/codex',version:'0.46.0',signed_in:true},{kind:'claude-code',path:'/usr/local/bin/claude',version:'2.1.0',signed_in:false}],version:'0.1.0',data_dir:'/Users/demo/Library/Application Support/Marsmelo'}),
   save_settings:({settings})=>{db.settings=settings;emit('settings',settings);return null;},
+  set_mode:({mode})=>{db.settings.mode=mode;emit('settings',db.settings);return null;},
   set_api_key:({key})=>{db.has_key=!!key;return db.has_key;},
   test_key:async()=>{await sleep(500);return {data:{label:'sk-or-v1-abc…',limit:10,usage:3.21,limit_remaining:6.79}};},
   list_models:({filter})=>{const f=(filter||'').toLowerCase();return MODELS.filter(m=>!f||(m.id+m.name).toLowerCase().includes(f));},

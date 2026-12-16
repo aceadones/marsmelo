@@ -10,7 +10,8 @@ use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tauri::menu::{Menu, MenuItem};
+use tauri::Listener;
+use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::TrayIconBuilder;
 use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
@@ -60,6 +61,17 @@ fn save_settings(st: State<'_, AppState>, app: AppHandle, settings: Settings) ->
     };
     let _ = app.emit("settings", &settings);
     if problems.is_empty() { Ok(()) } else { Err(format!("Saved, but {}", problems.join("; "))) }
+}
+
+/// Switch Background / Visual from the command bar or tray.
+#[tauri::command]
+fn set_mode(st: State<'_, AppState>, app: AppHandle, mode: String) -> R<()> {
+    let mode = mm_core::Mode::parse(&mode).ok_or("mode must be background or visual")?;
+    let mut s = st.rt.settings();
+    s.mode = mode;
+    st.rt.save_settings(&s).map_err(aerr)?;
+    let _ = app.emit("settings", &s);
+    Ok(())
 }
 
 #[tauri::command]
@@ -724,7 +736,21 @@ fn main() {
             let bar = MenuItem::with_id(app, "bar", "New task…", true, None::<&str>)?;
             let stop = MenuItem::with_id(app, "stop", "Stop current task", true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "Quit Marsmelo", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&open, &bar, &stop, &quit])?;
+            let cur = rt.settings().mode;
+            let bg_item = CheckMenuItem::with_id(app, "mode-background", "Background mode", true, cur == mm_core::Mode::Background, None::<&str>)?;
+            let vis_item = CheckMenuItem::with_id(app, "mode-visual", "Visual mode", true, cur == mm_core::Mode::Visual, None::<&str>)?;
+            let sep = PredefinedMenuItem::separator(app)?;
+            let menu = Menu::with_items(app, &[&open, &bar, &stop, &sep, &bg_item, &vis_item, &sep, &quit])?;
+            // Keep the checkmarks in step with the mode, whoever changed it.
+            {
+                let (b, v) = (bg_item.clone(), vis_item.clone());
+                handle.listen("settings", move |e| {
+                    if let Ok(s) = serde_json::from_str::<Settings>(e.payload()) {
+                        let _ = b.set_checked(s.mode == mm_core::Mode::Background);
+                        let _ = v.set_checked(s.mode == mm_core::Mode::Visual);
+                    }
+                });
+            }
             let icon = tauri::image::Image::from_bytes(include_bytes!("../icons/tray.png"))?;
             TrayIconBuilder::with_id("tray")
                 .icon_templated(icon)
@@ -735,6 +761,11 @@ fn main() {
                     "bar" => toggle_bar(app),
                     "stop" => {
                         app.state::<AppState>().rt.control(Control::Stop);
+                    }
+                    "mode-background" | "mode-visual" => {
+                        let name = e.id.as_ref().trim_start_matches("mode-").to_string();
+                        let st = app.state::<AppState>();
+                        let _ = set_mode(st, app.clone(), name);
                     }
                     "quit" => app.exit(0),
                     _ => {}
@@ -771,6 +802,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             app_state,
             save_settings,
+            set_mode,
             set_api_key,
             test_key,
             list_models,

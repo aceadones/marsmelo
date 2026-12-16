@@ -20,6 +20,7 @@ pub const kAXErrorCannotComplete: AXError = -25204;
 pub const kAXValueCGPointType: u32 = 1;
 pub const kAXValueCGSizeType: u32 = 2;
 pub const kAXValueCGRectType: u32 = 3;
+pub const kAXValueCFRangeType: u32 = 4;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
@@ -33,6 +34,13 @@ pub struct CGPoint {
 pub struct CGSize {
     pub width: f64,
     pub height: f64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CFRangeRaw {
+    pub location: isize,
+    pub length: isize,
 }
 
 #[link(name = "ApplicationServices", kind = "framework")]
@@ -76,4 +84,5 @@ unsafe extern "C" {
     pub fn AXValueGetValue(value: AXValueRef, the_type: u32, value_ptr: *mut c_void) -> bool;
     pub fn AXUIElementGetTypeID() -> usize;
     pub fn AXValueGetTypeID() -> usize;
+    pub fn AXValueCreate(the_type: u32, value_ptr: *const c_void) -> AXValueRef;
 }

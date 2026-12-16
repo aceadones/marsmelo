@@ -481,7 +481,7 @@ async function pSettings(){
   </div>
   <h2>Behaviour</h2><div class="card rows">
     ${row('Mouse speed','How fast Marsmelo’s pointer moves.',seg('mouse_speed',[['slow','Slow'],['normal','Normal'],['fast','Fast'],['instant','Instant']],s.mouse_speed))}
-    ${row('Move the pointer','Show Marsmelo’s own cursor so you can follow along.',sw('move_pointer',s.move_pointer))}
+    ${row('Mode',s.mode==='visual'?'Visual: uses the real mouse and keyboard with a glowing cursor, and brings the app to the front. Moving your mouse takes over.':'Background: works inside the app without moving your pointer or taking focus, so you can keep working.',seg('mode',[['background','Background'],['visual','Visual']],s.mode==='visual'?'visual':'background'))}
     ${row('Confirm countdown','Seconds to wait before risky actions go ahead.',`<div style="display:flex;gap:10px;align-items:center"><input class="range" type="range" min="1" max="10" step="1" data-s="confirm_seconds" data-num="1" value="${s.confirm_seconds}"><b id="cs-v" style="width:28px">${s.confirm_seconds}s</b></div>`)}
     ${row('Always ask first','Never auto-proceed: risky actions wait for your approval.',sw('always_ask',s.always_ask))}
     ${row('Pause when I move the mouse','Take-over protection: your hand always wins.',sw('takeover',s.takeover))}

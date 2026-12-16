@@ -40,6 +40,15 @@ function paint(){
   run.innerHTML=h;
   const ni=$('#ask-in');if(ni){if(av)ni.value=av;if(hadFocus||!ai)ni.focus();}
 }
+/* ---------- mode switch ---------- */
+const modeEl=$('#mode');
+function showMode(m){modeEl.querySelectorAll('button').forEach(b=>b.classList.toggle('on',b.dataset.m===(m==='visual'?'visual':'background')));}
+invoke('app_state').then(s=>showMode(s.settings.mode)).catch(()=>{});
+listen('settings',e=>{if(e.payload)showMode(e.payload.mode);});
+modeEl.addEventListener('click',e=>{
+  const b=e.target.closest('button');if(!b||(st&&!st.fin))return;
+  showMode(b.dataset.m);invoke('set_mode',{mode:b.dataset.m}).catch(()=>{});
+});
 /* ---------- voice ---------- */
 let autoSend=true;
 invoke('app_state').then(s=>{autoSend=s.settings.voice_auto_send!==false;}).catch(()=>{});
