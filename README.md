@@ -3,32 +3,55 @@
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/readme/hero-dark.svg">
   <source media="(prefers-color-scheme: light)" srcset="assets/readme/hero-light.svg">
-  <img alt="MarsMelo by NextLayer Labs. Say it. Your Mac does it." src="assets/readme/hero-dark.svg" width="100%">
+  <img alt="MarsMelo by NextLayer Labs. Say it. Your Mac does it." src="assets/readme/hero-light.svg" width="100%">
 </picture>
 
+<br><br>
+
+[![License: MIT](https://img.shields.io/badge/license-MIT-0B2A5B?style=for-the-badge&color=0B2A5B&labelColor=5AA8FF)](#licence)
+[![macOS 13+](https://img.shields.io/badge/macOS-13%2B-0B2A5B?style=for-the-badge&color=0B2A5B&labelColor=5AA8FF&logo=apple&logoColor=white)](#install)
+[![Rust](https://img.shields.io/badge/Rust-first-0B2A5B?style=for-the-badge&color=0B2A5B&labelColor=5AA8FF&logo=rust&logoColor=white)](crates)
+[![Tauri 2](https://img.shields.io/badge/Tauri-2-0B2A5B?style=for-the-badge&color=0B2A5B&labelColor=5AA8FF&logo=tauri&logoColor=white)](app)
+[![Android remote](https://img.shields.io/badge/Android-remote-0B2A5B?style=for-the-badge&color=0B2A5B&labelColor=5AA8FF&logo=android&logoColor=white)](#phone-remote--telegram)
+
+<h3>Tell your Mac what to do, and watch it happen.</h3>
+
+MarsMelo is a free, open-source, **Rust-first computer-use agent for macOS**.<br>
+It reads the front window through the Accessibility API, plans with a fast model, and presses,<br>
+types and clicks in your real apps while **its own gliding cursor** shows you what it is doing.
+
+<p>
+<a href="https://github.com/marsmelo/marsmelo/releases"><b>Download</b></a> &nbsp;&nbsp;·&nbsp;&nbsp;
+<a href="#build"><b>Build from source</b></a> &nbsp;&nbsp;·&nbsp;&nbsp;
+<a href="#how-it-works"><b>How it works</b></a> &nbsp;&nbsp;·&nbsp;&nbsp;
+<a href="docs"><b>Docs</b></a>
+</p>
+
 <br>
 
-[![MIT](https://img.shields.io/badge/license-MIT-111111?style=for-the-badge&labelColor=3a3a3f)](#licence)
-[![Rust](https://img.shields.io/badge/Rust-first-111111?style=for-the-badge&logo=rust&logoColor=white&labelColor=3a3a3f)](crates)
-[![macOS 13+](https://img.shields.io/badge/macOS-13%2B-111111?style=for-the-badge&logo=apple&logoColor=white&labelColor=3a3a3f)](#install)
-[![Tauri 2](https://img.shields.io/badge/Tauri-2-111111?style=for-the-badge&logo=tauri&logoColor=white&labelColor=3a3a3f)](app)
-[![Open source](https://img.shields.io/badge/open-source-111111?style=for-the-badge&logo=opensourceinitiative&logoColor=white&labelColor=3a3a3f)](https://github.com/marsmelo/marsmelo)
-[![Android remote](https://img.shields.io/badge/Android-remote-111111?style=for-the-badge&logo=android&logoColor=white&labelColor=3a3a3f)](#phone-remote--telegram)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/readme/typing-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="assets/readme/typing-light.svg">
+  <img alt="Command bar typing: Email Sam that I'm running 10 minutes late" src="assets/readme/typing-light.svg" width="860">
+</picture>
 
-### Tell your Mac what to do, and watch it happen.
+<br><br>
 
-MarsMelo is a free, open-source, **Rust-first computer-use agent for macOS**. It reads the front window through the Accessibility API,
-plans with a fast model, and presses, types and clicks in your real apps while **its own gliding cursor** shows you what it is doing.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/readme/demo-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="assets/readme/demo-light.svg">
+  <img alt="MarsMelo composes an email in Mail with its own cursor, then waits on a Sending in 3 countdown you can cancel." src="assets/readme/demo-light.svg" width="100%">
+</picture>
 
-**[Download](https://github.com/marsmelo/marsmelo/releases)** &nbsp;·&nbsp; **[Build from source](#build)** &nbsp;·&nbsp; **[Docs](docs)**
+<sub>One sentence in, one email out. Risky steps like <b>Send</b> wait on a countdown you can cancel, and <kbd>Esc</kbd> <kbd>Esc</kbd> stops everything.</sub>
 
-<br>
+<br><br>
 
-<img src="assets/readme/typing.svg" alt="Command bar typing: Email Sam that I'm running 10 minutes late" width="900">
-
-<br>
-
-<img src="assets/readme/divider.svg" alt="" width="640">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/readme/divider-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="assets/readme/divider-light.svg">
+  <img alt="" src="assets/readme/divider-light.svg" width="720">
+</picture>
 
 </div>
 
@@ -73,7 +96,7 @@ plans with a fast model, and presses, types and clicks in your real apps while *
 <td valign="top" align="center">
 <img src="assets/readme/icon-code.svg" width="56" alt=""><br>
 <b>Fast and cheap</b><br>
-<sub>Default model finishes the practice email task in <b>3.7 s for $0.003</b>.</sub>
+<sub>The default model finishes the practice email task in <b>3.7 s for $0.003</b>.</sub>
 </td>
 <td valign="top" align="center">
 <img src="assets/readme/icon-lock.svg" width="56" alt=""><br>
@@ -88,11 +111,23 @@ plans with a fast model, and presses, types and clicks in your real apps while *
 </tr>
 </table>
 
+## How it works
+
 <div align="center">
-<img src="assets/readme/flow.svg" alt="You ask, it looks, it acts, you stay in control. Sending in 3, Cancel." width="1000">
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/readme/flow-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="assets/readme/flow-light.svg">
+  <img alt="You ask, it looks, it acts, you stay in control." src="assets/readme/flow-light.svg" width="100%">
+</picture>
+
 </div>
 
-## How it works
+The loop is **look → plan (streamed) → act on each step as it arrives → look again**. MarsMelo reads the
+front window's Accessibility tree; screenshots are used only when the tree has nothing useful.
+
+<details>
+<summary><b>The full loop, as a diagram</b></summary>
 
 ```mermaid
 flowchart LR
@@ -106,7 +141,7 @@ flowchart LR
     G -.-> D
 ```
 
-The loop is **look → plan (streamed) → act on each step as it arrives → look again**. Screenshots are used only when the tree has nothing useful.
+</details>
 
 ### Speed and cost
 
@@ -121,7 +156,13 @@ The loop is **look → plan (streamed) → act on each step as it arrives → lo
 
 Each model round takes 0.6–0.9 s with DeepSeek Flash. Measure your own with `marsmelo bench --models a,b --runs 3`. See [`docs/SPEED.md`](docs/SPEED.md).
 
-<div align="center"><img src="assets/readme/divider.svg" alt="" width="640"></div>
+<div align="center">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/readme/divider-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="assets/readme/divider-light.svg">
+  <img alt="" src="assets/readme/divider-light.svg" width="720">
+</picture>
+</div>
 
 ## Install
 
@@ -227,9 +268,15 @@ Issues and pull requests are welcome. Build from source (see above), try changes
 
 ## Licence
 
-MIT. Free and open source.
+MIT. Free and open source. See [`LICENSE`](LICENSE).
 
 <div align="center">
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/readme/divider-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="assets/readme/divider-light.svg">
+  <img alt="" src="assets/readme/divider-light.svg" width="720">
+</picture>
 
 <br>
 

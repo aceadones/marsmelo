@@ -1,6 +1,0 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 24" width="800" height="24" role="img" aria-label="divider">
-<style>@media (prefers-reduced-motion: reduce){*{animation:none!important}}.d{animation:s 4s ease-in-out infinite}@keyframes s{0%,100%{transform:translateX(-120px)}50%{transform:translateX(120px)}}</style>
-<defs><linearGradient id="l" x1="0" x2="1"><stop offset="0" stop-color="#8d8b86" stop-opacity="0"/><stop offset=".5" stop-color="#8d8b86" stop-opacity=".75"/><stop offset="1" stop-color="#8d8b86" stop-opacity="0"/></linearGradient></defs>
-<rect x="40" y="11" width="720" height="2" fill="url(#l)"/>
-<g class="d"><rect x="388" y="4" width="24" height="16" rx="8" fill="#8d8b86"/><circle cx="400" cy="12" r="3" fill="#f4f2ec" opacity=".0"/></g>
-</svg>
