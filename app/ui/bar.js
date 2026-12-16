@@ -73,10 +73,36 @@ let alwaysAsk=false;
 invoke('app_state').then(s=>{alwaysAsk=!!s.settings.always_ask;}).catch(()=>{});
 listen('settings',e=>{if(e.payload)alwaysAsk=!!e.payload.always_ask;});
 
+/* ---------- the one ongoing conversation ---------- */
+const th=$('#thread');
+const NEW_I='<svg class="i" viewBox="0 0 16 16"><path d="M8 3v10M3 8h10"/></svg>';
+async function loadThread(){
+  if(st&&!st.fin){th.hidden=true;return;}
+  const t=await invoke('bar_thread').catch(()=>null);
+  if(!t||!t.last||!t.last.length){th.hidden=true;th.innerHTML='';return;}
+  const who=r=>r==='user'?'You':'Marsmelo';
+  th.innerHTML=`<div class="th-h" data-tauri-drag-region><span class="ttl">${esc(t.title||'Conversation')}</span><button class="nc" id="nc" title="Start a new conversation (⌘N)">${NEW_I}New conversation</button></div>`+
+    t.last.map(m=>`<div class="ln" data-a="open"><b>${who(m.role)}</b><span>${esc(String(m.content||'').replace(/\s+/g,' '))}</span></div>`).join('');
+  th.hidden=false;
+}
+async function newConversation(){
+  if(st&&!st.fin)return;
+  await invoke('new_conversation').catch(()=>{});
+  th.hidden=true;th.innerHTML='';inp.value='';inp.focus();
+}
+th.addEventListener('click',e=>{
+  if(e.target.closest('#nc'))newConversation();
+  else if(e.target.closest('[data-a=open]'))invoke('show_main');
+});
+listen('conversation',()=>loadThread());
+$('#grip').addEventListener('dblclick',()=>invoke('bar_reset_pos').catch(()=>{}));
+invoke('bar_glass').then(on=>document.documentElement.classList.toggle('nv',!!on)).catch(()=>{});
+document.addEventListener('keydown',e=>{if((e.metaKey||e.ctrlKey)&&!e.shiftKey&&!e.altKey&&e.key==='n'){e.preventDefault();newConversation();}});
+
 function submit(){
   const t=inp.value.trim();
   if(!t||st&&!st.fin)return;
-  st=fresh();setRunning(true);inp.disabled=true;paint();
+  st=fresh();setRunning(true);inp.disabled=true;th.hidden=true;paint();
   const bv=byVoice;byVoice=false;
   invoke('run_task',{task:t,chatId:null,byVoice:bv}).catch(e=>{
     st={...fresh(),fin:{status:'failed',summary:String(e),steps:0,ms:0}};setRunning(false);inp.disabled=false;paint();
@@ -104,6 +130,7 @@ function sendAnswer(){const i=$('#ask-in');if(!i||!i.value.trim())return;invoke(
 
 listen('bar-open',()=>{
   if(st&&st.fin){st=null;setRunning(false);inp.disabled=false;inp.value='';paint();}
+  loadThread();
   inp.focus();if(!V.active)inp.select();
 });
 listen('mm',e=>{
@@ -137,5 +164,5 @@ listen('mm-error',e=>{
   if(st&&!st.fin){st.fin={status:'failed',summary:String(e.payload),steps:0,ms:0};setRunning(false);inp.disabled=false;paint();}
 });
 new ResizeObserver(()=>invoke('bar_resize',{height:Math.ceil(document.body.scrollHeight)}).catch(()=>{})).observe(document.body);
-setRunning(false);inp.focus();
+setRunning(false);loadThread();inp.focus();
 })();

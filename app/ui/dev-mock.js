@@ -199,7 +199,7 @@ const H={
     ev({type:'status',text:'Waiting'});
     window.__vt=setTimeout(()=>{ev({type:'ready'});window.__vi=setInterval(()=>{n++;ev({type:'level',rms:Math.abs(Math.sin(n/3))*.8*Math.random()+.1});if(n%6===0&&n/6<=words.length)ev({type:'partial',text:words.slice(0,n/6).join(' ')});},66);},300);return sid;},
   voice_stop:()=>{const ev=o=>emit('voice',{...o,session:window.__vsid});clearInterval(window.__vi);setTimeout(()=>{ev({type:'final',text:'open Safari and go to apple dot com'});ev({type:'end'});},300);return true;},
-  voice_cancel:()=>{const ev=o=>emit('voice',{...o,session:window.__vsid});clearTimeout(window.__vt);clearInterval(window.__vi);ev({type:'end'});return true;},hide_bar:()=>{console.log('[mock] hide_bar');return null;},bar_resize:({height})=>{console.log('[mock] bar_resize',height);return null;}
+  voice_cancel:()=>{const ev=o=>emit('voice',{...o,session:window.__vsid});clearTimeout(window.__vt);clearInterval(window.__vi);ev({type:'end'});return true;},hide_bar:()=>{console.log('[mock] hide_bar');return null;},bar_reset_pos:()=>null,bar_glass:()=>false,active_chat:()=>db.chats&&db.chats[0]?db.chats[0].id:null,new_conversation:()=>{window.__mockNew=true;return null;},bar_thread:()=>window.__mockNew?null:{chat_id:1,title:'Open Safari and go to apple.com',last:[{role:'user',content:'Open Safari and go to apple.com'},{role:'assistant',content:'Done. Safari is open on apple.com.'}]},bar_resize:({height})=>{console.log('[mock] bar_resize',height);return null;}
 };
 const invoke=async(cmd,args)=>{
   await sleep(20);

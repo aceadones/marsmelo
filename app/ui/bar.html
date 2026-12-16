@@ -7,10 +7,27 @@
 <link rel="stylesheet" href="app.css">
 <style>
 html,body{background:transparent!important;overflow:hidden;height:auto;min-height:0}
-body{width:640px;padding:10px 12px 18px;-webkit-user-select:none}
-#card{background:var(--glass);-webkit-backdrop-filter:blur(34px) saturate(1.7);backdrop-filter:blur(34px) saturate(1.7);border:1px solid var(--glass-border);border-radius:18px;box-shadow:var(--shadow-l);overflow:hidden}
-.in-row{display:flex;align-items:center;gap:12px;padding:12px 16px 12px 14px}
+/* The window is the card plus 36px of transparent padding, so the shadow always fits. */
+body{width:712px;padding:36px;-webkit-user-select:none}
+/* The glass never depends on window focus: no backdrop-filter (it dims in a background window).
+   The native vibrancy layer (always Active) sits behind the card; without it the card is more opaque. */
+#card{--bar-bg:light-dark(rgba(250,251,253,.90),rgba(34,35,38,.90));background:var(--bar-bg);border:1px solid var(--glass-border);border-radius:18px;box-shadow:0 8px 22px light-dark(rgba(0,0,0,.15),rgba(0,0,0,.45)),0 1px 4px light-dark(rgba(0,0,0,.10),rgba(0,0,0,.35)),inset 0 1px 0 light-dark(rgba(255,255,255,.7),rgba(255,255,255,.06));overflow:hidden}
+.nv #card{--bar-bg:light-dark(rgba(255,255,255,.34),rgba(28,28,32,.34))}
+.in-row{display:flex;align-items:center;gap:10px;padding:12px 16px 12px 8px}
 .in-row img{width:26px;height:26px;border-radius:7px;flex:none}
+.grip{width:18px;height:30px;flex:none;display:grid;grid-template-columns:repeat(2,3px);grid-template-rows:repeat(3,3px);gap:4px;align-content:center;justify-content:center;cursor:grab;opacity:.38;transition:opacity .15s}
+.grip:hover{opacity:.85}.grip:active{cursor:grabbing}
+.grip i{width:3px;height:3px;border-radius:50%;background:var(--text);pointer-events:none}
+#thread{display:flex;flex-direction:column;gap:3px;padding:10px 16px 0 16px;font-size:12.5px;color:var(--text-3)}
+#thread[hidden]{display:none}
+#thread .th-h{display:flex;align-items:center;gap:8px;font-size:11.5px;letter-spacing:.01em}
+#thread .th-h .ttl{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#thread .nc{border:0;background:none;color:var(--text-2);font-size:11.5px;padding:2px 8px 2px 6px;border-radius:999px;cursor:pointer;display:flex;align-items:center;gap:4px;transition:var(--t)}
+#thread .nc:hover{background:var(--border);color:var(--text)}
+#thread .nc svg{width:11px;height:11px}
+#thread .ln{display:flex;gap:8px;overflow:hidden;white-space:nowrap;cursor:pointer}
+#thread .ln b{font-weight:600;color:var(--text-2);flex:none;min-width:58px}
+#thread .ln span{overflow:hidden;text-overflow:ellipsis}
 .in-row input{flex:1;border:0;outline:0;background:none;font-size:17px;letter-spacing:-.01em;min-width:0;user-select:text;-webkit-user-select:text}
 .in-row input::placeholder{color:var(--text-3)}
 .in-row input:disabled{color:var(--text-2)}
@@ -38,9 +55,11 @@ body{width:640px;padding:10px 12px 18px;-webkit-user-select:none}
 .foot .sp{flex:1}
 </style>
 </head>
-<body>
-<div id="card">
+<body data-tauri-drag-region>
+<div id="card" data-tauri-drag-region>
+  <div id="thread" hidden></div>
   <div class="in-row" data-tauri-drag-region>
+    <div class="grip" id="grip" data-tauri-drag-region title="Drag to move · double-click to reset"><i></i><i></i><i></i><i></i><i></i><i></i></div>
     <img src="logo.png" alt="" data-tauri-drag-region>
     <input id="inp" type="text" placeholder="Tell Marsmelo what to do…" autocomplete="off" spellcheck="false" autofocus>
     <span class="vpill" id="vpill"></span>

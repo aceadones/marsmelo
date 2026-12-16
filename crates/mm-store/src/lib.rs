@@ -278,6 +278,22 @@ impl Store {
         Ok(Chat { id: c.last_insert_rowid(), title: title.to_string(), created_at: now, updated_at: now })
     }
 
+    pub fn get_chat(&self, id: i64) -> Result<Option<Chat>> {
+        let c = self.lock();
+        let mut st = c.prepare("SELECT id,title,created_at,updated_at FROM chats WHERE id=?1")?;
+        let mut rows = st.query_map([id], |r| {
+            Ok(Chat { id: r.get(0)?, title: r.get(1)?, created_at: r.get(2)?, updated_at: r.get(3)? })
+        })?;
+        Ok(rows.next().transpose()?)
+    }
+
+    /// The last `limit` messages of a chat, oldest first.
+    pub fn recent_messages(&self, chat_id: i64, limit: usize) -> Result<Vec<Message>> {
+        let mut m = self.messages(chat_id)?;
+        let n = m.len().saturating_sub(limit);
+        Ok(m.split_off(n))
+    }
+
     pub fn list_chats(&self, limit: usize) -> Result<Vec<Chat>> {
         let c = self.lock();
         let mut st = c.prepare(

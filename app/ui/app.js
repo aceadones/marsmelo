@@ -177,6 +177,11 @@ async function doSend(){
     t.value='';autogrow();updateSend();return;
   }
   if(S.pending)return; // a start is already in flight (double click)
+  // A blank "new" screen while a conversation is active (started from the bar): continue it.
+  if(S.chatId==null&&!hasThread()){
+    const ac=await inv('active_chat');
+    if(ac!=null&&ac!==ERR){S.chatId=ac;await refreshMsgs();renderMain();await new Promise(r=>setTimeout(r,0));}
+  }
   S.lastTask=text;
   t.value='';autogrow();
   const req={failed:null};S.pending=req;
@@ -603,9 +608,13 @@ function renderOB(){
 
 /* ---------- events ---------- */
 async function newTask(){
+  // Explicitly start a new conversation: the next request opens a fresh chat.
+  if(!running())await inv('new_conversation');
   if(S.page==='home'&&S.chatId==null&&!hasThread()){const t=$('#cin');t&&t.focus();return;}
   await navigate('home',null);
 }
+// A new conversation started elsewhere (the command bar): the next request is a fresh chat.
+listen('conversation',()=>{if(S.page==='home'&&!running()&&S.chatId!=null){navigate('home',null);}});
 document.addEventListener('click',async e=>{
   const el=e.target.closest('[data-act]');if(!el)return;
   const a=el.dataset.act,id=el.dataset.id!=null?Number(el.dataset.id):null;
@@ -728,7 +737,10 @@ listen('mm',e=>onMM(e.payload||{}));
 listen('mm-error',e=>{toast(errText(e.payload),'err');if(S.R&&!S.R.fin){S.R.lines.push({k:'note',text:errText(e.payload)});paintRun();}});
 listen('settings',e=>{S.settings=e.payload;applyTheme();updateFoot();});
 (async()=>{
-  await refreshState();await loadChats();renderNav();renderMain();
+  await refreshState();await loadChats();
+  // One ongoing conversation: open on it (unless it went idle or was closed).
+  const ac=S.st&&S.st.active_chat;
+  if(ac!=null&&S.chats.some(c=>c.id===ac)){await navigate('home',ac);}else{renderNav();renderMain();}
   if(S.st&&S.st.running&&S.R)updateFoot();
   if(S.st&&!S.settings.onboarded)openOnboarding();
 })();

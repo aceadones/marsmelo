@@ -562,7 +562,7 @@ impl Agent {
     }
 
     /// Run the task to the end.
-    pub async fn run(&self, task: &str, tools: Vec<ToolSpec>, system: String) -> Outcome {
+    pub async fn run(&self, task: &str, tools: Vec<ToolSpec>, system: String, history: Vec<Message>) -> Outcome {
         let started = Instant::now();
         let mut usage = Usage::default();
         let mut steps = 0u32;
@@ -573,7 +573,10 @@ impl Agent {
             Ok(v) => v,
             Err(e) => return finish(RunStatus::Failed, format!("{e:#}"), 0, usage),
         };
-        let mut messages = vec![Message::system(system), Message::user(format!("Task: {task}\n\nScreen:\n{}", view.text))];
+        // Earlier turns of this conversation, then the new request with the live screen.
+        let mut messages = vec![Message::system(system)];
+        messages.extend(history);
+        messages.push(Message::user(format!("Task: {task}\n\nScreen:\n{}", view.text)));
         let mut said = String::new();
 
         for round in 1..=self.settings.max_rounds {
@@ -781,7 +784,7 @@ mod tests {
             advertised.iter().map(|s| s.to_string()),
         );
         let specs: Vec<ToolSpec> = vec![];
-        let _ = agent.run("t", specs, "sys".into()).await;
+        let _ = agent.run("t", specs, "sys".into(), vec![]).await;
         let evs = events.lock().unwrap().clone();
         (evs, rt, desktop)
     }

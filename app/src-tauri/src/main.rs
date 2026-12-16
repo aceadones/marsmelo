@@ -27,6 +27,15 @@ struct AppState {
     by_voice: AtomicBool,
     /// Last agent cursor position in screen points (for placing the countdown pill).
     cursor: Mutex<(f64, f64)>,
+    /// Where the bar window's top-left was last put by code, and where the user
+    /// dragged it since (saved when the bar hides).
+    bar: Mutex<BarPos>,
+}
+
+#[derive(Default)]
+struct BarPos {
+    placed: Option<(f64, f64)>,
+    dragged: Option<(f64, f64)>,
 }
 
 type R<T> = Result<T, String>;
@@ -50,6 +59,7 @@ async fn app_state(st: State<'_, AppState>) -> R<Value> {
         "has_key": rt.has_api_key(),
         "permissions": mm_core::desktop::permissions(),
         "running": rt.is_running(),
+        "active_chat": rt.active_chat(),
         "active": rt.active_run().map(|(run_id, chat_id)| json!({"run_id": run_id, "chat_id": chat_id})),
         "agents": agents,
         "version": env!("CARGO_PKG_VERSION"),
@@ -425,13 +435,34 @@ fn delete_chat(st: State<'_, AppState>, chat_id: i64) -> R<()> {
     st.rt.store.delete_chat(chat_id).map_err(aerr)
 }
 
-fn chat_title(task: &str) -> String {
-    let t: String = task.split_whitespace().take(8).collect::<Vec<_>>().join(" ");
-    let mut c = t.chars();
-    match c.next() {
-        Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
-        None => "New task".into(),
-    }
+/// The conversation everything continues (None once it went idle or was closed).
+#[tauri::command]
+fn active_chat(st: State<'_, AppState>) -> Option<i64> {
+    st.rt.active_chat()
+}
+
+/// Close the current conversation: the next request starts a fresh one.
+#[tauri::command]
+fn new_conversation(st: State<'_, AppState>, app: AppHandle) -> R<()> {
+    st.rt.new_conversation().map_err(aerr)?;
+    let _ = app.emit("conversation", json!({"chat_id": Value::Null}));
+    Ok(())
+}
+
+/// The tail of the active conversation, for the command bar's compact thread line.
+#[tauri::command]
+fn bar_thread(st: State<'_, AppState>) -> R<Value> {
+    let Some(id) = st.rt.active_chat() else { return Ok(Value::Null) };
+    let chat = st.rt.store.get_chat(id).map_err(aerr)?;
+    let last: Vec<Value> = st
+        .rt
+        .store
+        .recent_messages(id, 2)
+        .map_err(aerr)?
+        .into_iter()
+        .map(|m| json!({"role": m.role, "content": mm_core::short_text(&m.content, 240)}))
+        .collect();
+    Ok(json!({"chat_id": id, "title": chat.map(|c| c.title), "last": last}))
 }
 
 /// Start a task. Returns the chat id at once; progress arrives as "mm" events.
@@ -444,10 +475,8 @@ fn run_task(st: State<'_, AppState>, app: AppHandle, task: String, chat_id: Opti
     }
     // Take the run slot before saying yes: a double click or a ticker race is refused here.
     let slot = rt.try_reserve().map_err(|_| "Marsmelo is already working on something. Stop it first.".to_string())?;
-    let chat_id = match chat_id {
-        Some(c) => c,
-        None => rt.store.create_chat(&chat_title(&task)).map_err(aerr)?.id,
-    };
+    // Bar, composer, voice and instant commands all continue the one active chat.
+    let chat_id = rt.resolve_chat(chat_id, &task).map_err(aerr)?;
     st.speaker.stop();
     st.by_voice.store(by_voice.unwrap_or(false), Ordering::SeqCst);
     spawn_run(app, rt, slot, task, Some(chat_id), None);
@@ -553,7 +582,10 @@ fn talk_and_pill(app: &AppHandle, e: &Event) {
 
 /// Size of the countdown pill window (points). The overlay is click-through, so
 /// the two buttons live in this small separate window instead.
-const PILL_CTL: (f64, f64) = (276.0, 46.0);
+const PILL_CTL: (f64, f64) = (268.0, 30.0);
+/// Transparent room around the countdown pill so its shadow is not clipped:
+/// left/right, top, bottom.
+const PILL_PAD: (f64, f64, f64) = (16.0, 10.0, 20.0);
 
 fn show_pill_ctl(app: &AppHandle) {
     let Some(w) = app.get_webview_window("pillctl") else { return };
@@ -562,7 +594,7 @@ fn show_pill_ctl(app: &AppHandle) {
     // A hidden cursor leaves it at the corner: park the pill low and central then.
     let cur = if cur.0 <= 0.0 && cur.1 <= 0.0 { (sw / 2.0 - 20.0, sh - 140.0) } else { cur };
     let (x, y) = mm_core::pill::pill_origin(cur, PILL_CTL, (sw, sh));
-    let _ = w.set_position(tauri::LogicalPosition::new(x, y));
+    let _ = w.set_position(tauri::LogicalPosition::new(x - PILL_PAD.0, y - PILL_PAD.1));
     let _ = w.show();
 }
 
@@ -758,16 +790,119 @@ fn show_main(app: AppHandle) {
 
 #[tauri::command]
 fn hide_bar(app: AppHandle) {
+    persist_bar_pos(&app);
     if let Some(w) = app.get_webview_window("bar") {
         let _ = w.hide();
     }
 }
 
+/// The bar window is its card plus transparent padding all round, so the shadow
+/// is never cut off by the window edge.
+const BAR_W: f64 = mm_core::pill::BAR_CARD_W + 2.0 * mm_core::pill::BAR_PAD;
+const BAR_KEY: &str = "bar_pos";
+
 #[tauri::command]
 fn bar_resize(app: AppHandle, height: f64) {
     if let Some(w) = app.get_webview_window("bar") {
-        let _ = w.set_size(tauri::LogicalSize::new(640.0, height.clamp(64.0, 520.0)));
+        let _ = w.set_size(tauri::LogicalSize::new(BAR_W, height.clamp(64.0, 760.0)));
+        // Resizing can shift the origin; it is not the user dragging.
+        if let Some(p) = logical_pos(&w) {
+            app.state::<AppState>().bar.lock().unwrap().placed = Some(p);
+        }
     }
+}
+
+fn logical_pos(w: &tauri::WebviewWindow) -> Option<(f64, f64)> {
+    let p = w.outer_position().ok()?;
+    let sf = w.scale_factor().ok()?;
+    let l = p.to_logical::<f64>(sf);
+    Some((l.x, l.y))
+}
+
+/// The user moved the bar (a move we did not make ourselves): remember it.
+fn note_bar_moved(window: &tauri::Window) {
+    let Some(w) = window.app_handle().get_webview_window("bar") else { return };
+    let Some(p) = logical_pos(&w) else { return };
+    let st = window.app_handle().state::<AppState>();
+    let mut b = st.bar.lock().unwrap();
+    if b.placed.is_none_or(|q| (q.0 - p.0).abs() > 1.5 || (q.1 - p.1).abs() > 1.5) {
+        b.dragged = Some(p);
+    }
+}
+
+fn persist_bar_pos(app: &AppHandle) {
+    let st = app.state::<AppState>();
+    let dragged = st.bar.lock().unwrap().dragged.take();
+    if let Some((x, y)) = dragged {
+        let _ = st.rt.store.set_setting(BAR_KEY, &format!("{x:.0},{y:.0}"));
+    }
+}
+
+fn saved_bar_pos(app: &AppHandle) -> Option<(f64, f64)> {
+    let v = app.state::<AppState>().rt.store.get_setting(BAR_KEY).ok()??;
+    let (x, y) = v.split_once(',')?;
+    Some((x.trim().parse().ok()?, y.trim().parse().ok()?))
+}
+
+/// Double-click on the grip: forget the remembered spot and go back to top-centre.
+#[tauri::command]
+fn bar_reset_pos(app: AppHandle) {
+    let st = app.state::<AppState>();
+    let _ = st.rt.store.set_setting(BAR_KEY, "");
+    st.bar.lock().unwrap().dragged = None;
+    place_bar(&app, false);
+}
+
+/// Monitors as logical rectangles (x, y, w, h).
+fn monitor_rects(app: &AppHandle) -> Vec<mm_core::pill::Rect> {
+    app.available_monitors()
+        .unwrap_or_default()
+        .iter()
+        .map(|m| {
+            let sf = m.scale_factor();
+            let p = m.position().to_logical::<f64>(sf);
+            let s = m.size().to_logical::<f64>(sf);
+            (p.x, p.y, s.width, s.height)
+        })
+        .collect()
+}
+
+/// Put the bar window where it belongs: the remembered spot (clamped onto a
+/// visible monitor) or the default top-centre of the monitor with the pointer.
+fn place_bar(app: &AppHandle, use_saved: bool) {
+    let Some(w) = app.get_webview_window("bar") else { return };
+    let mons = monitor_rects(app);
+    let Some(&primary) = mons.first() else { return };
+    let height = w.outer_size().ok().and_then(|s| w.scale_factor().ok().map(|f| s.to_logical::<f64>(f).height)).unwrap_or(72.0);
+    let win = (BAR_W, height);
+    let contains = |r: &mm_core::pill::Rect, x: f64, y: f64| x >= r.0 && x < r.0 + r.2 && y >= r.1 && y < r.1 + r.3;
+    let pos = match use_saved.then(|| saved_bar_pos(app)).flatten() {
+        Some((x, y)) => {
+            // Which monitor holds the card's centre? If none (unplugged), use the pointer's.
+            let (cx, cy) = (x + win.0 / 2.0, y + mm_core::pill::BAR_PAD + 20.0);
+            let mon = mons.iter().find(|r| contains(r, cx, cy)).copied().unwrap_or_else(|| pointer_monitor(app, &mons, primary));
+            mm_core::pill::clamp_bar_origin((x, y), win, mon)
+        }
+        None => mm_core::pill::default_bar_origin(pointer_monitor(app, &mons, primary), win.0),
+    };
+    let _ = w.set_position(tauri::LogicalPosition::new(pos.0, pos.1));
+    app.state::<AppState>().bar.lock().unwrap().placed = Some(pos);
+}
+
+fn pointer_monitor(app: &AppHandle, mons: &[mm_core::pill::Rect], fallback: mm_core::pill::Rect) -> mm_core::pill::Rect {
+    let Ok(c) = app.cursor_position() else { return fallback };
+    mons.iter()
+        .find(|r| {
+            // cursor_position is physical; compare in logical via the monitor scale.
+            let sf = app.available_monitors().ok().and_then(|ms| ms.into_iter().find(|m| {
+                let p = m.position().to_logical::<f64>(m.scale_factor());
+                (p.x - r.0).abs() < 0.5 && (p.y - r.1).abs() < 0.5
+            })).map(|m| m.scale_factor()).unwrap_or(1.0);
+            let (x, y) = (c.x / sf, c.y / sf);
+            x >= r.0 && x < r.0 + r.2 && y >= r.1 && y < r.1 + r.3
+        })
+        .copied()
+        .unwrap_or(fallback)
 }
 
 fn show_overlay(app: &AppHandle, on: bool) {
@@ -785,7 +920,7 @@ fn toggle_bar(app: &AppHandle) {
     app.state::<AppState>().speaker.stop();
     let Some(w) = app.get_webview_window("bar") else { return };
     if w.is_visible().unwrap_or(false) && w.is_focused().unwrap_or(false) {
-        let _ = w.hide();
+        hide_bar(app.clone());
     } else {
         show_bar(app);
     }
@@ -794,16 +929,72 @@ fn toggle_bar(app: &AppHandle) {
 fn show_bar(app: &AppHandle) {
     let Some(w) = app.get_webview_window("bar") else { return };
     mm_core::desktop::track_front_app();
-    let _ = w.center();
-    if let Ok(Some(m)) = w.current_monitor() {
-        let size = m.size().to_logical::<f64>(m.scale_factor());
-        let pos = m.position().to_logical::<f64>(m.scale_factor());
-        let _ = w.set_position(tauri::LogicalPosition::new(pos.x + (size.width - 640.0) / 2.0, pos.y + size.height * 0.22));
+    // Already on screen (just refocusing): leave it where the user put it.
+    if !w.is_visible().unwrap_or(false) {
+        place_bar(app, true);
     }
     let _ = w.show();
     let _ = w.set_focus();
     let _ = app.emit_to("bar", "bar-open", ());
 }
+
+/// True once the bar has a real macOS vibrancy layer behind its card.
+static NATIVE_GLASS: AtomicBool = AtomicBool::new(false);
+
+/// Whether the bar's card sits on native vibrancy (the page then tints it lighter).
+#[tauri::command]
+fn bar_glass() -> bool {
+    NATIVE_GLASS.load(Ordering::SeqCst)
+}
+
+/// Give the bar's card a native vibrancy layer that is ALWAYS active. CSS
+/// backdrop-filter dims when the window is not key (the bug: glass only while
+/// hovered); an NSVisualEffectView with state Active does not. The layer sits
+/// behind the web view, inset by the transparent padding and rounded like the
+/// card, so the padding stays clear.
+#[cfg(target_os = "macos")]
+fn native_glass(app: &AppHandle) {
+    use objc2::msg_send;
+    use objc2::runtime::{AnyClass, AnyObject};
+    use objc2_foundation::{NSPoint, NSRect, NSSize};
+    let Some(w) = app.get_webview_window("bar") else { return };
+    let Ok(ns) = w.ns_window() else { return };
+    let ns = ns as usize;
+    let _ = w.run_on_main_thread(move || unsafe {
+        let win = ns as *mut AnyObject;
+        if win.is_null() {
+            return;
+        }
+        let Some(cls) = AnyClass::get(c"NSVisualEffectView") else { return };
+        let cv: *mut AnyObject = msg_send![win, contentView];
+        if cv.is_null() {
+            return;
+        }
+        let b: NSRect = msg_send![cv, bounds];
+        let pad = mm_core::pill::BAR_PAD;
+        let frame = NSRect::new(NSPoint::new(b.origin.x + pad, b.origin.y + pad), NSSize::new((b.size.width - 2.0 * pad).max(1.0), (b.size.height - 2.0 * pad).max(1.0)));
+        let ev: *mut AnyObject = msg_send![cls, alloc];
+        let ev: *mut AnyObject = msg_send![ev, initWithFrame: frame];
+        if ev.is_null() {
+            return;
+        }
+        let _: () = msg_send![ev, setMaterial: 6isize]; // popover: follows light/dark
+        let _: () = msg_send![ev, setBlendingMode: 0isize]; // behind window
+        let _: () = msg_send![ev, setState: 1isize]; // NSVisualEffectStateActive: never dims
+        let _: () = msg_send![ev, setAutoresizingMask: 18usize]; // width + height flexible, margins fixed
+        let _: () = msg_send![ev, setWantsLayer: true];
+        let layer: *mut AnyObject = msg_send![ev, layer];
+        if !layer.is_null() {
+            let _: () = msg_send![layer, setCornerRadius: 18.0f64];
+            let _: () = msg_send![layer, setMasksToBounds: true];
+        }
+        let _: () = msg_send![cv, addSubview: ev, positioned: -1isize, relativeTo: std::ptr::null_mut::<AnyObject>()];
+        NATIVE_GLASS.store(true, Ordering::SeqCst);
+    });
+}
+
+#[cfg(not(target_os = "macos"))]
+fn native_glass(_app: &AppHandle) {}
 
 fn build_windows(app: &AppHandle) -> tauri::Result<()> {
     // Click-through overlay over the main display: Marsmelo's cursor and highlights.
@@ -840,7 +1031,7 @@ fn build_windows(app: &AppHandle) -> tauri::Result<()> {
         .resizable(false)
         .focused(false)
         .accept_first_mouse(true)
-        .inner_size(PILL_CTL.0, PILL_CTL.1)
+        .inner_size(PILL_CTL.0 + 2.0 * PILL_PAD.0, PILL_CTL.1 + PILL_PAD.1 + PILL_PAD.2)
         .visible(false)
         .build()?;
 
@@ -854,9 +1045,12 @@ fn build_windows(app: &AppHandle) -> tauri::Result<()> {
         .visible_on_all_workspaces(true)
         .skip_taskbar(true)
         .resizable(false)
-        .inner_size(640.0, 72.0)
+        .maximizable(false)
+        .minimizable(false)
+        .inner_size(BAR_W, 72.0 + 2.0 * mm_core::pill::BAR_PAD)
         .visible(false)
         .build()?;
+    native_glass(app);
     Ok(())
 }
 
@@ -890,6 +1084,7 @@ fn main() {
             speaker: Default::default(),
             by_voice: AtomicBool::new(false),
             cursor: Mutex::new((0.0, 0.0)),
+            bar: Mutex::new(BarPos::default()),
         })
         .manage(updates::TrayItem::default())
         .setup(move |app| {
@@ -963,6 +1158,13 @@ fn main() {
             Ok(())
         })
         .on_window_event(|window, event| {
+            if window.label() == "bar" {
+                match event {
+                    tauri::WindowEvent::Moved(_) => note_bar_moved(window),
+                    tauri::WindowEvent::Focused(false) => persist_bar_pos(window.app_handle()),
+                    _ => {}
+                }
+            }
             // Closing the main window keeps Marsmelo in the menu bar.
             if let tauri::WindowEvent::CloseRequested { api, .. } = event
                 && window.label() == "main" {
@@ -1007,6 +1209,11 @@ fn main() {
             runs,
             show_main,
             hide_bar,
+            bar_reset_pos,
+            bar_thread,
+            active_chat,
+            new_conversation,
+            bar_glass,
             bar_resize,
             voice_start,
             voice_stop,

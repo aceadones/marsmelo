@@ -182,6 +182,27 @@ impl Default for Settings {
     }
 }
 
+const ACTIVE_CHAT_KEY: &str = "active_chat";
+/// A conversation untouched for this long is closed; the next request starts a new one.
+pub const ACTIVE_CHAT_IDLE_SECS: i64 = 6 * 3600;
+const HISTORY_MESSAGES: usize = 8;
+const HISTORY_CLIP: usize = 700;
+
+/// A message clipped to `n` characters for a one-line preview.
+pub fn short_text(s: &str, n: usize) -> String {
+    tools::short(s, n)
+}
+
+/// A chat title from its first request.
+pub fn chat_title(task: &str) -> String {
+    let t: String = task.split_whitespace().take(8).collect::<Vec<_>>().join(" ");
+    let mut c = t.chars();
+    match c.next() {
+        Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
+        None => "New task".into(),
+    }
+}
+
 struct ActiveRun {
     inbox: Arc<Inbox>,
     run_id: i64,
@@ -428,6 +449,7 @@ impl Runtime {
             a.chat_id = chat_id;
         }
         let _slot = reservation; // frees the slot when this function ends
+        let history = self.chat_history(chat_id);
 
         if let Some(c) = chat_id {
             let _ = self.store.add_message(c, "user", task, None);
@@ -467,7 +489,7 @@ impl Runtime {
         });
 
         let agent = Agent::new(self.clone(), desktop, brain.clone(), model.clone(), settings.clone(), inbox, emit.clone(), run_id, tool_specs.iter().map(|t| t.name.clone()));
-        let mut out = agent.run(task, tool_specs, system).await;
+        let mut out = agent.run(task, tool_specs, system, history).await;
 
         if out.status == RunStatus::Done {
             let recipe = agent.recipe();
@@ -500,6 +522,77 @@ impl Runtime {
         }
         emit(Event::Finished { run_id, status: out.status, summary: out.summary.clone(), steps: out.steps, cost_usd: out.usage.cost_usd, ms });
         Ok(out)
+    }
+
+    // ---------- the one ongoing conversation ----------
+
+    /// The chat everything the user says continues, if there is a fresh one
+    /// (used within the last 6 hours). Stored, so it survives a restart.
+    pub fn active_chat(&self) -> Option<i64> {
+        self.active_chat_at(chrono::Utc::now().timestamp())
+    }
+
+    fn active_chat_at(&self, now: i64) -> Option<i64> {
+        let id: i64 = self.store.get_setting(ACTIVE_CHAT_KEY).ok()??.parse().ok()?;
+        let chat = self.store.get_chat(id).ok()??;
+        (now - chat.updated_at < ACTIVE_CHAT_IDLE_SECS).then_some(id)
+    }
+
+    /// Which chat a request belongs to. An explicit chat (picked in the main
+    /// window) becomes the active one; no chat means the active one, or a new one
+    /// (titled from the task) when there is none or it went idle.
+    pub fn resolve_chat(&self, requested: Option<i64>, task: &str) -> Result<i64> {
+        self.resolve_chat_at(requested, task, chrono::Utc::now().timestamp())
+    }
+
+    fn resolve_chat_at(&self, requested: Option<i64>, task: &str, now: i64) -> Result<i64> {
+        let id = match requested {
+            Some(id) => id,
+            None => match self.active_chat_at(now) {
+                Some(id) => id,
+                None => self.store.create_chat(&chat_title(task))?.id,
+            },
+        };
+        self.store.set_setting(ACTIVE_CHAT_KEY, &id.to_string())?;
+        Ok(id)
+    }
+
+    #[doc(hidden)]
+    pub fn active_chat_for_test(&self, now: i64) -> Option<i64> {
+        self.active_chat_at(now)
+    }
+    #[doc(hidden)]
+    pub fn resolve_chat_for_test(&self, requested: Option<i64>, task: &str, now: i64) -> Result<i64> {
+        self.resolve_chat_at(requested, task, now)
+    }
+    #[doc(hidden)]
+    pub fn chat_history_for_test(&self, chat_id: Option<i64>) -> Vec<mm_models::Message> {
+        self.chat_history(chat_id)
+    }
+
+    /// Start over: the next request opens a fresh conversation.
+    pub fn new_conversation(&self) -> Result<()> {
+        self.store.set_setting(ACTIVE_CHAT_KEY, "")
+    }
+
+    /// Recent turns of a chat as model messages, kept small: the last few
+    /// messages, each clipped.
+    pub(crate) fn chat_history(&self, chat_id: Option<i64>) -> Vec<mm_models::Message> {
+        let Some(c) = chat_id else { return vec![] };
+        let msgs = self.store.recent_messages(c, HISTORY_MESSAGES).unwrap_or_default();
+        let mut out: Vec<mm_models::Message> = vec![];
+        for m in msgs {
+            let t = tools::short(&m.content, HISTORY_CLIP);
+            if t.trim().is_empty() {
+                continue;
+            }
+            match m.role.as_str() {
+                "user" => out.push(mm_models::Message::user(format!("Task: {t}"))),
+                "assistant" => out.push(mm_models::Message::assistant(Some(t), vec![])),
+                _ => {}
+            }
+        }
+        out
     }
 
     pub fn active_run_id(&self) -> Option<i64> {

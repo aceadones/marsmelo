@@ -150,6 +150,33 @@ pub fn pill_origin(cursor: (f64, f64), pill: (f64, f64), screen: (f64, f64)) -> 
     (x.clamp(EDGE, (screen.0 - pill.0 - EDGE).max(EDGE)), y.clamp(EDGE, (screen.1 - pill.1 - EDGE).max(EDGE)))
 }
 
+/// Transparent padding around the command bar's card (points), so its shadow is
+/// never cut off by the window edge.
+pub const BAR_PAD: f64 = 36.0;
+/// Width of the command bar's visible card (points).
+pub const BAR_CARD_W: f64 = 640.0;
+
+/// A rectangle on the desktop: x, y, width, height (points).
+pub type Rect = (f64, f64, f64, f64);
+
+/// Default spot of the command bar window: card centred, a fifth down the monitor.
+pub fn default_bar_origin(monitor: Rect, win_w: f64) -> (f64, f64) {
+    (monitor.0 + (monitor.2 - win_w) / 2.0, monitor.1 + monitor.3 * 0.22 - BAR_PAD)
+}
+
+/// Keep the bar's card (the window minus its padding) fully on the monitor and
+/// below the menu bar. `pos` is the window's top-left.
+pub fn clamp_bar_origin(pos: (f64, f64), win: (f64, f64), monitor: Rect) -> (f64, f64) {
+    const MENU: f64 = 30.0;
+    const EDGE: f64 = 8.0;
+    let (mx, my, mw, mh) = monitor;
+    let min_x = mx + EDGE - BAR_PAD;
+    let max_x = (mx + mw - win.0 + BAR_PAD - EDGE).max(min_x);
+    let min_y = my + MENU - BAR_PAD;
+    let max_y = (my + mh - win.1 + BAR_PAD - EDGE).max(min_y);
+    (pos.0.clamp(min_x, max_x), pos.1.clamp(min_y, max_y))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -206,5 +233,24 @@ mod tests {
         // Off-screen cursor (hidden) still gives an on-screen spot.
         let (x, y) = pill_origin((-100.0, -100.0), pill, screen);
         assert!(x >= 0.0 && y >= 0.0);
+    }
+
+    #[test]
+    fn bar_default_spot_and_clamping() {
+        let mon = (0.0, 0.0, 1512.0, 982.0);
+        let win = (BAR_CARD_W + 2.0 * BAR_PAD, 100.0);
+        let (x, y) = default_bar_origin(mon, win.0);
+        assert!((x + win.0 / 2.0 - 756.0).abs() < 0.01, "centred: {x}");
+        assert!(y > 100.0 && y < 300.0);
+        // A remembered spot that is now off-screen (monitor unplugged) is pulled back in.
+        let (x, y) = clamp_bar_origin((5000.0, 5000.0), win, mon);
+        assert!(x + win.0 - BAR_PAD <= mon.2 && y + win.1 - BAR_PAD <= mon.3, "{x},{y}");
+        let (x, y) = clamp_bar_origin((-900.0, -900.0), win, mon);
+        assert!(x + BAR_PAD >= 0.0 && y + BAR_PAD >= 24.0, "{x},{y}");
+        // A spot that is already fine is kept.
+        assert_eq!(clamp_bar_origin((300.0, 200.0), win, mon), (300.0, 200.0));
+        // A second monitor to the right keeps its own offsets.
+        let mon2 = (1512.0, 0.0, 1920.0, 1080.0);
+        assert_eq!(clamp_bar_origin((2000.0, 300.0), win, mon2), (2000.0, 300.0));
     }
 }
