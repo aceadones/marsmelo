@@ -4,6 +4,8 @@ Sources: `docs/research/skydive-official.md` (OpenAI docs, help centre, system c
 
 **Where we stand.** Skydive is GPT-6.1 Terra watching a live video of your screen, on a $100+/month plan with 5 to 25 hours a week, Mac only, cloud only. We cannot match a live-video model's raw reaction time. We can beat it on: no plan or hours limit, any model (including local), your data staying on your Mac, phone and Telegram control, scripted shortcuts instead of one click at a time, per-app rules, and memory you can see.
 
+**What reviewers complain about most** (26 sources, `docs/research/skydive-walkthroughs.md`): the weekly allowance burns fast, even while it is just listening; it slows down after 20 to 30 minutes in a session; it never speaks back; and people worry about a continuous video stream of their screen going to the cloud. MarsMelo already answers three of these: listening is on-device and costs nothing, it talks back, and only text about the front window is sent (never video).
+
 ✅ = we already have it · 🆕 = to build · ⭐ = my top picks for tonight
 
 ---
