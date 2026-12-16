@@ -111,7 +111,7 @@ async function navigate(page,chatId=null){
 }
 let pollT;
 async function renderMain(){
-  const tok=++S.tok;setTitle();clearInterval(pollT);
+  const tok=++S.tok;setTitle();clearInterval(pollT);if(S.page!=='settings'&&window.MMConnect)MMConnect.reset();
   view.style.overflow=(S.page==='home'&&hasThread())?'hidden':'';
   view.scrollTop=0;
   const fn={home:pHome,routines:pRoutines,memory:pMemory,connectors:pConnectors,bots:pBots,usage:pUsage,settings:pSettings}[S.page];
@@ -499,7 +499,8 @@ async function pSettings(){
   const perm=(ok,label,sub,key,pane)=>row(label,sub,`<span class="badge ${ok?'ok':'warn'}">${ok?'Granted':'Needed'}</span>${ok?'':`<button class="btn sm primary" data-act="perm-grant">Grant</button>`}<button class="btn sm" data-act="perm-open" data-pane="${pane}">Open Settings</button>`);
   const agents=(st.agents||[]).map(a=>row(a.kind==='codex'?'Codex':'Claude Code',`${esc(a.path)}`,`<span class="badge">${esc(a.version||'')}</span><span class="badge ${a.signed_in?'ok':'warn'}">${a.signed_in?'Signed in':'Not signed in'}</span>`)).join('')||row('No agents found','Install Codex or Claude Code to let Marsmelo delegate coding work to them.','');
   return `<div class="page"><h1>Settings</h1><p class="sub">Changes save automatically.</p>
-  <h2>Model</h2><div class="card rows">
+  <h2>Model</h2><div class="card pad cm" id="cm"></div>
+  <h2 class="sub-h">Manual setup</h2><div class="card rows">
     ${row('Provider','Where Marsmelo’s thinking comes from.',seg('provider',[['openrouter','OpenRouter'],['openai-compatible','Custom API'],['demo','Offline demo']],s.provider))}
     ${s.provider!=='demo'?row('API key',st.has_key?'A key is saved in your Keychain.':'Paste a key to get started.',`<div style="display:flex;gap:8px;align-items:center"><input class="input" id="keyin" type="password" placeholder="${st.has_key?'••••••••••••':'sk-or-…'}" style="width:200px" autocomplete="off"><button class="btn sm primary" data-act="key-save">Save</button>${st.has_key?'<button class="btn sm" data-act="key-remove">Remove</button><button class="btn sm" data-act="key-test">Test</button>':''}</div>`)+`<div class="row" id="key-res" hidden></div>`:''}
     ${s.provider==='openai-compatible'?row('Base URL','Any OpenAI-compatible endpoint.',`<input class="input mono" data-s="base_url" value="${esc(s.base_url)}" style="width:260px">`):''}
@@ -537,7 +538,10 @@ async function pSettings(){
   <h2>Appearance</h2><div class="card rows">${row('Theme','',seg('theme',[['system','System'],['light','Light'],['dark','Dark']],s.theme||'system'))}</div>
   <h2>About</h2><div class="card rows">${row('Marsmelo',`<span class="sel">v${esc(st.version||'')} · ${chLabel}</span>`,'')}${row('Release channel','<b class="chan-line">Stable</b>: tested releases. <b class="chan-line">Beta</b>: new features first, may have rough edges.',seg('update_channel',[['stable','Stable'],['beta','Beta']],ch))}${chanNote}${row('Check for updates','Looks at GitHub Releases when Marsmelo opens and every 6 hours. Updates never install while a task is running.',sw('auto_check_updates',s.auto_check_updates!==false)+`<button class="btn sm" data-act="upd-check">Check now</button>`)}${row('Data folder',`<span class="mono sel">${esc(st.data_dir||'')}</span>`,`<button class="btn sm" data-act="reveal-data">Show in Finder</button>`)}</div></div>`;
 }
+const cmCtx=()=>({raw:_inv,toast,settings:()=>S.settings,hasKey:()=>!!(S.st&&S.st.has_key),
+  saved:o=>{if(o&&o.settings)S.settings=o.settings;if(S.st&&o)S.st.has_key=!!o.has_key;updateFoot();if(S.page==='settings'){const y=view.scrollTop;renderMain().then(()=>{view.scrollTop=y;});}}});
 AFTER.settings=tok=>{
+  const cm=$('#cm');if(cm)MMConnect.mount(cm,cmCtx());
   if(S.hlChannel){S.hlChannel=false;const r=$('[data-seg="update_channel"]');const row=r&&r.closest('.row');
     if(row){row.scrollIntoView({block:'center',behavior:'smooth'});row.classList.add('flash');setTimeout(()=>row.classList.remove('flash'),2600);}}
   inv('voices').then(l=>{const sel=$('#voice-sel');if(!sel||l===ERR||!Array.isArray(l))return;const cur=S.settings.speech_voice||'';
@@ -593,17 +597,16 @@ function renderOB(){
     foot=`${dots}<span class="sp"></span><button class="btn ghost" data-act="ob-back">Back</button><button class="btn primary" data-act="ob-next">${p.accessibility&&p.screen_recording?'Continue':'Skip for now'}</button>`;
     S.obPoll=setInterval(async()=>{const s=await _inv('app_state').catch(()=>null);if(!s)return;const o=JSON.stringify(S.st&&S.st.permissions);S.st=s;S.settings=s.settings;if(JSON.stringify(s.permissions)!==o&&OB.step===1)renderOB();},2000);
   }else{
-    body=`<div class="ob"><h3>Pick a brain</h3><p>Paste an OpenRouter key to use a real model, or look around first with the offline demo.</p>
-    <div class="field" style="margin-top:14px"><label>OpenRouter API key</label><input class="input" id="ob-key" type="password" placeholder="sk-or-…" autocomplete="off"></div>
-    <div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn" data-act="ob-demo">Use offline demo</button><button class="pill ${S.settings.practice?'on':''}" data-act="ob-practice" style="padding:7px 14px">${ic('shield')}Practice mode: ${S.settings.practice?'on':'off'}</button></div>
+    body=`<div class="ob"><h3>Connect a model</h3><p>Paste any API key, or look around first with the offline demo.</p>
+    <div class="card pad cm cm-ob" id="cm" style="margin-top:12px"></div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px"><button class="btn" data-act="ob-demo">Use offline demo</button><button class="pill ${S.settings.practice?'on':''}" data-act="ob-practice" style="padding:7px 14px">${ic('shield')}Practice mode: ${S.settings.practice?'on':'off'}</button></div>
     <p style="margin-top:12px;font-size:12.5px;color:var(--text-3)">Practice mode runs tasks in a safe sandbox desktop instead of your Mac.</p></div>`;
     foot=`${dots}<span class="sp"></span><button class="btn ghost" data-act="ob-back">Back</button><button class="btn primary" data-act="ob-finish">Finish</button>`;
   }
-  const keep=$('#ob-key')&&$('#ob-key').value;
   const inner=`<div class="modal-b" style="padding-top:22px">${body}</div><div class="modal-f">${foot}</div>`;
   const ex=$('#modal-root .modal.ob-m');
   if(ex)ex.innerHTML=inner;else modal(inner,'ob-m');
-  if(keep&&$('#ob-key'))$('#ob-key').value=keep;
+  if(OB.step===2&&$('#cm'))MMConnect.mount($('#cm'),{...cmCtx(),saved:o=>{if(o&&o.settings)S.settings=o.settings;if(S.st&&o)S.st.has_key=!!o.has_key;updateFoot();}});
 }
 
 /* ---------- events ---------- */
@@ -683,8 +686,6 @@ document.addEventListener('click',async e=>{
     case 'ob-demo':{S.settings.provider='demo';await inv('save_settings',{settings:S.settings});toast('Offline demo on');break;}
     case 'ob-practice':S.settings.practice=!S.settings.practice;renderOB();updateFoot();break;
     case 'ob-finish':{
-      const k=$('#ob-key')&&$('#ob-key').value.trim();
-      if(k){const r=await inv('set_api_key',{key:k});if(r===ERR)break;S.settings.provider='openrouter';}
       S.settings.onboarded=true;const r=await inv('save_settings',{settings:S.settings});if(r===ERR)break;
       closeModal();await refreshState();if(S.page==='home')renderMain();break;}
   }

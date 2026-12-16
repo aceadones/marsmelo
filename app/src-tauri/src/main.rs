@@ -115,6 +115,47 @@ async fn list_models(st: State<'_, AppState>, filter: Option<String>) -> R<Value
     serde_json::to_value(ms.into_iter().take(200).collect::<Vec<_>>()).map_err(err)
 }
 
+/// The key typed in the field, or else the saved one (empty means "no key", for local servers).
+fn pick_key(st: &AppState, key: Option<String>) -> String {
+    key.map(|k| k.trim().to_string()).filter(|k| !k.is_empty()).or_else(|| st.rt.api_key()).unwrap_or_default()
+}
+
+/// "Connect a model": work out the provider, the models this key can use and the best one.
+#[tauri::command]
+async fn connect_detect(st: State<'_, AppState>, key: Option<String>, base_url: Option<String>) -> R<Value> {
+    let key = pick_key(&st, key);
+    let configured = st.rt.settings().brain_model;
+    let r = mm_models::connect::connect(&key, base_url.as_deref(), Some(&configured)).await.map_err(|e| e.message)?;
+    serde_json::to_value(r).map_err(err)
+}
+
+/// The optional speed test. Only ever called from the "Test speed" button.
+#[tauri::command]
+async fn connect_speed(st: State<'_, AppState>, key: Option<String>, base_url: String, models: Vec<String>) -> R<Value> {
+    use mm_models::connect as c;
+    let key = pick_key(&st, key);
+    let kind = c::kind_for_url(&base_url);
+    let all = c::list_models_as(kind, &base_url, &key).await.map_err(|e| e.to_string())?;
+    let chosen: Vec<_> = models.iter().take(3).filter_map(|id| all.iter().find(|m| &m.id == id).cloned()).collect();
+    if chosen.is_empty() {
+        return Err("None of those models are available with this key".into());
+    }
+    serde_json::to_value(c::speed_check(&base_url, &key, kind, &chosen).await).map_err(err)
+}
+
+/// Save a connection: key to the Keychain (when one was typed), provider, base URL and model to Settings.
+#[tauri::command]
+fn connect_save(st: State<'_, AppState>, app: AppHandle, key: Option<String>, openrouter: bool, provider_name: String, base_url: String, model: String) -> R<Value> {
+    if let Some(k) = key.as_deref().map(str::trim).filter(|k| !k.is_empty()) {
+        st.rt.set_api_key(Some(k)).map_err(aerr)?;
+    }
+    let mut s = st.rt.settings();
+    s.apply_connection(openrouter, &provider_name, &base_url, &model);
+    st.rt.save_settings(&s).map_err(aerr)?;
+    let _ = app.emit("settings", &s);
+    Ok(json!({"settings": s, "has_key": st.rt.has_api_key()}))
+}
+
 #[tauri::command]
 fn request_permissions() -> Value {
     json!(mm_core::desktop::request_permissions())
@@ -1179,6 +1220,9 @@ fn main() {
             set_api_key,
             test_key,
             list_models,
+            connect_detect,
+            connect_speed,
+            connect_save,
             request_permissions,
             reset_permissions,
             open_privacy,

@@ -68,6 +68,8 @@ pub use mm_update::Channel;
 pub struct Settings {
     /// "openrouter" | "openai-compatible" | "demo"
     pub provider: String,
+    /// Friendly name of the connected provider ("DeepSeek"), set by "Connect a model".
+    pub provider_name: String,
     pub base_url: String,
     pub brain_model: String,
     pub checker_model: String,
@@ -118,6 +120,19 @@ pub struct Settings {
 }
 
 impl Settings {
+    /// Store the result of "Connect a model": OpenRouter keeps the "openrouter" provider,
+    /// everything else is an OpenAI-compatible endpoint with its own base URL.
+    pub fn apply_connection(&mut self, openrouter: bool, provider_name: &str, base_url: &str, model: &str) {
+        self.provider = if openrouter { "openrouter" } else { "openai-compatible" }.into();
+        self.provider_name = provider_name.into();
+        self.base_url = base_url.trim_end_matches('/').into();
+        self.brain_model = model.into();
+    }
+
+    fn endpoint_label(&self) -> &str {
+        if self.provider_name.is_empty() { "Custom endpoint" } else { &self.provider_name }
+    }
+
     /// Apply a mode name from the command line: "background", "visual" or "practice".
     pub fn apply_mode_name(&mut self, name: &str) -> Result<()> {
         match name.trim().to_lowercase().as_str() {
@@ -148,6 +163,7 @@ impl Default for Settings {
     fn default() -> Self {
         Settings {
             provider: "openrouter".into(),
+            provider_name: String::new(),
             base_url: mm_models::OPENROUTER_BASE.into(),
             brain_model: mm_models::picks::BRAIN.into(),
             checker_model: mm_models::picks::CHECKER.into(),
@@ -325,11 +341,11 @@ impl Runtime {
         }
         match self.api_key() {
             Some(k) if s.provider == "openai-compatible" => {
-                (Arc::new(OpenAiCompat::new(&s.base_url, k, "Custom endpoint")), s.brain_model.clone())
+                (Arc::new(OpenAiCompat::new(&s.base_url, k, s.endpoint_label())), s.brain_model.clone())
             }
             Some(k) => (Arc::new(OpenAiCompat::openrouter(k)), s.brain_model.clone()),
             None if s.provider == "openai-compatible" && s.base_url.contains("localhost") => {
-                (Arc::new(OpenAiCompat::new(&s.base_url, "", "Local model")), s.brain_model.clone())
+                (Arc::new(OpenAiCompat::new(&s.base_url, "", s.endpoint_label())), s.brain_model.clone())
             }
             None => (Arc::new(MockBrain), "offline-demo".into()),
         }
@@ -690,6 +706,25 @@ mod tests {
         rt.store.set_setting("settings", r#"{"move_pointer":true,"hotkey":"Alt+X"}"#).unwrap();
         let s = rt.settings();
         assert_eq!((s.mode, s.hotkey.as_str()), (Mode::Visual, "Alt+X"));
+    }
+
+    #[test]
+    fn connect_a_model_persists_provider_url_and_model() {
+        let rt = Runtime::open_in_memory().unwrap();
+        let mut s = rt.settings();
+        s.apply_connection(false, "DeepSeek", "https://api.deepseek.com/", "deepseek-chat");
+        rt.save_settings(&s).unwrap();
+        let back = rt.settings();
+        assert_eq!(
+            (back.provider.as_str(), back.provider_name.as_str(), back.base_url.as_str(), back.brain_model.as_str()),
+            ("openai-compatible", "DeepSeek", "https://api.deepseek.com", "deepseek-chat")
+        );
+        let mut s = back;
+        s.apply_connection(true, "OpenRouter", mm_models::OPENROUTER_BASE, "google/gemma-4-26b-a4b-it");
+        rt.save_settings(&s).unwrap();
+        assert_eq!(rt.settings().provider, "openrouter");
+        // Settings saved before this feature load with an empty provider name.
+        assert_eq!(Settings::from_json(r#"{"provider":"openai-compatible"}"#).unwrap().provider_name, "");
     }
 
     #[test]
