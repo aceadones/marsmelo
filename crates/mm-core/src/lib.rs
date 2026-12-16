@@ -2,6 +2,7 @@
 //! agent runs; both the app and the command-line tool sit on top of it.
 
 pub mod agent;
+pub mod away;
 pub mod background;
 pub mod bridge_tool;
 pub mod budget;
@@ -22,8 +23,10 @@ pub mod prompt;
 pub mod rules;
 pub mod speech;
 pub mod skills;
+pub mod timeline;
 pub mod tools;
 pub mod webctx;
+pub mod undo;
 
 use agent::{Agent, Emit, Inbox};
 use anyhow::{Result, anyhow, bail};
@@ -151,6 +154,8 @@ pub struct Settings {
     pub local_only: bool,
     /// Daily spend limit in US dollars. 0 means no limit.
     pub daily_cap_usd: f64,
+    /// Away mode: routines still run, but steps that need someone watching are queued as questions.
+    pub away: bool,
 }
 
 impl Settings {
@@ -239,6 +244,7 @@ impl Default for Settings {
             legacy_pills: false,
             local_only: false,
             daily_cap_usd: 0.0,
+            away: false,
         }
     }
 }
@@ -593,6 +599,8 @@ impl Runtime {
             let _ = events.send(e.clone());
             emit(e);
         });
+        // The Timeline keeps every step of the run.
+        let emit = timeline::record(self.store.clone(), emit);
         let task = task.trim();
         if task.is_empty() {
             bail!("empty task");

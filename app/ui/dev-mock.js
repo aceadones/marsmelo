@@ -10,7 +10,7 @@ const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 const defaultRules=()=>[['com.1password.1password','app','1Password'],['com.bitwarden.desktop','app','Bitwarden'],['com.apple.keychainaccess','app','Keychain Access'],['com.apple.systempreferences','app','System Settings'],['com.apple.Terminal','app','Terminal'],['com.googlecode.iterm2','app','iTerm'],['chase.com','site','Chase'],['bankofamerica.com','site','Bank of America'],['paypal.com','site','PayPal'],['revolut.com','site','Revolut'],['coinbase.com','site','Coinbase']].map(([key,kind,label])=>({key,kind,level:'ask',label,is_default:true}));
 const db={
   rules:defaultRules(),
-  settings:{local_only:/local=1/.test(location.search),daily_cap_usd:/budget=/.test(location.search)?5:0,action_speed:'balanced',legacy_pills:false,provider:'openrouter',base_url:'https://api.example.com/v1',brain_model:'google/gemini-2.5-flash',checker_model:'',grounder_model:'',locator_model:'',fast_mode:true,mouse_speed:'normal',mode:'background',confirm_seconds:4,always_ask:false,remote_can_use_connectors:false,takeover:true,practice:false,learn:true,max_rounds:30,custom_instructions:'Keep replies short. Prefer Safari.',delegate_writes:false,hotkey:'Alt+Space',voice_locale:'',voice_auto_send:true,speak_replies:'when_asked',speech_voice:'',speech_rate:1,update_channel:/channel=beta/.test(location.search)?'beta':'stable',push_to_talk_hotkey:'Alt+Shift+Space',theme:(/theme=(light|dark)/.exec(location.search)||[0,'system'])[1],remote_enabled:false,relay_url:'http://127.0.0.1:8787',relay_embedded:true,onboarded:!/onboard/.test(location.search)?true:false},
+  settings:{away:false,local_only:/local=1/.test(location.search),daily_cap_usd:/budget=/.test(location.search)?5:0,action_speed:'balanced',legacy_pills:false,provider:'openrouter',base_url:'https://api.example.com/v1',brain_model:'google/gemini-2.5-flash',checker_model:'',grounder_model:'',locator_model:'',fast_mode:true,mouse_speed:'normal',mode:'background',confirm_seconds:4,always_ask:false,remote_can_use_connectors:false,takeover:true,practice:false,learn:true,max_rounds:30,custom_instructions:'Keep replies short. Prefer Safari.',delegate_writes:false,hotkey:'Alt+Space',voice_locale:'',voice_auto_send:true,speak_replies:'when_asked',speech_voice:'',speech_rate:1,update_channel:/channel=beta/.test(location.search)?'beta':'stable',push_to_talk_hotkey:'Alt+Shift+Space',theme:(/theme=(light|dark)/.exec(location.search)||[0,'system'])[1],remote_enabled:false,relay_url:'http://127.0.0.1:8787',relay_embedded:true,onboarded:!/onboard/.test(location.search)?true:false},
   has_key:true,
   perms:{accessibility:true,screen_recording:false},
   running:false,
@@ -46,7 +46,29 @@ const db={
     {id:11,chat_id:3,task:'Write a new email to sam@example.com',provider:'openrouter',model:'google/gemini-2.5-flash',status:'done',summary:'Drafted',steps:7,cost_usd:0.0042,tokens_in:21000,tokens_out:900,started_at:now()-3700,finished_at:now()-3680},
     {id:10,chat_id:2,task:'Open Safari and go to apple.com',provider:'openrouter',model:'google/gemini-2.5-flash',status:'done',summary:'Done',steps:3,cost_usd:0.0011,tokens_in:8000,tokens_out:300,started_at:now()-86400,finished_at:now()-86390},
     {id:9,chat_id:1,task:'Tidy my Downloads folder',provider:'openrouter',model:'anthropic/claude-sonnet',status:'gave_up',summary:'',steps:14,cost_usd:0.092,tokens_in:90000,tokens_out:2100,started_at:now()-86400*4,finished_at:now()-86400*4+90}],
-  nextId:100
+  nextId:100,
+  tl:{
+    qs:[{id:1,run_id:21,question:'Which folder should I tidy: Downloads or Desktop?',reason:'Needs your answer',created_at:now()-3600*2,resolved_at:null,answer:null},
+        {id:2,run_id:21,question:'May I go ahead? This will send: "Send"',reason:'Needs your OK',created_at:now()-3600*2+20,resolved_at:null,answer:null}],
+    runs:[
+      {id:23,chat_id:3,task:'Email Sam that I am running 10 minutes late',provider:'openrouter',model:'google/gemini-2.5-flash',status:'done',summary:'Drafted the email to Sam in Mail and sent it after the countdown.',steps:6,cost_usd:0.0042,tokens_in:21000,tokens_out:900,started_at:now()-1500,finished_at:now()-1481,origin:'local',mode_intent:'do',early:true,
+       saw:['Mail: Inbox (42 elements)','Mail: New Message (18 elements)','Mail: New Message (19 elements)']},
+      {id:22,chat_id:2,task:'Open Safari and go to apple.com',provider:'instant',model:'instant',status:'done',summary:'Opened Safari.',steps:2,cost_usd:0,tokens_in:0,tokens_out:0,started_at:now()-4000,finished_at:now()-3999,origin:'local',mode_intent:'',early:false,saw:[]},
+      {id:21,chat_id:null,task:'Morning tidy: sort my Downloads folder',provider:'openrouter',model:'google/gemini-2.5-flash',status:'done',summary:'Moved 3 old installers to the Trash. Two questions are waiting for you.',steps:5,cost_usd:0.0118,tokens_in:30000,tokens_out:1400,started_at:now()-3600*2-120,finished_at:now()-3600*2,origin:'scheduled',mode_intent:'do',early:false,saw:['Finder: Downloads (64 elements)']},
+      {id:20,chat_id:1,task:'Where is the Print button in Pages?',provider:'openrouter',model:'google/gemini-2.5-flash',status:'done',summary:'Pointed at File, then Print.',steps:2,cost_usd:0.0021,tokens_in:9000,tokens_out:300,started_at:now()-86400-3000,finished_at:now()-86400-2990,origin:'phone',mode_intent:'show',early:false,saw:['Pages: Untitled (88 elements)']},
+      {id:19,chat_id:1,task:'Fill in the expenses form on the intranet',provider:'openrouter',model:'anthropic/claude-sonnet-4.5',status:'failed',summary:'The form never finished loading.',steps:4,cost_usd:0.061,tokens_in:70000,tokens_out:1900,started_at:now()-86400*2,finished_at:now()-86400*2+95,origin:'local',mode_intent:'do',early:false,saw:['Safari: Intranet (120 elements)']}],
+    steps:{
+      23:[{run_id:23,idx:1,tool:'bridge',label:'Write an email to sam@example.com',status:'ok',detail:'',started_at:now()-1498,finished_at:now()-1496,undo:null,undone_at:null},
+          {run_id:23,idx:2,tool:'set_text',label:'Fill Subject: Running 10 minutes late',status:'ok',detail:'',started_at:now()-1495,finished_at:now()-1494,undo:null,undone_at:null},
+          {run_id:23,idx:3,tool:'set_text',label:'Fill the message body',status:'ok',detail:'',started_at:now()-1493,finished_at:now()-1491,undo:null,undone_at:null},
+          {run_id:23,idx:4,tool:'press',label:'Press Send',status:'ok',detail:'Sent after the 3 second countdown',started_at:now()-1488,finished_at:now()-1484,undo:null,undone_at:null}],
+      21:[{run_id:21,idx:1,tool:'bridge',label:'Move old-installer.dmg to the Trash',status:'ok',detail:'',started_at:now()-3600*2-100,finished_at:now()-3600*2-99,undo:'{"kind":"untrash"}',undone_at:null},
+          {run_id:21,idx:2,tool:'bridge',label:'Move Screenshot 2024-01-02.png to the Trash',status:'ok',detail:'',started_at:now()-3600*2-90,finished_at:now()-3600*2-89,undo:'{"kind":"untrash"}',undone_at:now()-3600},
+          {run_id:21,idx:3,tool:'ask_user',label:'Ask: Which folder should I tidy: Downloads or Desktop?',status:'skipped',detail:'Queued for when you are back',started_at:now()-3600*2-60,finished_at:now()-3600*2-60,undo:null,undone_at:null},
+          {run_id:21,idx:4,tool:'press',label:'Press Delete',status:'skipped',detail:'Queued for when you are back',started_at:now()-3600*2-40,finished_at:now()-3600*2-40,undo:null,undone_at:null}],
+      19:[{run_id:19,idx:1,tool:'press',label:'Press Expenses',status:'ok',detail:'',started_at:now()-86400*2+5,finished_at:now()-86400*2+6,undo:null,undone_at:null},
+          {run_id:19,idx:2,tool:'set_text',label:'Fill Amount',status:'failed',detail:'not on screen',started_at:now()-86400*2+40,finished_at:now()-86400*2+41,undo:null,undone_at:null}]}
+  }
 };
 const MODELS=[
   {id:'google/gemini-2.5-flash',name:'Gemini 2.5 Flash',context:1048576,prompt_per_m:0.3,completion_per_m:2.5,image_input:true,tools:true,free:false},
@@ -165,6 +187,16 @@ const cmFinish=(r,cfg)=>{r.picks=r.models.filter(m=>m.rank).map(m=>({id:m.id,ran
   const top=r.picks[0]&&r.picks[0].id;const has=r.models.some(m=>m.id===cfg);
   r.selected=has?cfg:top;if(!has&&top)r.notice=`Your saved model "${cfg}" is not available with this key, so I picked "${top}" for you.`;return r;};
 const H={
+  timeline_runs:({filter})=>{const f=filter||{},q=(f.query||'').toLowerCase();return db.tl.runs.filter(r=>(!q||(r.task+r.summary).toLowerCase().includes(q))&&(!f.status||f.status==='all'||(f.status==='done'?['done','answered'].includes(r.status):f.status==='failed'?['failed','gave_up'].includes(r.status):f.status==='needs-you'?db.tl.qs.some(x=>x.run_id===r.id&&!x.resolved_at):r.status===f.status)));},
+  timeline_detail:({id})=>({run:db.tl.runs.find(r=>r.id===id),steps:db.tl.steps[id]||[],questions:db.tl.qs.filter(q=>q.run_id===id)}),
+  timeline_export:({id})=>{const r=db.tl.runs.find(r=>r.id===id);return {markdown:'# '+r.task+'\n',path:'/Users/demo/Library/Application Support/Marsmelo/exports/run-'+id+'.md'};},
+  timeline_undo:({runId,idx})=>{const s=db.tl.steps[runId].find(s=>s.idx===idx);s.undone_at=now();return {path:'/Users/demo/Downloads/old-installer.dmg'};},
+  questions:()=>db.tl.qs.filter(q=>!q.resolved_at),
+  question_resolve:({id})=>{db.tl.qs.find(q=>q.id===id).resolved_at=now();return null;},
+  away_status:()=>({on:!!db.settings.away,locked:/[?&]locked/.test(location.search),open_questions:db.tl.qs.filter(q=>!q.resolved_at).length}),
+  set_away:({on})=>{db.settings.away=on;emit('settings',db.settings);return null;},
+  automation_status:()=>(/[?&]auto=(\w+)/.exec(location.search)||[0,'not_asked'])[1],
+
   app_state:()=>({settings:db.settings,has_key:db.has_key,permissions:db.perms,running:db.running,agents:[{kind:'codex',path:'/opt/homebrew/bin/codex',version:'0.46.0',signed_in:true},{kind:'claude-code',path:'/usr/local/bin/claude',version:'2.1.0',signed_in:false}],version:'0.1.0',data_dir:'/Users/demo/Library/Application Support/Marsmelo'}),
   remote_status:()=>({enabled:!!db.settings.remote_enabled,connected:true,phones:db.phones||0,note:null,error:null,insecure_http:true,pairing_link:'http://192.168.1.20:8787/#r=demo&k=demo',qr_svg:'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 21 21" shape-rendering="crispEdges"><rect width="21" height="21" fill="#fff"/>'+Array.from({length:21*21},(_,i)=>{const x=i%21,y=Math.floor(i/21);const f=(x<7&&y<7)||(x>13&&y<7)||(x<7&&y>13);return (f?((x%6===0||y%6===0||x%6===6||y%6===6||(x%7>1&&x%7<5&&y%7>1&&y%7<5))):((x*7+y*13+x*y)%3===0))?'<rect x="'+x+'" y="'+y+'" width="1" height="1" fill="#121212"/>':'';}).join('')+'</svg>'}),
   remote_reset_pairing:()=>{db.phones=0;return null;},
@@ -317,6 +349,14 @@ const invoke=async(cmd,args)=>{
 };
 window.__TAURI__={core:{invoke},event:{listen}};
 window.__mock={emit,mm,db,H};
+// Screenshot helpers: ?page=timeline&open=23,21  ?ob=0..4
+setTimeout(()=>{
+  const q=new URLSearchParams(location.search);
+  if(window.MMApp&&q.get('page'))window.MMApp.navigate(q.get('page'));
+  const ob=q.get('ob');if(ob!=null&&window.MMOnboarding)window.MMOnboarding.goto(Number(ob));
+  const op=q.get('open');if(op)setTimeout(async()=>{for(const id of op.split(',')){const b=document.querySelector('.tl-head[data-id="'+id+'"]');b&&b.click();await sleep(80);}},500);
+},500);
+
 // ?still freezes transitions so headless screenshots show the settled state.
 if(/[?&]still/.test(location.search)){const st=document.createElement('style');st.textContent='*,*::before,*::after{transition:none!important;animation-duration:0s!important;animation-delay:0s!important}';document.head.appendChild(st);}
 // ?freeze holds the countdown ring a third of the way round (for screenshots).

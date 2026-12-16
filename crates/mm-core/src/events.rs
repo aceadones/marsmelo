@@ -48,6 +48,8 @@ pub enum Event {
     Budget { level: u8, spent_usd: f64, cap_usd: f64, paused: bool, message: String },
     /// A step was stopped by the rules or a privacy switch, with the reason in plain words.
     Blocked { code: String, reason: String },
+    /// Away mode skipped a step that needs someone watching and saved a question for later.
+    Queued { question: String, reason: String },
     Finished { run_id: i64, status: RunStatus, summary: String, steps: u32, cost_usd: f64, ms: u64 },
 }
 
