@@ -1,0 +1,57 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><link rel="stylesheet" href="common.css"><script src="common.js"></script>
+<style>
+.canvas{width:900px;height:600px;margin-top:-84px}
+.stage{left:20px;top:300px;width:860px;height:270px}
+.scene{inset:0;perspective:1500px;perspective-origin:360px 260px}
+
+.mail{position:absolute;left:48px;top:128px;width:510px;height:300px;border-radius:16px;
+  transform:rotateY(13deg) rotateX(5deg) rotateZ(-1deg)}
+.mail .tb{border-radius:16px 16px 0 0;height:48px;display:flex;align-items:center;padding:0 14px;gap:7px;background:linear-gradient(180deg,#F6F5F1,#EEECE6);border-bottom:1px solid #E1DFD9;position:relative}
+.mail .tb i{width:12px;height:12px;border-radius:50%;background:#D3D1CB;box-shadow:inset 0 0 0 .5px rgba(0,0,0,.12)}
+.mail .tb .title{position:absolute;left:0;right:0;text-align:center;font:600 13.5px Inter;color:#3A3936;pointer-events:none}
+.mail .send{position:relative;margin-left:auto;width:40px;height:30px;border-radius:9px;background:#0E0E0D;display:grid;place-items:center;box-shadow:inset 0 1px 0 rgba(255,255,255,.18),0 1px 2px rgba(0,0,0,.3)}
+.mail .f{display:flex;align-items:center;gap:10px;height:42px;padding:0 20px;border-bottom:1px solid #ECEAE4;font:400 14.5px Inter;color:#0E0E0D}
+.mail .f b{font-weight:400;color:#8A8883;width:58px}
+.chip{display:inline-flex;align-items:center;gap:7px;background:#EFEDE7;border-radius:999px;padding:3px 10px 3px 3px;font:500 13.5px Inter}
+.chip .av{width:22px;height:22px;border-radius:50%;background:#2A2A28;color:#fff;display:grid;place-items:center;font:600 10px Inter}
+.mail .body{padding:18px 20px;font:400 15px/1.6 Inter;color:#0E0E0D}
+.mail .caret{display:inline-block;width:2px;height:18px;background:#0E0E0D;vertical-align:-3px;margin-left:2px}
+
+.cur{position:absolute;left:510px;top:164px;transform:rotateX(14deg) rotateY(-16deg) rotateZ(7deg) translateZ(110px)}
+
+.cd{position:absolute;left:488px;top:268px;transform:rotateY(-12deg) rotateX(10deg) rotateZ(-1deg) translateZ(130px);gap:11px;padding:8px 8px 8px 9px}
+.cd .btn{padding:7px 13px}
+.cd .what{font:500 15px Inter;letter-spacing:-.01em}
+
+.cap{position:absolute;left:600px;top:356px;width:256px}
+.cap h3{font:400 29px/1.12 Serif;letter-spacing:-.02em;color:#F2F0EA;margin-top:10px}
+.cap p{font:400 14px/1.55 Inter;color:#A3A19B;margin-top:12px}
+.cap kbd{background:#2A2A28;color:#D6D4CE;box-shadow:inset 0 0 0 1px rgba(255,255,255,.08),inset 0 -1px 0 rgba(0,0,0,.4);font-size:12px;padding:2px 6px;border-radius:6px}
+</style></head>
+<body><div class="canvas">
+  <div class="stage"></div>
+  <div class="pool" style="left:60px;top:270px;width:520px;height:90px"></div>
+
+  <div class="scene">
+    <div class="mail card float">
+      <div class="tb"><i></i><i></i><i></i><div class="title">Running late</div>
+        <div class="send"><svg width="16" height="16" viewBox="0 0 16 16"><path d="M1.6 7.2 14 1.8c.4-.2.8.2.6.6L9.2 14.8c-.2.4-.8.4-.9-.1L7 9.3 1.5 8.1c-.5-.1-.5-.7.1-.9z" fill="#fff"/></svg>
+          <span class="ripple" style="left:50%;top:50%;width:44px;height:44px"></span><span class="ripple" style="left:50%;top:50%;width:80px;height:80px;opacity:.35;border-width:1.5px"></span></div></div>
+      <div class="f"><b>To:</b><span class="chip"><span class="av">SP</span>Sam Patel</span></div>
+      <div class="f"><b>Subject:</b>Running late</div>
+      <div class="body">Hi Sam,<br><br>I'm running about 10 minutes late. Sorry about that,<br>see you soon.<span class="caret"></span></div>
+    </div>
+
+    <div class="cur" data-cursor='{"size":104,"depth":13,"step":1}'></div>
+
+    <div class="pill cd"><span data-ring="3"></span><span class="what">Sending to Sam…</span><span class="btn">Cancel</span><span class="btn go">Now</span></div>
+  </div>
+
+  <div class="cap">
+    <span class="mono">One sentence in</span>
+    <h3>One email out, and you get the last word.</h3>
+    <p>Risky steps like Send wait on a countdown: <b style="color:#F2F0EA;font-weight:500">Cancel</b>, or <b style="color:#F2F0EA;font-weight:500">Now</b> to go ahead. <kbd>esc</kbd> <kbd>esc</kbd> stops everything.</p>
+  </div>
+</div>
+</body></html>

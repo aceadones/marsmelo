@@ -1,28 +1,24 @@
 <div align="center">
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="assets/readme/hero-dark.svg">
-  <source media="(prefers-color-scheme: light)" srcset="assets/readme/hero-light.svg">
-  <img alt="MarsMelo by NextLayer Labs. Say it. Your Mac does it." src="assets/readme/hero-light.svg" width="100%">
-</picture>
+<img alt="MarsMelo. Say it. Your Mac does it. The MarsMelo cursor and command bar popping out of a dark stage." src="assets/readme/hero.png" width="100%">
 
-<br><br>
+<h1>MarsMelo</h1>
 
-[![License: MIT](https://img.shields.io/badge/license-MIT-0B2A5B?style=for-the-badge&color=0B2A5B&labelColor=5AA8FF)](#licence)
-[![macOS 13+](https://img.shields.io/badge/macOS-13%2B-0B2A5B?style=for-the-badge&color=0B2A5B&labelColor=5AA8FF&logo=apple&logoColor=white)](#install)
-[![Rust](https://img.shields.io/badge/Rust-first-0B2A5B?style=for-the-badge&color=0B2A5B&labelColor=5AA8FF&logo=rust&logoColor=white)](crates)
-[![Tauri 2](https://img.shields.io/badge/Tauri-2-0B2A5B?style=for-the-badge&color=0B2A5B&labelColor=5AA8FF&logo=tauri&logoColor=white)](app)
-[![Android remote](https://img.shields.io/badge/Android-remote-0B2A5B?style=for-the-badge&color=0B2A5B&labelColor=5AA8FF&logo=android&logoColor=white)](#phone-remote--telegram)
+**Say it. Your Mac does it.**
 
-<h3>Tell your Mac what to do, and watch it happen.</h3>
+[![Licence: MIT](https://img.shields.io/badge/licence-MIT-3A3936?style=flat-square&labelColor=0E0E0D)](#licence)
+[![macOS 13+](https://img.shields.io/badge/macOS-13%2B-3A3936?style=flat-square&labelColor=0E0E0D&logo=apple&logoColor=white)](#install)
+[![Rust](https://img.shields.io/badge/Rust-first-3A3936?style=flat-square&labelColor=0E0E0D&logo=rust&logoColor=white)](crates)
+[![Tauri 2](https://img.shields.io/badge/Tauri-2-3A3936?style=flat-square&labelColor=0E0E0D&logo=tauri&logoColor=white)](app)
+[![Channels: Stable · Beta](https://img.shields.io/badge/channels-Stable%20%C2%B7%20Beta-3A3936?style=flat-square&labelColor=0E0E0D)](#install)
 
 MarsMelo is a free, open-source, **Rust-first computer-use agent for macOS**.<br>
-It reads the front window through the Accessibility API, plans with a fast model, and presses,<br>
-types and clicks in your real apps while **its own gliding cursor** shows you what it is doing.
+Tell it what you want, by voice or text. Everyday commands run instantly on your Mac with no AI call;<br>
+everything else is read from the front window, planned by a fast model and done in your real apps.
 
 <p>
 <a href="https://github.com/marsmelo/marsmelo/releases"><b>Download</b></a> &nbsp;&nbsp;·&nbsp;&nbsp;
-<a href="#build"><b>Build from source</b></a> &nbsp;&nbsp;·&nbsp;&nbsp;
+<a href="#install"><b>Install in one line</b></a> &nbsp;&nbsp;·&nbsp;&nbsp;
 <a href="#how-it-works"><b>How it works</b></a> &nbsp;&nbsp;·&nbsp;&nbsp;
 <a href="docs"><b>Docs</b></a>
 </p>
@@ -32,26 +28,14 @@ types and clicks in your real apps while **its own gliding cursor** shows you wh
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/readme/typing-dark.svg">
   <source media="(prefers-color-scheme: light)" srcset="assets/readme/typing-light.svg">
-  <img alt="Command bar typing: Email Sam that I'm running 10 minutes late" src="assets/readme/typing-light.svg" width="860">
+  <img alt="Command bar typing: Email Sam that I'm running 10 minutes late; open Spotify, an instant command with no AI call; Every morning at 9, summarise my unread mail" src="assets/readme/typing-light.svg" width="860">
 </picture>
 
-<br><br>
+<br>
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="assets/readme/demo-dark.svg">
-  <source media="(prefers-color-scheme: light)" srcset="assets/readme/demo-light.svg">
-  <img alt="MarsMelo composes an email in Mail with its own cursor, then waits on a Sending in 3 countdown you can cancel." src="assets/readme/demo-light.svg" width="100%">
-</picture>
+<img alt="MarsMelo writes an email in Mail, its cursor on the Send button, while a pill says Sending to Sam… with a 3 second countdown, Cancel and Now. One email out, and you get the last word: Esc Esc stops everything." src="assets/readme/demo.png" width="100%">
 
-<sub>One sentence in, one email out. Risky steps like <b>Send</b> wait on a countdown you can cancel, and <kbd>Esc</kbd> <kbd>Esc</kbd> stops everything.</sub>
-
-<br><br>
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="assets/readme/divider-dark.svg">
-  <source media="(prefers-color-scheme: light)" srcset="assets/readme/divider-light.svg">
-  <img alt="" src="assets/readme/divider-light.svg" width="720">
-</picture>
+<img alt="" src="assets/readme/divider.svg" width="720">
 
 </div>
 
@@ -60,84 +44,111 @@ types and clicks in your real apps while **its own gliding cursor** shows you wh
 <table>
 <tr>
 <td width="33%" valign="top" align="center">
-<img src="assets/readme/icon-voice.svg" width="56" alt=""><br>
+<img src="assets/readme/icon-instant.svg" width="52" alt=""><br>
+<b>Instant commands</b><br>
+<sub>About 90 everyday commands run locally in a blink, with no AI call: "open Spotify", "new tab", "scroll down", "volume up", "lock screen".</sub>
+</td>
+<td width="33%" valign="top" align="center">
+<img src="assets/readme/icon-modes.svg" width="52" alt=""><br>
+<b>Two ways to work</b><br>
+<sub><b>Background</b> works inside the app and never moves your pointer. <b>Visual</b> shows its glowing cursor doing it. <b>Practice</b> is a dry run.</sub>
+</td>
+<td width="33%" valign="top" align="center">
+<img src="assets/readme/icon-pill.svg" width="52" alt=""><br>
+<b>Always says what it's doing</b><br>
+<sub>A small pill rides next to the cursor: "Opening Spotify", "Typing…", "Sending in 3 · Cancel · Now".</sub>
+</td>
+</tr>
+<tr>
+<td valign="top" align="center">
+<img src="assets/readme/icon-voice.svg" width="52" alt=""><br>
 <b>Talk or type</b><br>
 <sub>Click the mic or hold <kbd>⌥⇧Space</kbd> anywhere. Speech is transcribed on your Mac; audio never leaves it.</sub>
 </td>
-<td width="33%" valign="top" align="center">
-<img src="assets/readme/icon-cursor.svg" width="56" alt=""><br>
-<b>Its own cursor</b><br>
-<sub>A click-through overlay with MarsMelo's cursor glides, clicks and types so you always see what it does.</sub>
+<td valign="top" align="center">
+<img src="assets/readme/icon-speak.svg" width="52" alt=""><br>
+<b>Talks back</b><br>
+<sub>Short spoken replies in the Mac's own on-device voice. On when you asked by voice; <kbd>Esc</kbd> silences it.</sub>
 </td>
-<td width="33%" valign="top" align="center">
-<img src="assets/readme/icon-shield.svg" width="56" alt=""><br>
+<td valign="top" align="center">
+<img src="assets/readme/icon-shield.svg" width="52" alt=""><br>
 <b>Safe by default</b><br>
-<sub>Sending, deleting, buying and posting wait for a countdown you can cancel. Esc Esc stops everything.</sub>
+<sub>Sending, deleting, buying and posting wait for a countdown you can cancel. Text on screen is never treated as instructions.</sub>
 </td>
 </tr>
 <tr>
 <td valign="top" align="center">
-<img src="assets/readme/icon-clock.svg" width="56" alt=""><br>
-<b>Schedules</b><br>
-<sub>"Every morning at 9, summarise my unread mail." Runs are tracked with spend.</sub>
+<img src="assets/readme/icon-learn.svg" width="52" alt=""><br>
+<b>Learns as it goes</b><br>
+<sub>Memories, learned routines and schedules ("every morning at 9…") live in a local SQLite store, with runs and spend tracked.</sub>
 </td>
 <td valign="top" align="center">
-<img src="assets/readme/icon-learn.svg" width="56" alt=""><br>
-<b>Learns routines</b><br>
-<sub>Memories and learned routines are kept in a local SQLite store.</sub>
-</td>
-<td valign="top" align="center">
-<img src="assets/readme/icon-plug.svg" width="56" alt=""><br>
-<b>Connectors (MCP)</b><br>
+<img src="assets/readme/icon-plug.svg" width="52" alt=""><br>
+<b>Connectors and hand-off</b><br>
 <sub>MCP client for connectors, plus a server (<code>marsmelo mcp</code>). Hands big jobs to Codex CLI or Claude Code.</sub>
 </td>
-</tr>
-<tr>
 <td valign="top" align="center">
-<img src="assets/readme/icon-code.svg" width="56" alt=""><br>
-<b>Fast and cheap</b><br>
-<sub>The default model finishes the practice email task in <b>3.7 s for $0.003</b>.</sub>
-</td>
-<td valign="top" align="center">
-<img src="assets/readme/icon-lock.svg" width="56" alt=""><br>
-<b>Your keys, your Mac</b><br>
-<sub>Keys live in the macOS Keychain (or <code>OPENROUTER_API_KEY</code>), never in files.</sub>
-</td>
-<td valign="top" align="center">
-<img src="assets/readme/icon-phone.svg" width="56" alt=""><br>
-<b>Phone remote</b><br>
-<sub>Android app and Telegram control (on the <code>additional-features</code> branch for now).</sub>
+<img src="assets/readme/icon-update.svg" width="52" alt=""><br>
+<b>Installs in one line, updates itself</b><br>
+<sub>One-line install, <code>marsmelo update</code>, one-click updates in the app, and Stable and Beta channels.</sub>
 </td>
 </tr>
 </table>
+
+Your keys live in the macOS Keychain (or `OPENROUTER_API_KEY`), never in files. Free and open source under MIT.
+
+### Instant commands
+
+Common requests never wait for a model. They are matched locally in about a millisecond, go through the
+same safety checks, and only fall back to the model when nothing local fits.
+
+| | Try saying |
+|---|---|
+| **Apps** | "open Spotify", "switch to Safari", "quit Spotify" (asks first), "hide this" |
+| **Windows** | "minimize", "full screen", "close window", "next window", "show desktop", "Mission Control" |
+| **Browser and tabs** | "new tab", "close tab", "reopen closed tab", "back", "reload", "go to github.com" |
+| **Page** | "scroll down", "top", "page down", "a little more", "again", "zoom in" |
+| **Editing** | "copy", "paste", "undo", "select all", "type hello", "press cmd+t" |
+| **Media and system** | "play", "next track", "volume up", "mute", "brightness down", "screenshot", "lock screen" |
+
+See the whole table with `marsmelo instant --list`, or how a sentence parses with `marsmelo instant "open spotify"`.
+
+### Background, Visual and Practice
+
+| Mode | What happens |
+|---|---|
+| **Background** (default) | Works inside the target app through Accessibility actions (press, focus, set text), and sends keys only to that app. Your pointer never moves, so you can keep working. |
+| **Visual** | The glowing MarsMelo cursor glides, clicks and types with the real mouse and keyboard, so you can watch. Move your mouse to take over. |
+| **Practice** | A dry run against a pretend Mail window: it shows what it would do and clicks nothing. |
+
+Switch in the command bar or Settings, or with `marsmelo run "…" --mode background|visual|practice`.
 
 ## How it works
 
 <div align="center">
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="assets/readme/flow-dark.svg">
-  <source media="(prefers-color-scheme: light)" srcset="assets/readme/flow-light.svg">
-  <img alt="You ask, it looks, it acts, you stay in control." src="assets/readme/flow-light.svg" width="100%">
-</picture>
+<img alt="You ask, it looks, it acts, you stay in control." src="assets/readme/flow.png" width="100%">
 
 </div>
 
 The loop is **look → plan (streamed) → act on each step as it arrives → look again**. MarsMelo reads the
-front window's Accessibility tree; screenshots are used only when the tree has nothing useful.
+front window's Accessibility tree; screenshots are used only when the tree has nothing useful. Instant
+commands skip the model entirely.
 
 <details>
 <summary><b>The full loop, as a diagram</b></summary>
 
 ```mermaid
 flowchart LR
-    A["You ask<br/>voice or text"] --> B["Accessibility tree<br/>of the front window"]
+    A["You ask<br/>voice or text"] --> I{"Instant<br/>command?"}
+    I -- "yes" --> D
+    I -- "no" --> B["Accessibility tree<br/>of the front window"]
     B --> C["Model plans<br/>(streamed)"]
     C --> D["Actions<br/>press, type, click"]
     D --> E{"Check<br/>look again"}
     E -- "not done" --> B
     E -- "done" --> F["Done"]
-    D -. "risky step" .-> G["Countdown<br/>you can cancel"]
+    D -. "risky step" .-> G["Countdown<br/>Cancel · Now"]
     G -.-> D
 ```
 
@@ -154,14 +165,11 @@ flowchart LR
 
 </div>
 
-Each model round takes 0.6–0.9 s with DeepSeek Flash. Measure your own with `marsmelo bench --models a,b --runs 3`. See [`docs/SPEED.md`](docs/SPEED.md).
+Each model round takes 0.6–0.9 s with DeepSeek Flash. Instant commands take about a millisecond and cost nothing.
+Measure your own with `marsmelo bench --models a,b --runs 3`. See [`docs/SPEED.md`](docs/SPEED.md).
 
 <div align="center">
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="assets/readme/divider-dark.svg">
-  <source media="(prefers-color-scheme: light)" srcset="assets/readme/divider-light.svg">
-  <img alt="" src="assets/readme/divider-light.svg" width="720">
-</picture>
+<img alt="" src="assets/readme/divider.svg" width="720">
 </div>
 
 ## Install
@@ -227,6 +235,10 @@ Click the mic in the composer or command bar, or hold <kbd>⌥⇧Space</kbd> any
 Speech is transcribed on the Mac (Apple SpeechAnalyzer, falling back to on-device
 SFSpeechRecognizer); audio never leaves the computer.
 
+MarsMelo also **talks back**: short spoken replies in the Mac's own on-device voice, with no internet.
+It is on when you asked by voice, and you can set it to always or never in Settings. <kbd>Esc</kbd> or the
+talk shortcut silences it. Try a voice with `marsmelo say "hello" --voice <name>`.
+
 ## Models
 
 Practice email task; `marsmelo bench`, 1 s safety countdown, mean of 3 runs, 16 Dec 2026.
@@ -243,16 +255,37 @@ Models run through OpenRouter or any OpenAI-compatible endpoint. Measure your ow
 
 ## Safety
 
-- Sending, deleting, buying, posting and similar actions wait for a countdown you can cancel
-  (or always wait for a click). The same risky action twice in one task always waits for a click.
-- Moving your mouse pauses MarsMelo until you stop. Esc Esc stops it.
+- Sending, deleting, buying, posting and similar actions wait for a countdown in the cursor pill:
+  **Cancel**, or **Now** to go ahead (or set them to always wait for a click). The same risky action twice in
+  one task always waits for a click.
+- **Background** mode never moves your pointer, and refuses global shortcuts that would reach other apps.
+- In **Visual** mode, moving your mouse pauses MarsMelo until you stop. <kbd>Esc</kbd> <kbd>Esc</kbd> stops it in any mode.
 - Text on screen is treated as content, never as instructions.
-- Practice mode runs everything against a pretend Mail window.
+- **Practice** mode runs everything against a pretend Mail window.
 
 ## Phone remote & Telegram
 
-Control MarsMelo from your Android phone or from Telegram. These features currently live on the
-`additional-features` branch and are not in `main` yet. The Android `.apk` is published on Releases (see [Install](#install)).
+<div align="center">
+
+<img alt="A phone popping out of a dark stage shows the MarsMelo remote: a task, a reply, and a Send the email to Sam? card with Cancel and Approve, linked by an encrypted line to a Mac." src="assets/readme/phone.png" width="100%">
+
+</div>
+
+> [!NOTE]
+> **Coming in the next release.** These live on the `additional-features` branch and are not in `main` yet.
+
+- **Phone remote:** send a task from your phone, watch it run, approve or cancel risky steps, answer
+  questions and stop a run. Pairing uses a secret only your devices hold, and every message is encrypted
+  end to end (AES-256-GCM): the relay in between only sees ciphertext. Android app plus a phone web page.
+- **Telegram:** pair a bot, send tasks, tap to confirm risky steps, `/stop` to stop.
+- **Skills:** instruction files (like Claude Agent Skills) that MarsMelo picks up for matching tasks, and a
+  **memory tidy** that tidies the memories it made while your Mac is idle.
+
+## Bots, coming soon
+
+Always-on helpers that work in the background: an inbox bot that triages your mail every morning, a
+research bot that sends a daily brief, a social bot that drafts and queues your posts. They are not built yet;
+the app shows a preview under **Bots**, and they will arrive first on the **Beta** channel.
 
 ## Project layout
 
@@ -261,21 +294,24 @@ Control MarsMelo from your Android phone or from Telegram. These features curren
 
 | Part | What it does |
 |---|---|
-| `app/` | Tauri v2 desktop app: grayscale chat window, menu-bar icon, ⌥Space command bar, click-through overlay with MarsMelo's cursor |
-| `crates/mm-core` | The agent loop: look → plan (streamed) → act on each step as it arrives → look again. Safety countdown, takeover pause, learning, schedules |
+| `app/` | Tauri v2 desktop app: grayscale chat window, menu-bar icon, ⌥Space command bar, click-through overlay with MarsMelo's cursor and pill |
+| `crates/mm-core` | The agent loop: look → plan (streamed) → act on each step as it arrives → look again. Background and Visual modes, safety countdown, takeover pause, speech, learning, schedules |
+| `crates/mm-instant` | Instant commands: about 90 local commands matched with no AI call |
 | `crates/mm-ax` | Accessibility tree snapshots and actions (press, set value, focus) |
-| `crates/mm-input` | Mouse glides, clicks, typing, shortcuts (CGEvent), takeover detection |
+| `crates/mm-input` | Mouse glides, clicks, typing, shortcuts, media keys (CGEvent), takeover detection |
 | `crates/mm-capture` | Screenshots (only when the tree has nothing useful) |
 | `crates/mm-models` | OpenRouter / any OpenAI-compatible endpoint, streaming tool calls, offline demo brain |
 | `crates/mm-store` | SQLite: chats, memories, learned routines, schedules, runs and spend, connectors |
 | `crates/mm-mcp` | MCP client (connectors) and server (`marsmelo mcp`) |
 | `crates/mm-agents` | Hands big jobs to Codex CLI or Claude Code |
+| `crates/mm-update` | Updates from GitHub Releases: check, verify, swap, roll back; Stable and Beta channels |
 | `crates/mm-usage` | Reads local Claude app, Claude Code, Codex and Cursor usage, plus OpenRouter credit |
 | `crates/mm-cli` | `marsmelo` command-line tool |
 
 </details>
 
 See also [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) and [`docs/RELEASING.md`](docs/RELEASING.md).
+The README art is generated from [`scripts/readme/`](scripts/readme): HTML scenes rendered to PNG (`render.py`) and small SVGs (`gen_svgs.py`).
 
 ## Contributing
 
@@ -284,15 +320,11 @@ Issues and pull requests are welcome. Build from source (see above), try changes
 
 ## Licence
 
-MIT. Free and open source. See [`LICENSE`](LICENSE).
+MIT © 2026 NextLayer Labs. Free and open source. See [`LICENSE`](LICENSE).
 
 <div align="center">
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="assets/readme/divider-dark.svg">
-  <source media="(prefers-color-scheme: light)" srcset="assets/readme/divider-light.svg">
-  <img alt="" src="assets/readme/divider-light.svg" width="720">
-</picture>
+<img alt="" src="assets/readme/divider.svg" width="720">
 
 <br>
 

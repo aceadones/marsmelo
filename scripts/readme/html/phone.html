@@ -1,0 +1,83 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><link rel="stylesheet" href="common.css"><script src="common.js"></script>
+<style>
+.canvas{width:900px;height:540px}
+.stage{left:20px;top:262px;width:860px;height:250px}
+.scene{inset:0;perspective:1300px;perspective-origin:300px 240px}
+
+.phone{position:absolute;left:84px;top:40px;width:204px;height:420px;transform:rotateY(22deg) rotateX(6deg) rotateZ(-4deg) translateZ(40px);transform-style:preserve-3d}
+.phone .layer{position:absolute;inset:0;border-radius:36px}
+.phone .body{background:#0E0E0D;box-shadow:inset 0 0 0 1.5px #6B6A66,inset 0 0 0 3px #1E1E1C,inset 0 2px 1px rgba(255,255,255,.25),0 40px 60px -20px rgba(0,0,0,.45)}
+.scr{position:absolute;inset:8px;border-radius:29px;background:#F2F0EA;overflow:hidden;color:#0E0E0D}
+.island{position:absolute;left:50%;top:9px;width:62px;height:18px;margin-left:-31px;border-radius:10px;background:#0E0E0D}
+.sb{display:flex;justify-content:space-between;padding:11px 18px 0 20px;font:600 10.5px Inter}
+.hd{display:flex;align-items:center;gap:8px;padding:14px 12px 10px;border-bottom:1px solid #E1DFD9}
+.hd .tile{width:26px;height:26px}
+.hd b{font:600 12.5px Inter;display:block}
+.hd small{font:500 9.5px Inter;color:#6B6A66;display:flex;align-items:center;gap:4px}
+.msgs{padding:10px 10px;display:flex;flex-direction:column;gap:8px}
+.me{align-self:flex-end;max-width:150px;background:#0E0E0D;color:#F2F0EA;border-radius:14px 14px 4px 14px;padding:7px 10px;font:500 11px/1.35 Inter}
+.it{align-self:flex-start;max-width:160px;background:#fff;border-radius:14px 14px 14px 4px;padding:7px 10px;font:400 11px/1.35 Inter;box-shadow:inset 0 0 0 1px rgba(14,14,13,.07)}
+.ask{background:#fff;border-radius:14px;padding:10px;box-shadow:inset 0 0 0 1px rgba(14,14,13,.07),0 4px 10px -4px rgba(0,0,0,.15)}
+.ask b{font:600 11px Inter;display:block}.ask small{font:400 9.5px Inter;color:#6B6A66}
+.ask .bt{display:flex;gap:6px;margin-top:8px}.ask .bt span{flex:1;text-align:center;font:500 10.5px Inter;padding:6px 0;border-radius:999px;box-shadow:inset 0 0 0 1px rgba(14,14,13,.14)}
+.ask .bt .go{background:#0E0E0D;color:#fff;box-shadow:none}
+.inp{position:absolute;left:10px;right:10px;bottom:12px;height:34px;border-radius:999px;background:#fff;box-shadow:inset 0 0 0 1px rgba(14,14,13,.08);display:flex;align-items:center;padding:0 4px 0 12px;font:400 10.5px Inter;color:#8A8883}
+.inp .mic{margin-left:auto;width:26px;height:26px;border-radius:50%;background:#0E0E0D;display:grid;place-items:center}
+
+.link{position:absolute;left:318px;top:340px;width:140px;border-top:2px dotted #6B6A66}
+.lock{position:absolute;left:364px;top:316px;width:48px;height:48px;border-radius:50%;display:grid;place-items:center}
+.linklbl{position:absolute;left:302px;top:376px;width:172px;text-align:center;font-size:9.5px;line-height:1.6;color:#85837D}
+
+.mac{position:absolute;left:462px;top:226px;width:150px;transform:rotateY(-18deg) rotateX(6deg) translateZ(20px);transform-style:preserve-3d}
+.mac .scrn{width:150px;height:98px;border-radius:9px;background:#0E0E0D;padding:5px;box-shadow:inset 0 0 0 1.2px #6B6A66,var(--sh-float)}
+.mac .in{width:100%;height:100%;border-radius:5px;background:radial-gradient(120% 120% at 30% 0%,#3A3936,#1A1A19);position:relative;overflow:hidden}
+.mac .mw{position:absolute;left:14px;top:14px;width:82px;height:52px;border-radius:5px;background:#F2F0EA}
+.mac .mw i{display:block;height:4px;border-radius:2px;background:#D6D4CE;margin:6px 8px 0}
+.mac .base{width:176px;height:8px;margin-left:-13px;border-radius:0 0 8px 8px;background:linear-gradient(180deg,#D6D4CE,#8A8883);box-shadow:0 10px 14px -4px rgba(0,0,0,.5)}
+.mac .mc{position:absolute;left:78px;top:42px}
+
+.cap{position:absolute;left:640px;top:292px;width:220px}
+.cap h3{font:400 29px/1.12 Serif;letter-spacing:-.02em;color:#F2F0EA;margin-top:10px}
+.cap p{font:400 13.5px/1.55 Inter;color:#A3A19B;margin-top:12px}
+</style></head>
+<body><div class="canvas">
+  <div class="stage"></div>
+  <div class="pool" style="left:60px;top:240px;width:300px;height:80px"></div>
+  <div class="pool" style="left:430px;top:300px;width:220px;height:70px"></div>
+
+  <div class="link"></div>
+  <div class="lock card"><svg width="18" height="20" viewBox="0 0 18 20" fill="none" stroke="#0E0E0D" stroke-width="1.8" stroke-linecap="round"><rect x="2" y="9" width="14" height="10" rx="2.5" fill="#0E0E0D"/><path d="M5 9V6a4 4 0 0 1 8 0v3"/></svg></div>
+  <div class="linklbl mono">end-to-end encrypted<br>AES-256-GCM</div>
+
+  <div class="scene">
+    <div class="phone" id="phone"></div>
+    <div class="mac"><div class="scrn"><div class="in"><div class="mw"><i style="width:40px"></i><i style="width:56px"></i><i style="width:30px"></i></div>
+      <span class="mc" data-arrow='{"size":22,"fill":"#fff","stroke":"#0E0E0D","sw":1}'></span></div></div><div class="base"></div></div>
+  </div>
+
+  <div class="cap">
+    <span class="mono">On the features branch</span>
+    <h3>Your Mac, from your pocket.</h3>
+    <p>Send a task from your phone or Telegram, watch it run, approve risky steps or stop it. The relay only sees ciphertext.</p>
+  </div>
+</div>
+<script>
+const ph = document.getElementById('phone'); let h = '';
+for (let i = 10; i >= 1; i--) h += `<div class="layer" style="transform:translateZ(${-i * 1.1}px);background:${mix('#8A8883', '#2A2A28', i / 10)}"></div>`;
+h += `<div class="layer body"><div class="scr">
+  <div class="island"></div>
+  <div class="sb"><span>9:41</span><span>●●●</span></div>
+  <div class="hd"><div class="tile"><span data-arrow='{"size":13,"fill":"#fff"}' style="transform:translate(1px,1px)"></span></div>
+    <div><b>MarsMelo</b><small><svg width="8" height="9" viewBox="0 0 18 20"><rect x="2" y="9" width="14" height="10" rx="2.5" fill="#6B6A66"/><path d="M5 9V6a4 4 0 0 1 8 0v3" fill="none" stroke="#6B6A66" stroke-width="2.4"/></svg>Mac connected</small></div></div>
+  <div class="msgs">
+    <div class="me">Open Spotify and play my Focus playlist</div>
+    <div class="it">Done. Spotify is playing Focus.</div>
+    <div class="me">Email Sam that I'm running late</div>
+    <div class="ask"><b>Send the email to Sam?</b><small>Waiting for you</small><div class="bt"><span>Cancel</span><span class="go">Approve</span></div></div>
+  </div>
+  <div class="inp">Ask MarsMelo…<span class="mic"><svg width="10" height="12" viewBox="0 0 14 16" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round"><rect x="4" y="1" width="6" height="9" rx="3"/><path d="M1.5 7.5a5.5 5.5 0 0 0 11 0M7 13v2"/></svg></span></div>
+</div></div>`;
+ph.innerHTML = h;
+</script>
+</body></html>
