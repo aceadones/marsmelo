@@ -21,7 +21,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 /// GitHub `<owner>/<repo>` the releases come from. Placeholder until the repo is public.
-pub const REPO: &str = "nextlayerlabs/marsmelo";
+pub const REPO: &str = "aceadones/marsmelo";
 /// Replaces the whole "latest release" URL (used by tests and for self-hosting).
 pub const ENV_URL: &str = "MARSMELO_UPDATE_URL";
 /// Replaces the "all releases" list URL the Beta channel reads (tests, self-hosting).

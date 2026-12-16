@@ -1,7 +1,7 @@
 #!/bin/sh
 # Marsmelo installer.
 #
-#   curl -fsSL https://github.com/nextlayerlabs/marsmelo/releases/latest/download/install.sh | sh
+#   curl -fsSL https://github.com/aceadones/marsmelo/releases/latest/download/install.sh | sh
 #   curl -fsSL <url>/install.sh | sh -s -- --version v0.2.0
 #   curl -fsSL <url>/install.sh | sh -s -- --channel beta     # the newest prerelease (or newer stable)
 #
@@ -18,7 +18,7 @@
 #   --help             this text
 #
 # Environment (mostly for tests):
-#   MARSMELO_REPO          owner/repo on GitHub            (default nextlayerlabs/marsmelo)
+#   MARSMELO_REPO          owner/repo on GitHub            (default aceadones/marsmelo)
 #   MARSMELO_DL_BASE       where release assets live       (default https://github.com/<repo>/releases/download)
 #   MARSMELO_LATEST_URL    URL that redirects to the latest tag
 #   MARSMELO_LIST_URL      GitHub "list releases" API URL, read by --channel beta
@@ -32,7 +32,7 @@
 
 set -eu
 
-REPO="${MARSMELO_REPO:-nextlayerlabs/marsmelo}"
+REPO="${MARSMELO_REPO:-aceadones/marsmelo}"
 DL_BASE="${MARSMELO_DL_BASE:-https://github.com/$REPO/releases/download}"
 LATEST_URL="${MARSMELO_LATEST_URL:-https://github.com/$REPO/releases/latest}"
 LIST_URL="${MARSMELO_LIST_URL:-https://api.github.com/repos/$REPO/releases?per_page=20}"

@@ -69,7 +69,7 @@ feature branch  ->  beta  ->  (after testing)  ->  main
 update sheet and the "What's new" card show, so write it for users (markdown; raw HTML is never rendered).
 
 Where the repository lives is set in two places: `REPO` in `crates/mm-update/src/lib.rs` and `REPO` in
-`scripts/install.sh` (also the URLs in the README). Both default to `nextlayerlabs/marsmelo`.
+`scripts/install.sh` (also the URLs in the README). Both default to `aceadones/marsmelo`.
 
 ## How updating works
 

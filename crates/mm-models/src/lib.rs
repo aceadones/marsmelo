@@ -239,7 +239,7 @@ impl OpenAiCompat {
             r = r.bearer_auth(&self.api_key);
         }
         if self.is_openrouter() {
-            r = r.header("HTTP-Referer", "https://github.com/marsmelo/marsmelo").header("X-Title", "Marsmelo");
+            r = r.header("HTTP-Referer", "https://github.com/aceadones/marsmelo").header("X-Title", "Marsmelo");
         }
         r
     }

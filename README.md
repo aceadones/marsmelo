@@ -17,7 +17,7 @@ Tell it what you want, by voice or text. Everyday commands run instantly on your
 everything else is read from the front window, planned by a fast model and done in your real apps.
 
 <p>
-<a href="https://github.com/marsmelo/marsmelo/releases"><b>Download</b></a> &nbsp;&nbsp;·&nbsp;&nbsp;
+<a href="https://github.com/aceadones/marsmelo/releases"><b>Download</b></a> &nbsp;&nbsp;·&nbsp;&nbsp;
 <a href="#install"><b>Install in one line</b></a> &nbsp;&nbsp;·&nbsp;&nbsp;
 <a href="#how-it-works"><b>How it works</b></a> &nbsp;&nbsp;·&nbsp;&nbsp;
 <a href="docs"><b>Docs</b></a>
@@ -181,7 +181,7 @@ public, so you can read it, or build it yourself and skip the warning entirely.
 **(a) One line in Terminal** (recommended: no sudo, no Gatekeeper prompt)
 
 ```bash
-curl -fsSL https://github.com/nextlayerlabs/marsmelo/releases/latest/download/install.sh | sh
+curl -fsSL https://github.com/aceadones/marsmelo/releases/latest/download/install.sh | sh
 ```
 
 It picks the build for your Mac (Apple Silicon or Intel), checks the download's SHA-256 against the
@@ -192,14 +192,14 @@ writable) and the `marsmelo` command to `~/.local/bin`. Options go after `sh -s 
 
 **(b) Download from Releases**
 
-1. Download the `.dmg` for your Mac (`arm64` = Apple Silicon, `x86_64` = Intel) from the [Releases page](https://github.com/nextlayerlabs/marsmelo/releases), and check it against `SHA256SUMS`.
+1. Download the `.dmg` for your Mac (`arm64` = Apple Silicon, `x86_64` = Intel) from the [Releases page](https://github.com/aceadones/marsmelo/releases), and check it against `SHA256SUMS`.
 2. Open the DMG and drag MarsMelo to Applications.
 3. First launch: macOS will refuse it. Open System Settings → Privacy & Security, scroll down and click **Open Anyway** (macOS 15 and later removed the old right-click → Open trick for unsigned apps). Or run once in Terminal: `xattr -dr com.apple.quarantine /Applications/Marsmelo.app`
 
 **(c) Build from source** (no Gatekeeper prompt, since you built it)
 
 ```bash
-git clone https://github.com/nextlayerlabs/marsmelo.git && cd marsmelo && ./scripts/install.sh --from-source
+git clone https://github.com/aceadones/marsmelo.git && cd marsmelo && ./scripts/install.sh --from-source
 ```
 
 Needs Xcode Command Line Tools and Rust. Optional: `./scripts/make-signing-cert.sh` creates a free local signing identity ("Marsmelo Local") so macOS keeps your permissions across rebuilds. Remove with `marsmelo uninstall` (or `./scripts/uninstall.sh`).
