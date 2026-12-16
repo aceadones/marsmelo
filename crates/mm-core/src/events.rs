@@ -44,6 +44,10 @@ pub enum Event {
     Ignored { reason: String },
     /// The speed dial moved ("faster"): deliberate | balanced | fast.
     Speed { speed: String },
+    /// Daily budget notice: `level` is 50, 80 or 100 (percent of the cap). At 100 `paused` is true until "Continue anyway".
+    Budget { level: u8, spent_usd: f64, cap_usd: f64, paused: bool, message: String },
+    /// A step was stopped by the rules or a privacy switch, with the reason in plain words.
+    Blocked { code: String, reason: String },
     Finished { run_id: i64, status: RunStatus, summary: String, steps: u32, cost_usd: f64, ms: u64 },
 }
 

@@ -241,6 +241,22 @@ pub trait Desktop: Send + Sync {
     fn system(&self, op: &str, _arg: &str) -> Result<()> {
         bail!("{op} is not supported on this desktop")
     }
+    /// Where an action would land right now (app, window, browser address), for the rules gate.
+    fn front_context(&self) -> crate::rules::FrontContext {
+        Default::default()
+    }
+    /// Kind of element `id` on the last screen (secure fields, password roles).
+    fn element_info(&self, _id: u32) -> Option<mm_ax::ElementInfo> {
+        None
+    }
+    /// Kind of the element that has keyboard focus.
+    fn focused_info(&self) -> Option<mm_ax::ElementInfo> {
+        None
+    }
+    /// Kind of the element under a screen point.
+    fn info_at(&self, _x: f64, _y: f64) -> Option<mm_ax::ElementInfo> {
+        None
+    }
 }
 
 /// Permissions Marsmelo needs.
@@ -341,6 +357,51 @@ fn find_pid(name: &str) -> Option<i32> {
     let out = std::process::Command::new("/usr/bin/lsappinfo").args(["info", "-only", "pid", &asn]).output().ok()?;
     let text = String::from_utf8_lossy(&out.stdout);
     text.split('=').nth(1)?.trim().trim_matches('"').parse().ok()
+}
+
+/// Name, bundle id and front window title of a running app. Bundle ids never change for a
+/// process, so they are cached per pid for a minute (pids get reused).
+fn proc_info(pid: i32) -> crate::rules::ProcInfo {
+    use std::collections::HashMap;
+    use std::time::Instant;
+    type Cache = HashMap<i32, (Instant, Option<String>)>;
+    static CACHE: Mutex<Option<Cache>> = Mutex::new(None);
+    let bundle = {
+        let mut g = CACHE.lock().unwrap();
+        let map = g.get_or_insert_with(HashMap::new);
+        match map.get(&pid) {
+            Some((at, b)) if at.elapsed().as_secs() < 60 => b.clone(),
+            _ => {
+                let b = bundle_of_pid(pid);
+                map.insert(pid, (Instant::now(), b.clone()));
+                b
+            }
+        }
+    };
+    let app = mm_ax::Element::application(pid);
+    let window = app
+        .attr_element("AXFocusedWindow")
+        .or_else(|| app.attr_element("AXMainWindow"))
+        .and_then(|w| w.attr_string("AXTitle"))
+        .filter(|t| !t.is_empty());
+    crate::rules::ProcInfo { name: mm_ax::app_name(pid).unwrap_or_default(), bundle_id: bundle, window }
+}
+
+/// Bundle id of a process via LaunchServices (`lsappinfo`).
+fn bundle_of_pid(pid: i32) -> Option<String> {
+    let out = std::process::Command::new("/usr/bin/lsappinfo").args(["find", &format!("pid={pid}")]).output().ok()?;
+    let asn = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if asn.is_empty() {
+        return None;
+    }
+    let out = std::process::Command::new("/usr/bin/lsappinfo").args(["info", "-only", "bundleid", &asn]).output().ok()?;
+    parse_bundle_id(&String::from_utf8_lossy(&out.stdout))
+}
+
+fn parse_bundle_id(text: &str) -> Option<String> {
+    let line = text.lines().find(|l| l.to_lowercase().contains("bundleid"))?;
+    let v = line.split_once('=')?.1.trim().trim_matches('"').to_string();
+    (!v.is_empty() && v != "[ NULL ]").then_some(v)
 }
 
 impl MacDesktop {
@@ -567,6 +628,35 @@ impl Desktop for MacDesktop {
 
     fn label_at(&self, x: f64, y: f64) -> Option<String> {
         mm_ax::element_at(x, y).and_then(|(_, l)| l)
+    }
+
+    fn front_context(&self) -> crate::rules::FrontContext {
+        let focused = mm_ax::focused_app().ok().map(|(p, _)| p);
+        let target = if self.background() {
+            self.target_pid().ok()
+        } else {
+            focused.map(|p| if p == own_pid() { last_other_app().unwrap_or(p) } else { p })
+        };
+        let target_proc = target.map(proc_info).unwrap_or_default();
+        let url = target.and_then(|pid| {
+            let b = target_proc.bundle_id.as_deref()?;
+            crate::webctx::browser_url(pid, &target_proc.name, b)
+        });
+        let also_front = focused.filter(|p| Some(*p) != target && *p != own_pid()).map(proc_info);
+        crate::rules::FrontContext { target: target_proc, url, also_front }
+    }
+
+    fn element_info(&self, id: u32) -> Option<mm_ax::ElementInfo> {
+        self.with_el(id, |_, el| Ok(mm_ax::info_of(el))).ok()
+    }
+
+    fn focused_info(&self) -> Option<mm_ax::ElementInfo> {
+        let pid = if self.background() { self.target_pid().ok()? } else { mm_ax::focused_app().ok()?.0 };
+        mm_ax::focused_info(pid)
+    }
+
+    fn info_at(&self, x: f64, y: f64) -> Option<mm_ax::ElementInfo> {
+        mm_ax::info_at(x, y)
     }
 
     fn user_moved(&self) -> bool {
@@ -810,6 +900,21 @@ impl Desktop for PracticeDesktop {
         }
         self.state.lock().unwrap().mouse = (x, y);
         Ok(())
+    }
+
+    fn front_context(&self) -> crate::rules::FrontContext {
+        let s = self.state.lock().unwrap();
+        let (name, bundle) = if s.url.is_some() { ("Safari", "com.apple.Safari") } else { (s.app.as_str(), "com.apple.mail") };
+        crate::rules::FrontContext {
+            target: crate::rules::ProcInfo { name: name.into(), bundle_id: Some(bundle.into()), window: None },
+            url: s.url.clone(),
+            also_front: None,
+        }
+    }
+
+    fn element_info(&self, id: u32) -> Option<mm_ax::ElementInfo> {
+        let view = self.last.lock().unwrap().clone()?;
+        view.node(id).map(|n| mm_ax::ElementInfo { role: n.role.clone(), subrole: None, role_description: None, label: n.label.clone() })
     }
 
     fn label_at(&self, x: f64, y: f64) -> Option<String> {

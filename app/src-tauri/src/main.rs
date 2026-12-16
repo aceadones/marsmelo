@@ -21,6 +21,7 @@ use call::{call_expand, call_minimize, call_mute, call_pill_reset, call_pill_sav
 mod call;
 mod draw;
 mod island;
+mod trust;
 mod updates;
 
 struct AppState {
@@ -647,6 +648,10 @@ fn emitter(app: &AppHandle, scheduled: bool) -> mm_core::agent::Emit {
         island::on_event(&app, &e);
         match &e {
             Event::AskUser { .. } => notify(&app, scheduled, "Needs you".into()),
+            // Budget notices always reach you, even with the window in front.
+            Event::Budget { message, .. } => {
+                let _ = app.notification().builder().title("Marsmelo budget").body(message.clone()).show();
+            }
             Event::Confirm { needs_click: true, .. } => notify(&app, scheduled, "Needs you".into()),
             Event::Finished { status, summary, .. } => notify(
                 &app,
@@ -1530,6 +1535,16 @@ fn main() {
             speak_stop,
             speak_test,
             voices,
+            trust::rules_list,
+            trust::rules_set,
+            trust::rules_delete,
+            trust::rules_reset,
+            trust::installed_apps,
+            trust::privacy_report,
+            trust::privacy_clear,
+            trust::reset_memory,
+            trust::budget_status,
+            trust::budget_continue,
             updates::update_status,
             updates::update_skip,
             updates::update_launched,

@@ -4,6 +4,7 @@
 pub mod agent;
 pub mod background;
 pub mod bridge_tool;
+pub mod budget;
 pub mod call;
 pub mod connectors;
 pub mod desktop;
@@ -16,10 +17,13 @@ pub mod locate;
 pub mod looping;
 pub mod mcp_server;
 pub mod pill;
+pub mod privacy;
 pub mod prompt;
+pub mod rules;
 pub mod speech;
 pub mod skills;
 pub mod tools;
+pub mod webctx;
 
 use agent::{Agent, Emit, Inbox};
 use anyhow::{Result, anyhow, bail};
@@ -143,6 +147,10 @@ pub struct Settings {
     pub action_speed: island::Speed,
     /// Bring back the old cursor pill, countdown pill and minimised call pill instead of the Island.
     pub legacy_pills: bool,
+    /// Only talk to models on this Mac (Ollama, LM Studio). Anything else is refused.
+    pub local_only: bool,
+    /// Daily spend limit in US dollars. 0 means no limit.
+    pub daily_cap_usd: f64,
 }
 
 impl Settings {
@@ -229,8 +237,17 @@ impl Default for Settings {
             remote_can_use_connectors: false,
             action_speed: island::Speed::Balanced,
             legacy_pills: false,
+            local_only: false,
+            daily_cap_usd: 0.0,
         }
     }
+}
+
+/// Most characters of custom instructions that are kept and sent.
+pub const MAX_INSTRUCTIONS: usize = 2000;
+
+pub fn clip_instructions(s: &str) -> String {
+    s.chars().take(MAX_INSTRUCTIONS).collect()
 }
 
 const ACTIVE_CHAT_KEY: &str = "active_chat";
@@ -387,7 +404,10 @@ impl Runtime {
     }
 
     pub fn save_settings(&self, s: &Settings) -> Result<()> {
-        self.store.set_setting("settings", &serde_json::to_string(s)?)
+        let mut s = s.clone();
+        s.custom_instructions = clip_instructions(&s.custom_instructions);
+        s.daily_cap_usd = if s.daily_cap_usd.is_finite() { s.daily_cap_usd.clamp(0.0, 100_000.0) } else { 0.0 };
+        self.store.set_setting("settings", &serde_json::to_string(&s)?)
     }
 
     // ------------------------------------------------------------ secrets
@@ -429,7 +449,7 @@ impl Runtime {
                 (Arc::new(OpenAiCompat::new(&s.base_url, k, s.endpoint_label())), s.brain_model.clone())
             }
             Some(k) => (Arc::new(OpenAiCompat::openrouter(k)), s.brain_model.clone()),
-            None if s.provider == "openai-compatible" && s.base_url.contains("localhost") => {
+            None if s.provider == "openai-compatible" && privacy::is_local_url(&s.base_url) => {
                 (Arc::new(OpenAiCompat::new(&s.base_url, "", s.endpoint_label())), s.brain_model.clone())
             }
             None => (Arc::new(MockBrain), "offline-demo".into()),
@@ -593,6 +613,8 @@ impl Runtime {
         let inbox = reservation.inbox.clone();
         let run_id = self.store.start_run(chat_id, task, &brain.name(), &model)?;
         let _ = self.store.set_run_origin(run_id, origin.as_str());
+        // Every request is logged by kind, and Local only is enforced here, for every path that talks to the model.
+        let brain = privacy::AuditedBrain::wrap(brain, self.store.clone(), Some(run_id), privacy::endpoint_of(&settings, &model), settings.local_only);
         if let Some(a) = self.active.lock().unwrap().as_mut() {
             a.run_id = run_id;
             a.chat_id = chat_id;
@@ -678,6 +700,7 @@ impl Runtime {
             let meta = serde_json::json!({"run_id": run_id, "status": out.status, "steps": out.steps, "cost_usd": out.usage.cost_usd, "ms": ms});
             let _ = self.store.add_message(c, "assistant", &out.summary, Some(&meta));
         }
+        self.budget_check(0.0, &emit);
         emit(Event::Finished { run_id, status: out.status, summary: out.summary.clone(), steps: out.steps, cost_usd: out.usage.cost_usd, ms });
         Ok(out)
     }

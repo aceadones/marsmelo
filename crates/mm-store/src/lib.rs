@@ -11,8 +11,10 @@ use std::sync::{Arc, Mutex, MutexGuard};
 mod memory;
 pub mod schedule;
 mod text;
+mod trust;
 
 pub use schedule::Spec;
+pub use trust::{AppRule, ModelRequest};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Chat {
@@ -245,6 +247,7 @@ impl Store {
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
         conn.pragma_update(None, "foreign_keys", true)?;
         migrate(&mut conn)?;
+        trust::ensure(&conn)?;
         Ok(Store { conn: Arc::new(Mutex::new(conn)) })
     }
 

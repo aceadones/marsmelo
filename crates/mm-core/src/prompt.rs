@@ -85,7 +85,7 @@ Start your first reply with set_title: 2 to 4 words naming the task (\"Email to 
         ));
     }
     if !p.custom_instructions.trim().is_empty() {
-        s.push_str(&format!("\nThe person's own instructions:\n{}\n", p.custom_instructions.trim()));
+        s.push_str(&format!("\nThe person's own instructions:\n{}\n", crate::clip_instructions(p.custom_instructions.trim())));
     }
     s
 }

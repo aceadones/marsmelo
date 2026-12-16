@@ -114,13 +114,14 @@ async function renderMain(){
   const tok=++S.tok;setTitle();clearInterval(pollT);if(S.page!=='settings'&&window.MMConnect)MMConnect.reset();
   view.style.overflow=(S.page==='home'&&hasThread())?'hidden':'';
   view.scrollTop=0;
-  const fn={home:pHome,routines:pRoutines,memory:pMemory,connectors:pConnectors,bots:pBots,usage:pUsage,settings:pSettings}[S.page];
+  const fn={home:pHome,routines:pRoutines,memory:pMemory,connectors:pConnectors,bots:pBots,usage:pUsage,settings:pSettings}[S.page]||MMX.pages[S.page];
   const html=await fn(tok);
   if(tok!==S.tok||html==null)return;
   if(typeof html==='string')view.innerHTML=html;
   const after=AFTER[S.page];if(after)after(tok);
 }
 const AFTER={};
+const MMX=window.MMX={pages:{}};
 const hasThread=()=>S.chatId!=null||S.msgs.length>0||!!S.R;
 
 /* ---------- composer ---------- */
@@ -477,6 +478,7 @@ async function pUsage(){
   const spend=['today','week','month'].map(k=>{const m=M[k]||{};return `<div class="card pad stat"><span>${cap(k==='today'?'Today':k==='week'?'This week':'This month')}</span><b>${money(m.cost_usd)}</b><span>${m.runs||0} run${m.runs===1?'':'s'} · ${nf(m.tokens_in)} in / ${nf(m.tokens_out)} out</span></div>`;}).join('');
   const orBox=O?`<div class="card pad"><div style="display:flex;justify-content:space-between;align-items:baseline"><b style="font-weight:500">OpenRouter credit ${O.label?`<span style="color:var(--text-3);font-weight:400">· ${esc(O.label)}</span>`:''}</b><span style="font-size:20px;font-weight:600;letter-spacing:-.02em">${O.limit_remaining!=null?money(O.limit_remaining)+' left':O.limit==null?'No limit':''}</span></div>${O.limit?`<div class="bar-track" style="margin-top:10px"><i style="width:${Math.min(100,(O.usage||0)/O.limit*100)}%"></i></div>`:''}<div style="margin-top:8px;color:var(--text-3);font-size:12.5px">Used ${money(O.usage)}${O.limit?' of '+money(O.limit):''}</div></div>`:'';
   return `<div class="page"><div style="display:flex;align-items:center;gap:12px"><h1 style="flex:1">Usage</h1><button class="btn sm" data-act="usage-refresh">${ic('refresh')}Refresh</button></div><p class="sub">Your limits and spend, in one place.</p>
+  <div id="budget-slot"></div>
   <h2>Limits</h2>${wins?`<div class="grid g2">${wins}</div>`:`<div class="card"><div class="empty">${ic('chart')}<b>No limit data yet</b>Limits appear once Claude Code or Codex has been used on this Mac.</div></div>`}
   <h2>Marsmelo spend</h2><div class="grid g3">${spend}</div>
   ${orBox?`<h2>Credit</h2>${orBox}`:''}
@@ -542,7 +544,7 @@ async function pSettings(){
     ${row('Learn from tasks','Remember facts and routines after tasks finish.',sw('learn',s.learn))}
     ${row('Max rounds','Upper limit of think-and-act cycles per task.',`<input class="input" type="number" min="1" max="200" data-s="max_rounds" data-num="1" value="${s.max_rounds}" style="width:84px">`)}
   </div>
-  <h2>Instructions</h2><div class="card pad"><textarea class="textarea" data-s="custom_instructions" placeholder="Anything Marsmelo should always keep in mind — tone, apps you prefer, things to avoid.">${esc(s.custom_instructions)}</textarea></div>
+  <h2>Instructions</h2><div class="card pad"><textarea class="textarea" data-s="custom_instructions" maxlength="2000" placeholder="Anything Marsmelo should always keep in mind — tone, apps you prefer, things to avoid.">${esc(s.custom_instructions)}</textarea><div class="ins-foot"><span class="ins-count" id="ins-count">${(s.custom_instructions||'').length} / 2000</span><span style="flex:1"></span><button class="btn sm" data-act="tr-reset-memory">${ic('trash')}Reset memory</button></div></div>
   <h2>Phone</h2><div class="card rows" id="phone">
     ${row('Control from your phone','Send tasks, approve risky actions and watch progress from your phone. Everything is encrypted end to end.',sw('remote_enabled',s.remote_enabled))}
     ${s.remote_enabled?`<div class="row"><div class="lbl"><b>Connection</b><small id="rm-txt">Checking…</small></div><span class="dot" id="rm-dot"></span></div>
@@ -827,6 +829,7 @@ window.addEventListener('focus',()=>{if(S.page==='settings')return;refreshState(
 
 /* ---------- boot ---------- */
 listen('mm',e=>onMM(e.payload||{}));
+Object.assign(MMX,{S,PAGES,TITLES,AFTER,inv,ERR,toast,modal,closeModal,esc,ic,money,nf,ago,sw,seg,row,setSetting,renderNav,renderMain,refreshState,view});
 listen('mm-error',e=>{toast(errText(e.payload),'err');if(S.R&&!S.R.fin){S.R.lines.push({k:'note',text:errText(e.payload)});paintRun();}});
 listen('settings',e=>{S.settings=e.payload;applyTheme();updateFoot();});
 (async()=>{
