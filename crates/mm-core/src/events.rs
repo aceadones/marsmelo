@@ -27,6 +27,12 @@ pub enum Event {
     Learned { skill: String },
     Delegate { agent: String, text: String },
     Usage { tokens_in: u64, tokens_out: u64, cost_usd: f64 },
+    /// The 2-4 word task title for the Island (set by the model; the UI falls back to the first words).
+    Title { text: String },
+    /// Screen text tried to give orders and was read as content only.
+    Ignored { reason: String },
+    /// The speed dial moved ("faster"): deliberate | balanced | fast.
+    Speed { speed: String },
     Finished { run_id: i64, status: RunStatus, summary: String, steps: u32, cost_usd: f64, ms: u64 },
 }
 

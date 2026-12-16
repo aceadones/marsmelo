@@ -8,6 +8,7 @@ pub mod connectors;
 pub mod desktop;
 pub mod events;
 pub mod instant;
+pub mod island;
 pub mod locate;
 pub mod mcp_server;
 pub mod pill;
@@ -122,6 +123,10 @@ pub struct Settings {
     /// Handle simple requests ("open Spotify", "new tab", "scroll down") on this Mac
     /// in about a millisecond, with no AI call. Anything else goes to the model.
     pub instant_commands: bool,
+    /// How deliberately Marsmelo acts: glide, pause between steps, countdown.
+    pub action_speed: island::Speed,
+    /// Bring back the old cursor pill, countdown pill and minimised call pill instead of the Island.
+    pub legacy_pills: bool,
 }
 
 impl Settings {
@@ -201,6 +206,8 @@ impl Default for Settings {
             auto_check_updates: true,
             update_channel: Channel::Stable,
             instant_commands: true,
+            action_speed: island::Speed::Balanced,
+            legacy_pills: false,
         }
     }
 }
@@ -457,6 +464,10 @@ impl Runtime {
             bail!("empty task");
         }
         let settings = overrides.unwrap_or_else(|| self.settings());
+        // "faster" / "slow down" / "speed fast": the speed dial, no model.
+        if let Some(cmd) = island::parse_speed_command(task) {
+            return self.run_speed_command(reservation, cmd, task, chat_id, emit).await;
+        }
         // Simple requests run locally with no model call at all.
         if settings.instant_commands
             && let Some(plan) = self.plan_instant(task).await

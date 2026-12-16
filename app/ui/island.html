@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Marsmelo Island</title>
+<link rel="stylesheet" href="island.css">
+</head>
+<body>
+<div class="cap" id="cap" data-s="idle" role="status" aria-live="polite">
+  <span class="grip" id="grip" data-tauri-drag-region title="Drag to move along the top. Double-click to put it back."><i></i><i></i><i></i><i></i><i></i><i></i></span>
+  <span class="orb-wrap" data-tauri-drag-region>
+    <svg class="ring" viewBox="0 0 40 40" aria-hidden="true"><circle class="bg" cx="20" cy="20" r="19"/><circle class="fg" cx="20" cy="20" r="19"/></svg>
+    <span class="orb" id="orb"></span>
+    <svg class="tick" viewBox="0 0 40 40" aria-hidden="true"><circle cx="20" cy="20" r="15"/><path d="M13.5 20.5l4.8 4.8 8.4-9.6"/></svg>
+  </span>
+  <span class="txt" id="txt" data-tauri-drag-region><span class="w" id="word">Working</span><span class="t" id="title"></span></span>
+  <span class="q" id="q" hidden title="Requests waiting for their turn"></span>
+  <button class="chip" id="chip" title="Speed: how deliberately Marsmelo acts. Click to change." hidden>Balanced</button>
+  <span class="btns" id="btns" hidden><button class="b" id="cancel">Cancel</button><button class="b go" id="now">Now</button></span>
+  <button class="b" id="stop" title="Stop (or press Esc twice in the bar)" hidden><svg viewBox="0 0 12 12"><rect x="1.5" y="1.5" width="9" height="9" rx="2"/></svg>Stop</button>
+</div>
+<script>if(!window.__TAURI__)document.write('<script src="dev-mock.js"><\/script>')</script>
+<script src="island.js"></script>
+</body>
+</html>
