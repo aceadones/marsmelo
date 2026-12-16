@@ -93,6 +93,7 @@ const B: &str = "Browser";
 const P: &str = "Page";
 const E: &str = "Editing";
 const S: &str = "Media & system";
+const D: &str = "Drawings";
 
 const NOTCH: i32 = 80;
 const SCROLL: i32 = 5 * NOTCH;
@@ -107,7 +108,7 @@ pub static COMMANDS: &[Cmd] = &[
     c("zoom_window", W, &["zoom window", "{maximize|expand|enlarge} [window]", "make window {bigger|larger}", "zoom the window"], "Zooming the window", &[Sys("zoom_window")]),
     c("next_window", W, &["{next|other|switch} window", "{switch|cycle} windows", "cycle through windows", "next window of app"], "Next window", &[Key("cmd+`")]),
     c("prev_window", W, &["{previous|prior|last} window"], "Previous window", &[Key("cmd+shift+`")]),
-    c("show_desktop", W, &["show desktop", "{|go to |reveal |open }desktop", "hide all windows", "clear the screen", "show the desktop"], "Showing the desktop", &[Key("f11")]),
+    c("show_desktop", W, &["show desktop", "{|go to |reveal |open }desktop", "hide all windows", "show the desktop"], "Showing the desktop", &[Key("f11")]),
     c("mission_control", W, &["{|open |show |launch |start }mission control", "show all windows", "all windows", "window overview", "overview", "show windows", "spaces"], "Opening Mission Control", &[Key("ctrl+up")]),
     c("app_expose", W, &["app expose", "app exposé", "expose", "show app windows", "windows of this app", "all windows of app"], "Showing this app's windows", &[Key("ctrl+down")]),
     c("switch_app", W, &["{next|switch|previous|last|other} app", "switch apps", "go back to previous app", "switch back", "alt tab", "cmd tab"], "Switching apps", &[Key("cmd+tab")]),
@@ -121,6 +122,14 @@ pub static COMMANDS: &[Cmd] = &[
     c("emoji", S, &["emoji", "emojis", "{open|show} emoji [picker|keyboard]", "emoji picker", "emoji keyboard"], "Opening the emoji picker", &[Key("ctrl+cmd+space")]),
     c("spotlight", S, &["spotlight", "{open|show|start|launch|use} spotlight", "spotlight search"], "Opening Spotlight", &[Key("cmd+space")]),
     c("app_settings", W, &["app {settings|preferences}", "open app {settings|preferences}", "{settings|preferences} for app"], "Opening the app's settings", &[Key("cmd+,")]),
+    // ---------------------------------------------------------------- drawings on the screen (Marsmelo's own bubbles, circles, arrows)
+    c("draw_clear", D, &["clear [the] {screen|drawings|bubbles|circles|arrows|labels|overlay}", "{remove|hide|dismiss|erase|wipe|get rid of} [all|the] {drawings|bubbles|circles|arrows|labels|overlay|notes}", "clean [up ]the screen"], "Clearing the drawings", &[Sys("draw_clear")]),
+    c("draw_bigger", D, &["{bigger|larger}", "make [it|them|the bubbles|the bubble] {bigger|larger}", "{bigger|larger} {bubble|bubbles|circles|drawings}", "increase bubble size"], "Making the drawings bigger", &[Sys("draw_bigger")]).again(),
+    c("draw_smaller", D, &["smaller", "make [it|them|the bubbles|the bubble] smaller", "smaller {bubble|bubbles|circles|drawings}", "decrease bubble size"], "Making the drawings smaller", &[Sys("draw_smaller")]).again(),
+    c("draw_red", D, &["make [it|them|the bubbles|the bubble|the circle|the arrow] red", "{red|red bubbles|red bubble}"], "Making the drawings red", &[Sys("draw_color:red")]),
+    c("draw_blue", D, &["make [it|them|the bubbles|the bubble|the circle|the arrow] blue", "{blue|blue bubbles|blue bubble}"], "Making the drawings blue", &[Sys("draw_color:blue")]),
+    c("draw_green", D, &["make [it|them|the bubbles|the bubble|the circle|the arrow] green", "{green|green bubbles|green bubble}"], "Making the drawings green", &[Sys("draw_color:green")]),
+    c("draw_orange", D, &["make [it|them|the bubbles|the bubble|the circle|the arrow] orange", "{orange|orange bubbles|orange bubble}"], "Making the drawings orange", &[Sys("draw_color:orange")]),
     // ---------------------------------------------------------------- browser and tabs
     c("new_tab", B, &["[open ]new tab", "{open|create|make|start} tab", "tab new", "new browser tab"], "Opening a new tab", &[Key("cmd+t")]),
     c("close_tab", B, &["close tab", "close current tab", "shut tab"], "Closing the tab", &[Key("cmd+w")]),
@@ -143,8 +152,8 @@ pub static COMMANDS: &[Cmd] = &[
     c("print", E, &["print", "print {page|document|file}", "open print"], "Opening Print", &[Key("cmd+p")]),
     c("save", E, &["save", "save {file|document|work|changes}"], "Saving", &[Key("cmd+s")]),
     c("open_file", E, &["open file", "open document", "open a file", "open open dialog"], "Opening the file picker", &[Key("cmd+o")]),
-    c("zoom_in", B, &["zoom in", "{make|get} {text|page|it|things|everything} {bigger|larger}", "{bigger|larger} [text]", "enlarge text", "increase zoom", "zoom bigger", "zoom more", "make bigger"], "Zooming in", &[Key("cmd+=")]).again(),
-    c("zoom_out", B, &["zoom out", "{make|get} {text|page|it|things|everything} {smaller|tinier}", "smaller [text]", "shrink text", "decrease zoom", "zoom smaller", "zoom less", "make smaller"], "Zooming out", &[Key("cmd+-")]).again(),
+    c("zoom_in", B, &["zoom in", "{make|get} {text|page|things|everything} {bigger|larger}", "{bigger|larger} text", "enlarge text", "increase zoom", "zoom bigger", "zoom more"], "Zooming in", &[Key("cmd+=")]).again(),
+    c("zoom_out", B, &["zoom out", "{make|get} {text|page|things|everything} {smaller|tinier}", "smaller text", "shrink text", "decrease zoom", "zoom smaller", "zoom less"], "Zooming out", &[Key("cmd+-")]).again(),
     c("zoom_reset", B, &["{reset|actual|normal|default|original} {zoom|size}", "zoom reset", "zoom {normal|default|100}", "default zoom"], "Resetting the zoom", &[Key("cmd+0")]),
     // ---------------------------------------------------------------- page
     c("scroll_down", P, &["scroll", "scroll down", "scroll [page ]down", "{go|move|keep going|keep scrolling} down", "down", "scroll down page"], "Scrolling down", &[Scroll(0, -SCROLL)]).again(),

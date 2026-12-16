@@ -7,6 +7,7 @@ pub mod bridge_tool;
 pub mod call;
 pub mod connectors;
 pub mod desktop;
+pub mod draw;
 pub mod events;
 pub mod instant;
 pub mod locate;
@@ -502,7 +503,8 @@ impl Runtime {
             tool_specs.extend(self.connectors.tool_specs().await);
             self.connectors.names().await
         };
-        let system = prompt::system_prompt(&prompt::PromptParts {
+        let intent = draw::detect_intent(task);
+        let system_base = prompt::system_prompt(&prompt::PromptParts {
             user_facts: &facts,
             notes: &notes,
             recipes: &recipes,
@@ -512,8 +514,11 @@ impl Runtime {
             practice: settings.practice,
             mode: settings.mode,
         });
+        let system = format!("{system_base}{}", draw::prompt_note(intent));
 
         let agent = Agent::new(self.clone(), desktop, brain.clone(), model.clone(), settings.clone(), inbox, emit.clone(), run_id, tool_specs.iter().map(|t| t.name.clone()));
+        agent.set_intent(intent);
+        emit(Event::ModeIntent { intent: intent.unwrap_or(draw::ModeIntent::Do).as_str().into(), source: if intent.is_some() { "rule" } else { "default" }.into() });
         let mut out = agent.run(task, tool_specs, system, history).await;
 
         if out.status == RunStatus::Done {

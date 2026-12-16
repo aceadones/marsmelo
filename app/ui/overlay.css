@@ -1,0 +1,44 @@
+/* Drawing layer of the overlay: bubbles, circles, arrows, labels, highlights.
+   Sky-blue glass: white 78% + blur, navy text, accent strokes. The layer is
+   click-through; only each shape's small x takes the mouse (see overlay.js). */
+#draw{position:fixed;inset:0;pointer-events:none;z-index:5;--ds:1;--c:#1f63e0}
+#dsvg{position:absolute;inset:0;width:100%;height:100%;overflow:visible;pointer-events:none}
+.dsh{fill:none;stroke-linecap:round;stroke-linejoin:round}
+.dsh.halo{stroke:rgba(255,255,255,.7);stroke-width:calc(6.5px*var(--ds))}
+.dsh.ink{stroke-width:calc(3px*var(--ds))}
+.dsh.dash{stroke-dasharray:1;stroke-dashoffset:1;animation:ddraw .46s cubic-bezier(.3,.7,.2,1) both}
+.dsh.dash.arrowhead{animation:dfade .2s .34s ease-out both}
+.dsh.hlt{fill-opacity:.13;stroke-width:2px;animation:dfade .24s ease-out both}
+.dgroup{transform-box:fill-box;transform-origin:center;animation:dspring .34s cubic-bezier(.2,.9,.2,1.25) both}
+.dgroup.still,.dgroup.still *{animation:none!important;stroke-dashoffset:0!important}
+.dgroup.out,.dbox.out,.dx.out{opacity:0;transition:opacity .26s ease,transform .26s ease;transform:scale(.96)}
+.dgroup.out{transform-origin:center}
+@keyframes ddraw{to{stroke-dashoffset:0}}
+@keyframes dfade{from{opacity:0}to{opacity:1}}
+@keyframes dspring{from{opacity:0;transform:scale(.82)}to{opacity:1;transform:scale(1)}}
+@keyframes dpop{from{opacity:0;transform:scale(.6) translateY(6px)}to{opacity:1;transform:none}}
+
+.dbox{position:absolute;left:0;top:0;max-width:calc(300px*var(--ds));box-sizing:border-box;
+  padding:calc(9px*var(--ds)) calc(14px*var(--ds)) calc(10px*var(--ds));
+  font:550 calc(13.5px*var(--ds))/1.35 -apple-system,"SF Pro Text",system-ui,sans-serif;letter-spacing:-.005em;color:#0b2350;
+  background:rgba(255,255,255,.78);-webkit-backdrop-filter:blur(18px) saturate(1.5);backdrop-filter:blur(18px) saturate(1.5);
+  border-radius:14px;border:1.5px solid color-mix(in srgb,var(--c) 42%,#fff);
+  box-shadow:inset 0 0 0 1px rgba(255,255,255,.75),0 10px 30px -10px rgba(11,35,80,.35);
+  transform-origin:var(--ox,50%) var(--oy,0%);animation:dpop .3s cubic-bezier(.2,.9,.2,1.2) both;
+  user-select:none;-webkit-user-select:none}
+.dbox.label{border-radius:999px;padding:calc(5px*var(--ds)) calc(14px*var(--ds)) calc(6px*var(--ds));font-size:calc(12.5px*var(--ds));white-space:nowrap}
+.dbox.still{animation:none}
+.dbox .dtx{padding-right:calc(10px*var(--ds));overflow-wrap:anywhere}
+.dbox.label .dtx{padding-right:calc(8px*var(--ds))}
+.dtail{position:absolute;width:11px;height:11px;background:inherit;border:inherit;border-right:0;border-bottom:0;
+  -webkit-backdrop-filter:inherit;backdrop-filter:inherit;box-sizing:border-box}
+.dtail.up{top:-6.5px;left:var(--tx,18px);transform:rotate(45deg)}
+.dtail.down{bottom:-6.5px;left:var(--tx,18px);transform:rotate(225deg)}
+
+.dx{position:absolute;width:20px;height:20px;margin:0;padding:0;border:1px solid rgba(255,255,255,.9);border-radius:50%;
+  background:rgba(255,255,255,.92);color:#0b2350;font:600 13px/17px -apple-system,system-ui,sans-serif;text-align:center;cursor:pointer;
+  box-shadow:0 3px 10px -3px rgba(11,35,80,.45);pointer-events:auto;opacity:.82;transition:opacity .15s,transform .15s,background .15s}
+.dx:hover{opacity:1;transform:scale(1.12);background:#fff;color:var(--c)}
+.dbox .dx{top:-9px;right:-9px}
+.dx.free{position:absolute}
+@media (prefers-reduced-motion:reduce){.dgroup,.dbox,.dsh.dash,.dsh.hlt{animation:none!important;stroke-dashoffset:0!important}.dsh.dash{stroke-dashoffset:0}}

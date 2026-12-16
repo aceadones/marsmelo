@@ -28,6 +28,14 @@ pub enum Event {
     Learned { skill: String },
     Delegate { agent: String, text: String },
     Usage { tokens_in: u64, tokens_out: u64, cost_usd: f64 },
+    /// A shape for the overlay's drawing layer (see `draw::Shape`).
+    Draw { shape: serde_json::Value },
+    /// Remove one drawing by id, or all of them.
+    DrawClear { id: Option<String> },
+    /// Restyle the drawings on screen and the ones that come next.
+    DrawStyle { scale: Option<f64>, color: Option<String> },
+    /// This task is `show` (point at things, click nothing) or `do`.
+    ModeIntent { intent: String, source: String },
     Finished { run_id: i64, status: RunStatus, summary: String, steps: u32, cost_usd: f64, ms: u64 },
 }
 
