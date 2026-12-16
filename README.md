@@ -63,7 +63,7 @@ everything else is read from the front window, planned by a fast model and done 
 <td valign="top" align="center">
 <img src="assets/readme/icon-voice.svg" width="52" alt=""><br>
 <b>Talk or type</b><br>
-<sub>Click the mic or hold <kbd>⌥⇧Space</kbd> anywhere. Speech is transcribed on your Mac; audio never leaves it.</sub>
+<sub>Click the mic or hold <kbd>⌥⇧Space</kbd> anywhere, or start a <b>call</b> and just keep talking. Speech is transcribed on your Mac; audio never leaves it.</sub>
 </td>
 <td valign="top" align="center">
 <img src="assets/readme/icon-speak.svg" width="52" alt=""><br>
@@ -239,7 +239,29 @@ MarsMelo also **talks back**: short spoken replies in the Mac's own on-device vo
 It is on when you asked by voice, and you can set it to always or never in Settings. <kbd>Esc</kbd> or the
 talk shortcut silences it. Try a voice with `marsmelo say "hello" --voice <name>`.
 
+### Call mode
+
+Start a **call** (the call button, or <kbd>⌥⇧C</kbd>) and keep talking: MarsMelo listens, acts on each
+sentence when you pause, and keeps listening while it works, so you can add something or say "stop".
+It mutes itself while it speaks so it never hears itself, and "end call" hangs up. If you click away, the
+bar shrinks to a small floating pill at the bottom right showing what it is doing, with **Mute** and
+**End**; drag it by the six dots, click it to open the bar again. If Microphone or Speech Recognition is
+off, the app tells you which System Settings page to open.
+
+Everything you say, by voice, in the bar or in the window, continues **one conversation**. A new one starts
+when you press New, or after 6 hours idle.
+
 ## Models
+
+### Connect a model
+
+Paste a key from OpenRouter, DeepSeek, OpenAI, Gemini or a local server (Settings → Connect a model, or
+`marsmelo connect`). MarsMelo works out the provider, lists the models your key can use, recommends one
+(OpenRouter is the suggested route), shows an estimated cost per task and per hour, and can run a quick
+speed test (about $0.001, only when you click). If the model in your settings is not on your key, it
+picks the best one for you and tells you. Anthropic keys are not supported directly; use OpenRouter.
+
+### Measured speeds
 
 Practice email task; `marsmelo bench`, 1 s safety countdown, mean of 3 runs, 16 Dec 2026.
 
