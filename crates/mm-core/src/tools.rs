@@ -79,10 +79,15 @@ pub fn risk(tool: &str, args: &Value, label: Option<&str>) -> Option<String> {
                 Some("This shortcut deletes".into())
             } else if is("cmd+q") {
                 Some("This quits the app".into())
+            } else if is("ctrl+cmd+q") {
+                Some("This locks your Mac".into())
+            } else if is("shift+cmd+q") {
+                Some("This logs you out".into())
             } else {
                 None
             }
         }
+        "quit_app" => Some(format!("This quits {}", args["name"].as_str().unwrap_or("the app"))),
         "delegate" if args["agent"].is_string() => Some("This hands the task to a coding agent on your Mac".into()),
         _ => None,
     }

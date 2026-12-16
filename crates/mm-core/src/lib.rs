@@ -5,6 +5,7 @@ pub mod agent;
 pub mod connectors;
 pub mod desktop;
 pub mod events;
+pub mod instant;
 pub mod locate;
 pub mod mcp_server;
 pub mod prompt;
@@ -66,6 +67,9 @@ pub struct Settings {
     pub notify: bool,
     /// After the first round, send the model only what changed on screen.
     pub screen_diff: bool,
+    /// Handle simple requests ("open Spotify", "new tab", "scroll down") on this Mac
+    /// in about a millisecond, with no AI call. Anything else goes to the model.
+    pub instant_commands: bool,
 }
 
 impl Default for Settings {
@@ -96,6 +100,7 @@ impl Default for Settings {
             onboarded: false,
             notify: true,
             screen_diff: true,
+            instant_commands: true,
         }
     }
 }
@@ -129,6 +134,7 @@ pub struct Runtime {
     practice_desktop: Arc<PracticeDesktop>,
     mac_desktop: Arc<MacDesktop>,
     env_key: Option<String>,
+    instant: Mutex<instant::InstantState>,
 }
 
 /// ~/Library/Application Support/Marsmelo
@@ -154,6 +160,7 @@ impl Runtime {
             practice_desktop: Arc::new(PracticeDesktop::default()),
             mac_desktop: Arc::new(MacDesktop::default()),
             env_key: std::env::var("OPENROUTER_API_KEY").ok().filter(|k| !k.trim().is_empty()),
+            instant: Default::default(),
         }))
     }
 
@@ -167,6 +174,7 @@ impl Runtime {
             practice_desktop: Arc::new(PracticeDesktop::default()),
             mac_desktop: Arc::new(MacDesktop::default()),
             env_key: None,
+            instant: Default::default(),
         }))
     }
 
@@ -328,6 +336,12 @@ impl Runtime {
             bail!("empty task");
         }
         let settings = overrides.unwrap_or_else(|| self.settings());
+        // Simple requests run locally with no model call at all.
+        if settings.instant_commands
+            && let Some(plan) = self.plan_instant(task).await
+        {
+            return self.run_instant(reservation, plan, task, chat_id, emit, settings).await;
+        }
         let (brain, model) = self.brain(&settings);
         let desktop = self.desktop(&settings);
         let inbox = reservation.inbox.clone();

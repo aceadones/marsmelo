@@ -11,6 +11,7 @@ anyhow = "1.0.105"
 mm-ax = { version = "0.1.0", path = "../mm-ax" }
 mm-core = { version = "0.1.0", path = "../mm-core" }
 mm-input = { version = "0.1.0", path = "../mm-input" }
+mm-instant = { version = "0.1.0", path = "../mm-instant" }
 mm-mcp = { version = "0.1.0", path = "../mm-mcp" }
 mm-models = { version = "0.1.0", path = "../mm-models" }
 serde_json = "1.0.157"

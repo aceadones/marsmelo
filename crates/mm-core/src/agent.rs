@@ -48,7 +48,7 @@ impl Inbox {
         self.stopped.load(Ordering::SeqCst)
     }
     /// Wait for the countdown; true = go ahead.
-    async fn countdown(&self, id: u32, secs: u32, needs_ok: bool) -> bool {
+    pub(crate) async fn countdown(&self, id: u32, secs: u32, needs_ok: bool) -> bool {
         let deadline = Instant::now() + Duration::from_secs(secs as u64);
         loop {
             if self.stopped() {

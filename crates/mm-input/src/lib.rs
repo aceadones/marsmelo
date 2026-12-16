@@ -3,6 +3,8 @@
 //! Every event Marsmelo posts is tagged with a marker in the event's user-data
 //! field, so takeover detection can tell Marsmelo's moves from the person's.
 
+pub mod system;
+
 use anyhow::{Result, anyhow};
 use core_graphics::event::{
     CGEvent, CGEventFlags, CGEventTapLocation, CGEventType, CGMouseButton, EventField, ScrollEventUnit,
