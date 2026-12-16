@@ -333,3 +333,49 @@ kbd{font:11px var(--font);color:var(--text-3);letter-spacing:.04em}
 .bots-cta{margin:34px auto 0;display:flex;flex-direction:column;align-items:center;gap:12px;color:var(--text-2)}
 @media (max-width:760px){.bots-grid{grid-template-columns:1fr}}
 @media (prefers-reduced-motion:reduce){.bots-sky .cl,.bots-mark,.rows>.row.flash{animation:none}}
+
+/* ---------- connect a model ---------- */
+.cm{display:flex;flex-direction:column;gap:12px}
+.cm .sp{flex:1}.cm .dim{color:var(--text-3)}
+.cm-head b{font-size:15px;font-weight:600;letter-spacing:-.01em;display:block}
+.cm-head small{display:block;color:var(--text-2);margin-top:2px;font-size:12.5px}
+.cm-cur{font-size:12.5px;color:var(--text-2);padding:7px 12px;border-radius:9px;background:var(--surface-2);border:1px solid var(--border)}
+.cm-chips{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+.cm-ob .cm-chips{grid-template-columns:repeat(2,1fr)}
+.cm-chip{display:flex;flex-direction:column;gap:1px;text-align:left;padding:9px 12px;border-radius:11px;background:var(--surface);border:1px solid var(--border);transition:var(--t)}
+.cm-chip:hover{border-color:var(--border-strong);background:var(--surface-2)}
+.cm-chip.on{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent) inset;background:var(--surface-2)}
+.cm-chip .t{font-weight:500;color:var(--text);display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+.cm-chip small{color:var(--text-3);font-size:11.5px}
+.cm-star{font-style:normal;font-size:10.5px;font-weight:600;padding:1px 7px;border-radius:99px;background:var(--accent);color:var(--accent-fg);white-space:nowrap}
+.cm-inputs{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.cm-inputs .input{flex:1;min-width:180px}
+.cm-help{font-size:12px;color:var(--text-3);margin-top:-4px}
+.cm-err{padding:10px 14px;border-radius:10px;border:1px solid var(--border-strong);color:var(--bad);background:var(--surface-2);font-size:12.5px;user-select:text;-webkit-user-select:text}
+.cm-res{display:flex;flex-direction:column;gap:10px}
+.cm-det{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--text)}
+.cm-ok{color:var(--ok);font-weight:700}
+.cm-note{font-size:12.5px;color:var(--text-2);padding:8px 12px;border-radius:9px;background:var(--surface-2);border:1px solid var(--border)}
+.cm-note.warn{color:var(--warn)}
+.cm-rec{border:1px solid var(--border-strong);border-radius:13px;padding:13px 15px;display:flex;flex-direction:column;gap:7px;background:var(--surface-2)}
+.cm-rec-h{display:flex;align-items:center;gap:9px}
+.cm-rec-h b{font-weight:600;color:var(--text)}.cm-rec-h .sp{flex:1}
+.cm-why{color:var(--text-2);font-size:12.5px}
+.cm-cost{font-size:12.5px;color:var(--text);font-variant-numeric:tabular-nums}
+.cm-speedbar{display:flex;align-items:center;gap:10px;font-size:12px;margin-top:2px}
+.cm-ask{font-size:12.5px;color:var(--text-2);padding:10px 12px;border-radius:10px;border:1px dashed var(--border-strong);background:var(--surface)}
+.cm-ask-b{display:flex;gap:8px;margin-top:8px}
+.cm-speed{margin-top:2px;background:var(--surface);border:1px solid var(--border);border-radius:10px;overflow:hidden}
+.cm-speed td.bd{display:flex;gap:5px;justify-content:flex-end;border-top:1px solid var(--border)}
+.cm-speed td.err{color:var(--bad);font-size:12px}
+.cm-speed tr.bad td{color:var(--text-3)}
+.cm-list{max-height:270px;overflow-y:auto;border:1px solid var(--border);border-radius:12px;padding:4px;background:var(--surface)}
+.cm-list .model-row .cm-px{min-width:96px;text-align:right;font-size:11.5px;color:var(--text-3);white-space:nowrap;font-variant-numeric:tabular-nums}
+.cm-list .model-row .cm-ct{font-size:11.5px;color:var(--text-2);white-space:nowrap;min-width:84px;text-align:right;font-variant-numeric:tabular-nums}
+.cm-foot{display:flex;align-items:center;gap:10px;font-size:12.5px}
+.page h2.sub-h{margin-top:18px}
+.cm-speed td,.cm-speed th{white-space:nowrap}
+.cm-speed td.bd{display:table-cell;text-align:right}
+.cm-speed td.bd .badge{margin-left:5px}
+.cm-ob .cm-head{display:none}
+.cm-list .model-row .nm small.warn{color:var(--warn);white-space:normal}

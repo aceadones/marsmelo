@@ -6,7 +6,9 @@
 //! * [`decide`]: OpenRouter's Decisions API, for cheap yes/no checks.
 //! * [`MockBrain`]: an offline planner for demos and tests (no key needed).
 
+pub mod connect;
 pub mod mock;
+pub mod recommend;
 mod sse;
 
 use anyhow::{Context, Result, anyhow, bail};

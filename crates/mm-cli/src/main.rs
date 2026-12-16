@@ -25,7 +25,8 @@ USAGE:
   marsmelo say \"<text>\" [--voice <name>] [--rate 1.0]          Speak a line with the Mac's own voice (test)
   marsmelo mcp                                                 Serve Marsmelo's tools over MCP (stdio)
   marsmelo bench [--models a,b] [--runs N] [--task \"...\"]      Time models on the practice email task
-  marsmelo models [filter]                                     OpenRouter models with tool calling
+  marsmelo connect [--key K] [--base-url U] [--speed] [--save]  Paste any API key: find the provider, the models and the best one
+  marsmelo models [filter]                                     Models your saved key can use (recommended one marked)
   marsmelo update [--check] [--yes] [--rollback]               Update Marsmelo from GitHub Releases
   marsmelo update --channel stable|beta                        Switch release channel (saved), then update
   marsmelo uninstall [--yes] [--purge]                         Remove the app and this command (--purge: also your data)
@@ -33,6 +34,7 @@ USAGE:
 
 ENV:
   OPENROUTER_API_KEY   use this key instead of the one saved in the Keychain
+  DEEPSEEK_API_KEY, OPENAI_API_KEY, GEMINI_API_KEY, MARSMELO_API_KEY   also read by `marsmelo connect`
   MARSMELO_DATA        data folder (default ~/Library/Application Support/Marsmelo)
 ";
 
@@ -310,16 +312,8 @@ async fn main() -> Result<()> {
             mm_mcp::serve_stdio("marsmelo", env!("CARGO_PKG_VERSION"), tools).await?;
         }
         "bench" => bench(&args).await?,
-        "models" => {
-            let Some(k) = rt.api_key() else { bail!("no OpenRouter key: set OPENROUTER_API_KEY or add one in the app") };
-            let filter = args.get(1).map(|f| f.to_lowercase()).unwrap_or_default();
-            let mut ms = mm_models::OpenAiCompat::openrouter(k).list_models().await?;
-            ms.retain(|m| m.id.to_lowercase().contains(&filter));
-            ms.sort_by(|a, b| a.prompt_per_m.total_cmp(&b.prompt_per_m));
-            for m in ms.iter().take(60) {
-                println!("{:<50} ${:>6.3}/M in  ${:>6.3}/M out  {}", m.id, m.prompt_per_m, m.completion_per_m, if m.image_input { "image" } else { "" });
-            }
-        }
+        "connect" => connect_cmd(&args, &rt).await?,
+        "models" => models_cmd(&args, &rt).await?,
         other => bail!("unknown command '{other}'. Try: marsmelo help"),
     }
     Ok(())
@@ -443,5 +437,112 @@ async fn bench(args: &[String]) -> Result<()> {
         );
     }
     println!("(averages per run; {} run(s) per model; screen diffs {}; spent ${spent:.5})", runs, if diff { "on" } else { "off" });
+    Ok(())
+}
+
+/// The key for `connect`: --key, then the env vars (an env var also implies its provider), then the saved key.
+fn connect_key(args: &[String], rt: &Runtime) -> (String, Option<String>) {
+    if let Some(k) = opt(args, "--key") {
+        return (k, None);
+    }
+    for (var, base) in mm_models::connect::KEY_ENV_VARS {
+        if let Ok(k) = std::env::var(var)
+            && !k.trim().is_empty()
+        {
+            return (k, base.map(String::from));
+        }
+    }
+    (rt.api_key().unwrap_or_default(), None)
+}
+
+fn print_report(r: &mm_models::connect::ConnectReport, limit: usize) {
+    println!("Provider: {} ({})", r.provider.label, r.provider.base_url);
+    for a in r.attempts.iter().filter(|a| a.error.is_some()) {
+        println!("  (tried {}: {})", a.label, a.error.as_deref().unwrap_or(""));
+    }
+    println!("{} models. Prices are per 1M tokens; a typical task is 8,000 in + 300 out.", r.models.len());
+    println!();
+    for m in r.models.iter().take(limit) {
+        let mark = match (m.rank, r.selected.as_deref() == Some(m.model.id.as_str())) {
+            (Some(1), _) => "★ recommended",
+            (Some(n), _) => &format!("#{n}")[..],
+            _ => "",
+        };
+        let price = match (m.model.price_in, m.model.price_out) {
+            (Some(i), Some(o)) if !m.model.free => format!("${i:.2} / ${o:.2}{}", if m.model.price_approx { " ~" } else { "" }),
+            _ if m.model.free => "free".into(),
+            _ => "price unknown".into(),
+        };
+        println!("{:<46} {:<22} {:<14} {}", m.model.id, price, mark, m.estimate.label);
+        if let Some(w) = &m.warning {
+            println!("    ! {w}");
+        }
+    }
+    if r.models.len() > limit {
+        println!("  … {} more (add a filter: marsmelo models <text>)", r.models.len() - limit);
+    }
+    if let Some(n) = &r.notice {
+        println!("\n{n}");
+    }
+    if let Some(s) = &r.selected {
+        println!("\nUse: {s}");
+    }
+}
+
+async fn connect_cmd(args: &[String], rt: &Arc<Runtime>) -> Result<()> {
+    let (key, env_base) = connect_key(args, rt);
+    let hint = opt(args, "--base-url").or(env_base);
+    let settings = rt.settings();
+    let r = mm_models::connect::connect(&key, hint.as_deref(), Some(&settings.brain_model)).await.map_err(|e| anyhow::anyhow!("{}", e.message))?;
+    print_report(&r, 15);
+    let mut chosen = r.selected.clone();
+    if flag(args, "--speed") {
+        let cands = mm_models::connect::speed_candidates(&r);
+        if cands.is_empty() {
+            println!("\nNo model to time.");
+        } else {
+            println!("\nSpeed check on {} model(s), one tiny request each (about $0.001)…", cands.len());
+            let kind = r.provider.kind;
+            let rep = mm_models::connect::speed_check(&r.provider.base_url, &key, kind, &cands).await;
+            for row in &rep.rows {
+                let badge = [row.recommended.then_some("Recommended"), row.fastest.then_some("Fastest")].into_iter().flatten().collect::<Vec<_>>().join(" + ");
+                match (&row.error, row.total_ms) {
+                    (None, Some(t)) => println!("  {:<46} first token {:>5} ms  total {:>5} ms  ${:.5}  {badge}", row.model, row.first_token_ms.unwrap_or(0), t, row.cost_usd),
+                    (e, _) => println!("  {:<46} failed: {}", row.model, e.as_deref().unwrap_or("no answer")),
+                }
+            }
+            if let Some(rec) = rep.recommended {
+                chosen = Some(rec);
+            }
+        }
+    }
+    if flag(args, "--save") {
+        let Some(model) = chosen else { bail!("nothing to save: no usable model found") };
+        if !key.is_empty() {
+            rt.set_api_key(Some(&key))?;
+        }
+        let mut s = rt.settings();
+        s.apply_connection(r.openrouter, &r.provider.label, &r.provider.base_url, &model);
+        rt.save_settings(&s)?;
+        println!("\nSaved: {} · {} · {model}{}", r.provider.label, r.provider.base_url, if key.is_empty() { "" } else { " · key in the Keychain" });
+    } else {
+        println!("\nAdd --save to use this. Add --speed to time the top models first.");
+    }
+    Ok(())
+}
+
+async fn models_cmd(args: &[String], rt: &Arc<Runtime>) -> Result<()> {
+    let s = rt.settings();
+    let key = rt.api_key().unwrap_or_default();
+    if key.is_empty() && !s.base_url.contains("localhost") {
+        bail!("no key saved: run `marsmelo connect --key <your key>` first");
+    }
+    let r = mm_models::connect::connect(&key, Some(&s.base_url), Some(&s.brain_model)).await.map_err(|e| anyhow::anyhow!("{}", e.message))?;
+    let filter = args.get(1).map(|f| f.to_lowercase()).unwrap_or_default();
+    let mut r = r;
+    if !filter.is_empty() {
+        r.models.retain(|m| m.model.id.to_lowercase().contains(&filter) || m.model.name.to_lowercase().contains(&filter));
+    }
+    print_report(&r, 60);
     Ok(())
 }

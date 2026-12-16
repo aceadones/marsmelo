@@ -123,12 +123,67 @@ async function simulate(task,chatId){
   mm({type:'finished',run_id:db.nextId,status,summary,steps:stepsDone,cost_usd:cost,ms});
   return c.id;
 }
+/* ---- Connect a model (mirrors the Rust ConnectReport / SpeedReport JSON) ---- */
+const usdFmt=x=>{let s=x>=10?x.toFixed(0):x>=0.1?x.toFixed(2):x>=0.01?x.toFixed(3):x.toFixed(4);if(s.includes('.'))s=s.replace(/0+$/,'').replace(/\.$/,'');return s||'0';};
+const cmEst=(pi,po,approx,free)=>{
+  if(free)return {per_task:0,per_hour:0,free:true,approx:false,known:true,label:'Free (runs on this Mac)'};
+  const t=pi*8000/1e6+po*300/1e6;
+  return {per_task:t,per_hour:t*60,free:false,approx:!!approx,known:true,label:`≈ $${usdFmt(t)} per task · ≈ $${usdFmt(t*60)} per hour of steady use (60 tasks)${approx?' · approx. price':''}`};};
+const cmModel=(id,name,ctx,pi,po,o={})=>({id,name,context:ctx,price_in:pi,price_out:po,price_approx:!!o.approx,tools:o.tools===undefined?null:o.tools,free:!!o.free,estimate:cmEst(pi,po,o.approx,o.free),rank:o.rank||null,why:o.why||null,warning:o.warning||null});
+const CM_SETS={
+  openrouter:()=>({provider:{kind:'openrouter',label:'OpenRouter',base_url:'https://openrouter.ai/api/v1',needs_key:true,supported:true,note:null},openrouter:true,
+    models:[cmModel('deepseek/deepseek-v4.1-flash-1214','DeepSeek V4.1 Flash',131072,0.14,0.28,{tools:true,rank:1,why:'Fast and cheap with good tool calling'}),
+      cmModel('google/gemma-4-26b-a4b-it','Gemma 4 26B',65536,0.06,0.2,{tools:true,rank:2,why:'Very cheap, quick, handles tools'}),
+      cmModel('google/gemini-2.5-flash','Gemini 2.5 Flash',1048576,0.3,2.5,{tools:true,rank:3,why:'Quick Google model with good tool calling'}),
+      cmModel('anthropic/claude-haiku-4.5','Claude Haiku 4.5',200000,1,5,{tools:true,rank:4,why:"Anthropic's fast model, reliable tool calling"}),
+      cmModel('openai/gpt-5-mini','GPT-5 mini',400000,0.25,2,{tools:true,rank:5,why:"OpenAI's small, quick model"}),
+      cmModel('anthropic/claude-sonnet-4.5','Claude Sonnet 4.5',200000,3,15,{tools:true}),
+      cmModel('qwen/qwen3.5-35b','Qwen 3.5 35B',131072,0.1,0.3,{tools:true}),
+      cmModel('meta-llama/llama-3.3-70b:free','Llama 3.3 70B (free)',131072,0,0,{tools:true,free:true}),
+      cmModel('mistralai/mistral-small-latest','Mistral Small',32768,0.1,0.3,{tools:false})],
+    selected:null,notice:null,attempts:[]}),
+  deepseek:()=>({provider:{kind:'deepseek',label:'DeepSeek',base_url:'https://api.deepseek.com',needs_key:true,supported:true,note:null},openrouter:false,
+    models:[cmModel('deepseek-chat','deepseek-chat',null,0.28,0.42,{approx:true,rank:1,why:'The fast one: answers right away'}),
+      cmModel('deepseek-reasoner','deepseek-reasoner',null,0.28,0.42,{approx:true,rank:2,why:'Thinks before every step',warning:'Too slow for step-by-step control: it reasons for many seconds on every step. Use deepseek-chat.'})],
+    selected:null,notice:null,attempts:[]}),
+  gemini:()=>({provider:{kind:'gemini',label:'Google Gemini',base_url:'https://generativelanguage.googleapis.com/v1beta/openai',needs_key:true,supported:true,note:null},openrouter:false,
+    models:[cmModel('gemini-2.5-flash','Gemini 2.5 Flash',1048576,0.3,2.5,{approx:true,rank:1,why:'Quick and cheap with good tool calling'}),
+      cmModel('gemini-2.5-flash-lite','Gemini 2.5 Flash Lite',1048576,0.1,0.4,{approx:true,rank:2,why:'The cheapest Gemini'}),
+      cmModel('gemini-2.5-pro','Gemini 2.5 Pro',1048576,1.25,10,{})],selected:null,notice:null,attempts:[]}),
+  local:()=>({provider:{kind:'ollama',label:'Ollama (this Mac)',base_url:'http://localhost:11434/v1',needs_key:false,supported:true,note:null},openrouter:false,
+    models:[cmModel('qwen3:32b','qwen3:32b',null,0,0,{free:true,rank:1,why:'The biggest installed model that can use tools',warning:'Local models are slower than cloud ones: expect several seconds per step, more for big models. Make sure Ollama has the model loaded.'}),
+      cmModel('llama3.1:8b','llama3.1:8b',null,0,0,{free:true,rank:2,why:'Another installed model that can use tools'}),
+      cmModel('nomic-embed-text','nomic-embed-text',null,0,0,{free:true})],selected:null,notice:null,attempts:[]})};
+const cmFinish=(r,cfg)=>{r.picks=r.models.filter(m=>m.rank).map(m=>({id:m.id,rank:m.rank,why:m.why,warning:m.warning,slow:/reasoner/.test(m.id)}));
+  const top=r.picks[0]&&r.picks[0].id;const has=r.models.some(m=>m.id===cfg);
+  r.selected=has?cfg:top;if(!has&&top)r.notice=`Your saved model "${cfg}" is not available with this key, so I picked "${top}" for you.`;return r;};
 const H={
   app_state:()=>({settings:db.settings,has_key:db.has_key,permissions:db.perms,running:db.running,agents:[{kind:'codex',path:'/opt/homebrew/bin/codex',version:'0.46.0',signed_in:true},{kind:'claude-code',path:'/usr/local/bin/claude',version:'2.1.0',signed_in:false}],version:'0.1.0',data_dir:'/Users/demo/Library/Application Support/Marsmelo'}),
   save_settings:({settings})=>{db.settings=settings;emit('settings',settings);return null;},
   set_mode:({mode})=>{db.settings.mode=mode;emit('settings',db.settings);return null;},
   set_api_key:({key})=>{db.has_key=!!key;return db.has_key;},
   test_key:async()=>{await sleep(500);return {data:{label:'sk-or-v1-abc…',limit:10,usage:3.21,limit_remaining:6.79}};},
+  connect_detect:async({key,baseUrl})=>{
+    await sleep(700);const k=(key||'').trim(),cfg=db.settings.brain_model;
+    if(k.startsWith('sk-ant-'))throw "Anthropic's own API is not OpenAI-compatible enough for Marsmelo's step-by-step tool use. Use OpenRouter instead: one OpenRouter key gives you Claude Haiku and every other model.";
+    if(k.startsWith('bad'))throw 'DeepSeek: DeepSeek rejected the key (401). Check that you copied all of it, with no spaces. OpenAI: OpenAI rejected the key (401). Check that you copied all of it, with no spaces.';
+    let r;
+    if(k.startsWith('sk-or-'))r=CM_SETS.openrouter();
+    else if(k.startsWith('AIza'))r=CM_SETS.gemini();
+    else if(k.startsWith('sk-'))r=CM_SETS.deepseek();
+    else if(!k&&!baseUrl)r=CM_SETS.local();
+    else if(baseUrl){r=CM_SETS.openrouter();r.provider={kind:'custom',label:'Custom endpoint',base_url:baseUrl,needs_key:true,supported:true,note:null};r.openrouter=false;}
+    else throw "I do not recognise this key. Paste a key from OpenRouter, DeepSeek, OpenAI or Google Gemini, or add the server's base URL.";
+    r.attempts=[{label:r.provider.label,base_url:r.provider.base_url,error:null}];
+    return cmFinish(r,cfg);},
+  connect_speed:async({models})=>{
+    await sleep(1400);
+    const rows=models.map((id,i)=>({model:id,ok:true,tool_call:true,first_token_ms:[540,610,880][i]||900,total_ms:[1080,1250,1790][i]||2000,cost_usd:[0.00031,0.00027,0.00094][i]||0.0005,error:null,recommended:i===0,fastest:i===0}));
+    return {rows,fastest:models[0],recommended:models[0]};},
+  connect_save:({key,openrouter,providerName,baseUrl,model})=>{
+    if(key)db.has_key=true;
+    Object.assign(db.settings,{provider:openrouter?'openrouter':'openai-compatible',provider_name:providerName,base_url:baseUrl,brain_model:model});
+    emit('settings',db.settings);return {settings:db.settings,has_key:db.has_key};},
   list_models:({filter})=>{const f=(filter||'').toLowerCase();return MODELS.filter(m=>!f||(m.id+m.name).toLowerCase().includes(f));},
   request_permissions:()=>{db.perms={accessibility:true,screen_recording:true};return db.perms;},
   open_privacy:()=>null,
