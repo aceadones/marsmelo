@@ -2226,6 +2226,7 @@ dependencies = [
  "mm-ax",
  "mm-core",
  "mm-input",
+ "mm-instant",
  "mm-mcp",
  "mm-models",
  "mm-update",
@@ -2244,6 +2245,7 @@ dependencies = [
  "mm-ax",
  "mm-capture",
  "mm-input",
+ "mm-instant",
  "mm-mcp",
  "mm-models",
  "mm-store",
@@ -2260,7 +2262,19 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "core-graphics",
+ "objc2",
+ "objc2-app-kit",
+ "objc2-foundation",
  "serde",
+]
+
+[[package]]
+name = "mm-instant"
+version = "0.1.0"
+dependencies = [
+ "plist",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

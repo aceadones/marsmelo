@@ -218,6 +218,12 @@ pub trait Desktop: Send + Sync {
     fn label_at(&self, _x: f64, _y: f64) -> Option<String> {
         None
     }
+    /// System-level helpers for instant commands: "open_app", "open_url",
+    /// "open_url_in", "quit_app", "hide_app", "media", "set_volume", "mute",
+    /// "unmute", "zoom_window". No waiting, no screen reading.
+    fn system(&self, op: &str, _arg: &str) -> Result<()> {
+        bail!("{op} is not supported on this desktop")
+    }
 }
 
 /// Permissions Marsmelo needs.
@@ -538,6 +544,10 @@ impl Desktop for MacDesktop {
         mm_input::mouse_location().ok()
     }
 
+    fn system(&self, op: &str, arg: &str) -> Result<()> {
+        crate::instant::mac_system(op, arg)
+    }
+
     fn label_at(&self, x: f64, y: f64) -> Option<String> {
         mm_ax::element_at(x, y).and_then(|(_, l)| l)
     }
@@ -841,6 +851,17 @@ impl Desktop for PracticeDesktop {
 
     fn mouse(&self) -> Option<(f64, f64)> {
         Some(self.state.lock().unwrap().mouse)
+    }
+
+    fn system(&self, op: &str, arg: &str) -> Result<()> {
+        match op {
+            "open_app" => self.open_app(arg),
+            "open_url" => self.open_url(arg),
+            _ => {
+                self.note(format!("system {op} {arg}").trim_end().to_string());
+                Ok(())
+            }
+        }
     }
 
     fn user_moved(&self) -> bool {

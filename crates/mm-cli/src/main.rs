@@ -14,6 +14,7 @@ const HELP: &str = "marsmelo — operate your Mac by typing what you want
 
 USAGE:
   marsmelo run \"<task>\" [--mode background|visual|practice] [--practice] [--demo] [--model <id>]   Do a task (streams steps)
+  marsmelo instant --list | \"<text>\"                         Local commands (no AI): the table, or how a request parses
   marsmelo screen [--pid <pid>] [--json]                       Show the front window as Marsmelo sees it
   marsmelo doctor                                              Permissions, keys, agents, connectors
   marsmelo usage                                               AI usage on this Mac (Claude, Codex, Cursor, OpenRouter)
@@ -264,6 +265,37 @@ async fn main() -> Result<()> {
                 }
             }
         },
+        "instant" => {
+            if flag(&args, "--list") {
+                print!("{}", mm_instant::table::listing());
+                println!("\nAlso understood: open/quit/hide <app>, go to <site or address>, search <google|youtube|...> for <text>,");
+                println!("type <text>, press <keys>, go to tab <n>, set volume to <n>%, scroll down/up <n|a little|a lot>,");
+                println!("again / more / a little more (repeat the last one). Chain with \"and\": \"open Safari and go to youtube.com\".");
+                return Ok(());
+            }
+            let text = args[1..].iter().filter(|a| !a.starts_with("--")).cloned().collect::<Vec<_>>().join(" ");
+            if text.trim().is_empty() {
+                bail!("usage: marsmelo instant --list | \"<text>\"");
+            }
+            rt.app_index().await; // load the app list first so the timing below is the parse only
+            let t = std::time::Instant::now();
+            let plan = rt.plan_instant(&text).await;
+            let took = t.elapsed();
+            match plan {
+                None => println!("✘ not instant: this would go to the model ({took:?})"),
+                Some(p) => {
+                    println!("✔ instant [{}] in {took:?}", p.id);
+                    println!("  label:  {}", p.label);
+                    println!("  reply:  {}", p.reply);
+                    for a in &p.actions {
+                        println!("  does:   {}", a.describe());
+                    }
+                    if let Some(r) = p.risk.clone().or_else(|| p.actions.iter().find_map(|a| { let (t, v) = a.tool(); mm_core::tools::risk(t, &v, None) })) {
+                        println!("  asks first: {r}");
+                    }
+                }
+            }
+        }
         "runs" => {
             for r in rt.store.list_runs(20)? {
                 println!("#{:<4} {:<8} {:>3} steps ${:.5}  {}", r.id, r.status, r.steps, r.cost_usd, r.task);
