@@ -19,6 +19,7 @@ USAGE:
   marsmelo skills [list | rm <id>]                             Routines Marsmelo learned
   marsmelo schedule [list | add <name> <spec> <task> | rm <id> | tick]
   marsmelo runs                                                Recent runs and spend
+  marsmelo say \"<text>\" [--voice <name>] [--rate 1.0]          Speak a line with the Mac's own voice (test)
   marsmelo mcp                                                 Serve Marsmelo's tools over MCP (stdio)
   marsmelo bench [--models a,b] [--runs N] [--task \"...\"]      Time models on the practice email task
   marsmelo models [filter]                                     OpenRouter models with tool calling
@@ -99,6 +100,19 @@ async fn main() -> Result<()> {
     let cmd = args.first().map(String::as_str).unwrap_or("help");
     if matches!(cmd, "help" | "-h" | "--help") {
         print!("{HELP}");
+        return Ok(());
+    }
+    if cmd == "say" {
+        let text = args.get(1).filter(|t| !t.starts_with("--")).cloned().unwrap_or_default();
+        if text.trim().is_empty() {
+            bail!("usage: marsmelo say \"<text>\" [--voice <name>] [--rate 1.0]");
+        }
+        let st = mm_core::Settings::default();
+        let voice = opt(&args, "--voice").unwrap_or(st.speech_voice);
+        let rate = opt(&args, "--rate").and_then(|r| r.parse().ok()).unwrap_or(st.speech_rate);
+        let sp = mm_core::speech::Speaker::default();
+        sp.speak(&text, &voice, rate);
+        sp.wait();
         return Ok(());
     }
     let rt = Runtime::open(&data_dir())?;

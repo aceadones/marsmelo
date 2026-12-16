@@ -7,7 +7,7 @@ use mm_core::{Runtime, Settings, default_data_dir};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tauri::Listener;
@@ -20,6 +20,11 @@ use tauri_plugin_notification::NotificationExt;
 struct AppState {
     rt: Arc<Runtime>,
     voice: VoiceState,
+    speaker: mm_core::speech::Speaker,
+    /// The current run was asked for by voice (drives "speak when asked").
+    by_voice: AtomicBool,
+    /// Last agent cursor position in screen points (for placing the countdown pill).
+    cursor: Mutex<(f64, f64)>,
 }
 
 type R<T> = Result<T, String>;
@@ -168,6 +173,18 @@ fn sidecar_path() -> R<std::path::PathBuf> {
 /// Forward one sidecar message, stamped with the session it belongs to.
 fn voice_emit(app: &AppHandle, target: &str, session: u64, mut v: Value) {
     v["session"] = json!(session);
+    // The cursor pill shows a mic ripple while listening.
+    match v["type"].as_str() {
+        Some("ready") => {
+            show_overlay(app, true);
+            let _ = app.emit_to("overlay", "pill-listen", true);
+        }
+        Some("final") | Some("error") | Some("end") => {
+            let _ = app.emit_to("overlay", "pill-listen", false);
+            show_overlay(app, false);
+        }
+        _ => {}
+    }
     let _ = app.emit_to(target, "voice", v);
 }
 
@@ -337,6 +354,7 @@ fn on_ptt(app: &AppHandle, state: ShortcutState) {
         ShortcutState::Pressed => {
             show_bar(app);
             let st = app.state::<AppState>();
+            st.speaker.stop();
             match voice_start_inner(app, None, "bar") {
                 Ok(id) => st.voice.ptt.store(id, Ordering::SeqCst),
                 // Someone else (the main window's mic) owns the session: release must not touch it.
@@ -389,7 +407,7 @@ fn chat_title(task: &str) -> String {
 
 /// Start a task. Returns the chat id at once; progress arrives as "mm" events.
 #[tauri::command]
-fn run_task(st: State<'_, AppState>, app: AppHandle, task: String, chat_id: Option<i64>) -> R<i64> {
+fn run_task(st: State<'_, AppState>, app: AppHandle, task: String, chat_id: Option<i64>, by_voice: Option<bool>) -> R<i64> {
     let rt = st.rt.clone();
     let task = task.trim().to_string();
     if task.is_empty() {
@@ -401,6 +419,8 @@ fn run_task(st: State<'_, AppState>, app: AppHandle, task: String, chat_id: Opti
         Some(c) => c,
         None => rt.store.create_chat(&chat_title(&task)).map_err(aerr)?.id,
     };
+    st.speaker.stop();
+    st.by_voice.store(by_voice.unwrap_or(false), Ordering::SeqCst);
     spawn_run(app, rt, slot, task, Some(chat_id), None);
     Ok(chat_id)
 }
@@ -428,7 +448,11 @@ fn emitter(app: &AppHandle, scheduled: bool) -> mm_core::agent::Emit {
     Arc::new(move |e: Event| {
         if let Event::RunStarted { .. } = &e {
             show_overlay(&app, true);
+            if scheduled {
+                app.state::<AppState>().by_voice.store(false, Ordering::SeqCst);
+            }
         }
+        talk_and_pill(&app, &e);
         match &e {
             Event::AskUser { .. } => notify(&app, scheduled, "Needs you".into()),
             Event::Confirm { needs_click: true, .. } => notify(&app, scheduled, "Needs you".into()),
@@ -448,11 +472,75 @@ fn emitter(app: &AppHandle, scheduled: bool) -> mm_core::agent::Emit {
         if finished {
             let app2 = app.clone();
             tauri::async_runtime::spawn(async move {
-                tokio::time::sleep(Duration::from_millis(2600)).await;
+                tokio::time::sleep(Duration::from_millis(3400)).await;
                 show_overlay(&app2, false);
             });
         }
     })
+}
+
+/// Track the cursor, run the countdown pill's window, and speak the few things worth saying.
+fn talk_and_pill(app: &AppHandle, e: &Event) {
+    use mm_core::speech::{confirm_phrase, one_sentence, should_speak};
+    let st = app.state::<AppState>();
+    let cfg = st.rt.settings();
+    let speak = |text: &str| {
+        if should_speak(cfg.speak_replies, st.by_voice.load(Ordering::SeqCst)) {
+            st.speaker.speak(text, &cfg.speech_voice, cfg.speech_rate);
+        }
+    };
+    match e {
+        Event::Cursor { x, y, .. } => {
+            if let Ok(mut c) = st.cursor.lock() {
+                *c = (*x, *y);
+            }
+        }
+        Event::Confirm { seconds, needs_click, action, .. } => {
+            show_pill_ctl(app);
+            speak(&confirm_phrase(action, *seconds, *needs_click));
+        }
+        Event::ConfirmResolved { .. } => hide_pill_ctl(app),
+        Event::AskUser { question } => speak(question),
+        Event::Finished { status, summary, .. } => {
+            hide_pill_ctl(app);
+            use mm_core::events::RunStatus::*;
+            let line = match status {
+                Stopped => String::new(),
+                Done | Answered => one_sentence(summary),
+                Failed | GaveUp => {
+                    let s = one_sentence(summary);
+                    if s.is_empty() { "I could not finish that.".into() } else { s }
+                }
+            };
+            if !line.is_empty() {
+                speak(&line);
+            } else if matches!(status, Done | Answered) {
+                speak("Done.");
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Size of the countdown pill window (points). The overlay is click-through, so
+/// the two buttons live in this small separate window instead.
+const PILL_CTL: (f64, f64) = (276.0, 46.0);
+
+fn show_pill_ctl(app: &AppHandle) {
+    let Some(w) = app.get_webview_window("pillctl") else { return };
+    let (sw, sh) = mm_capture_size();
+    let cur = app.state::<AppState>().cursor.lock().map(|c| *c).unwrap_or((sw / 2.0, sh / 2.0));
+    // A hidden cursor leaves it at the corner: park the pill low and central then.
+    let cur = if cur.0 <= 0.0 && cur.1 <= 0.0 { (sw / 2.0 - 20.0, sh - 140.0) } else { cur };
+    let (x, y) = mm_core::pill::pill_origin(cur, PILL_CTL, (sw, sh));
+    let _ = w.set_position(tauri::LogicalPosition::new(x, y));
+    let _ = w.show();
+}
+
+fn hide_pill_ctl(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window("pillctl") {
+        let _ = w.hide();
+    }
 }
 
 fn spawn_run(app: AppHandle, rt: Arc<Runtime>, slot: mm_core::Reservation, task: String, chat_id: Option<i64>, schedule_id: Option<i64>) {
@@ -483,7 +571,30 @@ fn spawn_run(app: AppHandle, rt: Arc<Runtime>, slot: mm_core::Reservation, task:
 
 #[tauri::command]
 fn control(st: State<'_, AppState>, c: Control) -> bool {
+    if matches!(c, Control::Stop) {
+        st.speaker.stop();
+    }
     st.rt.control(c)
+}
+
+/// Esc or the talk shortcut: silence the voice at once.
+#[tauri::command]
+fn speak_stop(st: State<'_, AppState>) {
+    st.speaker.stop();
+}
+
+/// Say a line with the saved voice settings (the Settings "Try it" button).
+#[tauri::command]
+fn speak_test(st: State<'_, AppState>, text: Option<String>, voice: Option<String>, rate: Option<f32>) {
+    let cfg = st.rt.settings();
+    let text = text.filter(|t| !t.trim().is_empty()).unwrap_or_else(|| "Hi, this is how I sound.".into());
+    st.speaker.speak(&text, voice.as_deref().unwrap_or(&cfg.speech_voice), rate.unwrap_or(cfg.speech_rate));
+}
+
+/// Installed system voices, for the Settings picker.
+#[tauri::command]
+fn voices() -> Vec<mm_core::speech::Voice> {
+    mm_core::speech::voices()
 }
 
 // ------------------------------------------------------------------ memory, skills
@@ -551,6 +662,7 @@ fn run_schedule_now(st: State<'_, AppState>, app: AppHandle, id: i64) -> R<i64> 
     let s = rt.store.list_schedules().map_err(aerr)?.into_iter().find(|s| s.id == id).ok_or("No such routine")?;
     let chat_id = rt.store.create_chat(&format!("⏰ {}", s.name)).map_err(aerr)?.id;
     let _ = rt.store.mark_schedule_manual_run(id, chrono::Local::now(), "running");
+    st.by_voice.store(false, Ordering::SeqCst);
     spawn_run(app, rt, slot, s.task, Some(chat_id), Some(id));
     Ok(chat_id)
 }
@@ -641,6 +753,7 @@ fn show_overlay(app: &AppHandle, on: bool) {
 }
 
 fn toggle_bar(app: &AppHandle) {
+    app.state::<AppState>().speaker.stop();
     let Some(w) = app.get_webview_window("bar") else { return };
     if w.is_visible().unwrap_or(false) && w.is_focused().unwrap_or(false) {
         let _ = w.hide();
@@ -685,6 +798,23 @@ fn build_windows(app: &AppHandle) -> tauri::Result<()> {
             let _ = w.set_ignore_cursor_events(true);
         })?;
 
+    // The countdown pill's buttons (Cancel, Now). The overlay ignores the mouse, so
+    // the only clickable bit is this tiny window, shown only while a confirm waits.
+    WebviewWindowBuilder::new(app, "pillctl", WebviewUrl::App("pillctl.html".into()))
+        .title("Marsmelo countdown")
+        .transparent(true)
+        .decorations(false)
+        .shadow(false)
+        .always_on_top(true)
+        .visible_on_all_workspaces(true)
+        .skip_taskbar(true)
+        .resizable(false)
+        .focused(false)
+        .accept_first_mouse(true)
+        .inner_size(PILL_CTL.0, PILL_CTL.1)
+        .visible(false)
+        .build()?;
+
     // Floating command bar.
     WebviewWindowBuilder::new(app, "bar", WebviewUrl::App("bar.html".into()))
         .title("Marsmelo")
@@ -725,7 +855,13 @@ fn main() {
                 })
                 .build(),
         )
-        .manage(AppState { rt: rt.clone(), voice: VoiceState::default() })
+        .manage(AppState {
+            rt: rt.clone(),
+            voice: VoiceState::default(),
+            speaker: Default::default(),
+            by_voice: AtomicBool::new(false),
+            cursor: Mutex::new((0.0, 0.0)),
+        })
         .setup(move |app| {
             let handle = app.handle().clone();
             build_windows(&handle)?;
@@ -839,13 +975,19 @@ fn main() {
             voice_start,
             voice_stop,
             voice_cancel,
+            speak_stop,
+            speak_test,
+            voices,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Marsmelo")
         .run(|app, event| {
             match event {
                 tauri::RunEvent::Reopen { .. } => show_main(app.clone()),
-                tauri::RunEvent::Exit => voice_kill(app),
+                tauri::RunEvent::Exit => {
+                    voice_kill(app);
+                    app.state::<AppState>().speaker.stop();
+                }
                 _ => {}
             }
         });

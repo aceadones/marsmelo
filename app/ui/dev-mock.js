@@ -8,7 +8,7 @@ const mm=p=>emit('mm',p);
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 
 const db={
-  settings:{provider:'openrouter',base_url:'https://api.example.com/v1',brain_model:'google/gemini-2.5-flash',checker_model:'',grounder_model:'',locator_model:'',fast_mode:true,mouse_speed:'normal',mode:'background',confirm_seconds:4,always_ask:false,takeover:true,practice:false,learn:true,max_rounds:30,custom_instructions:'Keep replies short. Prefer Safari.',delegate_writes:false,hotkey:'Alt+Space',voice_locale:'',voice_auto_send:true,push_to_talk_hotkey:'Alt+Shift+Space',theme:'system',onboarded:!/onboard/.test(location.search)?true:false},
+  settings:{provider:'openrouter',base_url:'https://api.example.com/v1',brain_model:'google/gemini-2.5-flash',checker_model:'',grounder_model:'',locator_model:'',fast_mode:true,mouse_speed:'normal',mode:'background',confirm_seconds:4,always_ask:false,takeover:true,practice:false,learn:true,max_rounds:30,custom_instructions:'Keep replies short. Prefer Safari.',delegate_writes:false,hotkey:'Alt+Space',voice_locale:'',voice_auto_send:true,speak_replies:'when_asked',speech_voice:'',speech_rate:1,push_to_talk_hotkey:'Alt+Shift+Space',theme:'system',onboarded:!/onboard/.test(location.search)?true:false},
   has_key:true,
   perms:{accessibility:true,screen_recording:false},
   running:false,
@@ -185,6 +185,9 @@ const H={
     marsmelo:{today:{days:1,runs:3,cost_usd:0.0121,tokens_in:61000,tokens_out:2400},week:{days:5,runs:22,cost_usd:0.214,tokens_in:700000,tokens_out:21000},month:{days:12,runs:80,cost_usd:0.91,tokens_in:2900000,tokens_out:80000}}}),
   runs:()=>db.runs,
   show_main:()=>null,
+  speak_stop:()=>{console.log('[mock] speak_stop');return null;},
+  speak_test:a=>{console.log('[mock] speak_test',a);return null;},
+  voices:()=>[{name:'Samantha',locale:'en_US'},{name:'Daniel',locale:'en_GB'},{name:'Anna',locale:'de_DE'}],
   voice_start:({target})=>{const t=target||'main';const sid=(window.__vsid=(window.__vsid||0)+1);const ev=o=>emit('voice',{...o,session:sid});let n=0;const words='open Safari and go to apple dot com'.split(' ');
     ev({type:'status',text:'Waiting'});
     window.__vt=setTimeout(()=>{ev({type:'ready'});window.__vi=setInterval(()=>{n++;ev({type:'level',rms:Math.abs(Math.sin(n/3))*.8*Math.random()+.1});if(n%6===0&&n/6<=words.length)ev({type:'partial',text:words.slice(0,n/6).join(' ')});},66);},300);return sid;},
@@ -199,7 +202,7 @@ const invoke=async(cmd,args)=>{
 window.__TAURI__={core:{invoke},event:{listen}};
 window.__mock={emit,mm,db,H};
 // Overlay page: loop a cursor demo so it can be previewed.
-if(/overlay\.html/.test(location.pathname)){
+if(/overlay\.html/.test(location.pathname)&&!/[?&]manual/.test(location.search)){
   setTimeout(async()=>{
     mm({type:'run_started',task:'demo'});
     const pts=[[300,300],[700,260],[720,520],[400,600]];
