@@ -16,12 +16,15 @@ use tauri::tray::TrayIconBuilder;
 use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 use tauri_plugin_notification::NotificationExt;
+use call::{call_expand, call_minimize, call_mute, call_pill_reset, call_pill_saved, call_requeue, call_start, call_state, call_stop, call_toggle, voice_permissions};
 
+mod call;
 mod updates;
 
 struct AppState {
     rt: Arc<Runtime>,
     voice: VoiceState,
+    call: call::CallState,
     speaker: mm_core::speech::Speaker,
     /// The current run was asked for by voice (drives "speak when asked").
     by_voice: AtomicBool,
@@ -71,7 +74,7 @@ async fn app_state(st: State<'_, AppState>) -> R<Value> {
 fn save_settings(st: State<'_, AppState>, app: AppHandle, settings: Settings) -> R<()> {
     let old = st.rt.settings();
     st.rt.save_settings(&settings).map_err(aerr)?;
-    let problems = if old.hotkey != settings.hotkey || old.push_to_talk_hotkey != settings.push_to_talk_hotkey {
+    let problems = if old.hotkey != settings.hotkey || old.push_to_talk_hotkey != settings.push_to_talk_hotkey || old.call_hotkey != settings.call_hotkey {
         reconcile_shortcuts(&app, &settings)
     } else {
         vec![]
@@ -170,7 +173,8 @@ fn open_privacy(pane: String) -> R<()> {
                 mm_core::desktop::request_permissions();
             }
         }
-        "mic" => {}
+        // Microphone and Speech Recognition prompts come from the voice helper (voice_permissions).
+        "mic" | "speech" => {}
         _ => {
             if !mm_core::desktop::permissions().accessibility {
                 mm_core::desktop::request_permissions();
@@ -180,6 +184,7 @@ fn open_privacy(pane: String) -> R<()> {
     let anchor = match pane.as_str() {
         "screen" => "Privacy_ScreenCapture",
         "mic" => "Privacy_Microphone",
+        "speech" => "Privacy_SpeechRecognition",
         _ => "Privacy_Accessibility",
     };
     // Newer macOS versions moved the privacy panes; try the current link, then the old one.
@@ -196,7 +201,7 @@ fn open_privacy(pane: String) -> R<()> {
 /// still says Needed" case that happens after the app is rebuilt or updated.
 #[tauri::command]
 fn reset_permissions() -> R<()> {
-    for svc in ["Accessibility", "ScreenCapture"] {
+    for svc in ["Accessibility", "ScreenCapture", "Microphone", "SpeechRecognition"] {
         let _ = std::process::Command::new("tccutil").args(["reset", svc, "app.marsmelo.desktop"]).status();
     }
     Ok(())
@@ -271,6 +276,9 @@ fn voice_emit(app: &AppHandle, target: &str, session: u64, mut v: Value) {
 /// Start a session; returns its id. Every "voice" event carries that id.
 fn voice_start_inner(app: &AppHandle, locale: Option<String>, target: &str) -> R<u64> {
     let st = app.state::<AppState>();
+    if st.call.active() {
+        return Err("You are on a call: just talk, or end the call first.".into());
+    }
     let mut cur = st.voice.cur.lock().map_err(|_| "voice lock poisoned".to_string())?;
     if cur.is_some() {
         return Err("Already listening".into());
@@ -420,6 +428,17 @@ fn reconcile_shortcuts(app: &AppHandle, s: &Settings) -> Vec<String> {
                 }
             }
             None => problems.push(format!("\"{}\" is not a valid push-to-talk shortcut", s.push_to_talk_hotkey)),
+        }
+    }
+    if !s.call_hotkey.trim().is_empty() {
+        match parse_shortcut(&s.call_hotkey) {
+            Some(c) if Some(c) == bar || Some(c) == parse_shortcut(&s.push_to_talk_hotkey) => problems.push("the call shortcut is already used by another shortcut".to_string()),
+            Some(c) => {
+                if let Err(e) = gs.register(c) {
+                    problems.push(format!("could not register call shortcut {}: {e}", s.call_hotkey));
+                }
+            }
+            None => problems.push(format!("\"{}\" is not a valid call shortcut", s.call_hotkey)),
         }
     }
     for p in &problems {
@@ -584,7 +603,7 @@ fn talk_and_pill(app: &AppHandle, e: &Event) {
     let st = app.state::<AppState>();
     let cfg = st.rt.settings();
     let speak = |text: &str| {
-        if should_speak(cfg.speak_replies, st.by_voice.load(Ordering::SeqCst)) {
+        if should_speak(cfg.speak_replies, st.by_voice.load(Ordering::SeqCst)) || (cfg.call_speak_replies && st.call.active()) {
             st.speaker.speak(text, &cfg.speech_voice, cfg.speech_rate);
         }
     };
@@ -1076,6 +1095,23 @@ fn build_windows(app: &AppHandle) -> tauri::Result<()> {
         .visible(false)
         .build()?;
 
+    // The call-mode pill: a tiny always-on-top capsule shown while a call is minimised.
+    // Never focused (it must not steal focus from the app being used); padded so its shadow is not clipped.
+    WebviewWindowBuilder::new(app, "callpill", WebviewUrl::App("callpill.html".into()))
+        .title("Marsmelo call")
+        .transparent(true)
+        .decorations(false)
+        .shadow(false)
+        .always_on_top(true)
+        .visible_on_all_workspaces(true)
+        .skip_taskbar(true)
+        .resizable(false)
+        .focused(false)
+        .accept_first_mouse(true)
+        .inner_size(call::PILL.0, call::PILL.1)
+        .visible(false)
+        .build()?;
+
     // Floating command bar.
     WebviewWindowBuilder::new(app, "bar", WebviewUrl::App("bar.html".into()))
         .title("Marsmelo")
@@ -1111,7 +1147,12 @@ fn main() {
                 .with_handler(|app, shortcut, event| {
                     let cfg = app.state::<AppState>().rt.settings();
                     let ptt = parse_shortcut(&cfg.push_to_talk_hotkey);
-                    if ptt.is_some() && ptt.as_ref() == Some(shortcut) && ptt != parse_shortcut(&cfg.hotkey) {
+                    let call = parse_shortcut(&cfg.call_hotkey);
+                    if call.is_some() && call.as_ref() == Some(shortcut) && call != parse_shortcut(&cfg.hotkey) {
+                        if event.state() == ShortcutState::Pressed {
+                            let _ = call::toggle(app);
+                        }
+                    } else if ptt.is_some() && ptt.as_ref() == Some(shortcut) && ptt != parse_shortcut(&cfg.hotkey) {
                         on_ptt(app, event.state());
                     } else if event.state() == ShortcutState::Pressed {
                         toggle_bar(app);
@@ -1122,6 +1163,7 @@ fn main() {
         .manage(AppState {
             rt: rt.clone(),
             voice: VoiceState::default(),
+            call: Default::default(),
             speaker: Default::default(),
             by_voice: AtomicBool::new(false),
             cursor: Mutex::new((0.0, 0.0)),
@@ -1262,6 +1304,17 @@ fn main() {
             voice_start,
             voice_stop,
             voice_cancel,
+            voice_permissions,
+            call_start,
+            call_stop,
+            call_toggle,
+            call_mute,
+            call_state,
+            call_requeue,
+            call_minimize,
+            call_expand,
+            call_pill_saved,
+            call_pill_reset,
             speak_stop,
             speak_test,
             voices,
@@ -1277,6 +1330,7 @@ fn main() {
                 tauri::RunEvent::Reopen { .. } => show_main(app.clone()),
                 tauri::RunEvent::Exit => {
                     voice_kill(app);
+                    call::end(app, "quit");
                     app.state::<AppState>().speaker.stop();
                 }
                 _ => {}

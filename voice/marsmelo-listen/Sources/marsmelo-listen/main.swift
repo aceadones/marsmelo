@@ -5,6 +5,24 @@
 //   {"type":"level","rms":0..1} {"type":"error","message":...}
 // Commands on stdin: "stop\n" (finish, emit final, exit) and "cancel\n" (exit quietly).
 // Args: --locale en-US (default: current locale).
+//
+// Extra modes (see Permissions.swift and Continuous.swift):
+//   --permissions           print {"type":"permissions","mic":S,"speech":S} and exit; never prompts.
+//   --request-permissions   trigger the system prompts for microphone and speech recognition
+//                           (so Marsmelo shows in the Privacy lists), then print the same line.
+//                           S is one of notDetermined | denied | restricted | authorized.
+//   --continuous            call mode: listen until told to stop. Events (one JSON per line):
+//        {"type":"state","state":"starting|listening|muted|restarting|unavailable","detail":"..."}
+//        {"type":"partial","text":"...","gen":N}   live transcript of the segment in progress
+//        {"type":"segment","text":"...","gen":N}   a segment closed by the recogniser (timeout or
+//                                                  proactive restart); the text is final and a
+//                                                  new segment (gen N+1) has already started
+//        {"type":"level","rms":0..1}               mic level, about 15 per second (0 while muted)
+//        {"type":"error","message":"...","code":"...","fatal":true|false}
+//     stdin commands: "commit" (the app took the utterance: drop the current segment, start a
+//     fresh one), "mute" / "unmute" (stop hearing; discards the segment), "stop"/"cancel" (exit).
+//   Error codes: mic_denied, mic_restricted, speech_denied, speech_restricted, speech_unavailable,
+//   speech_no_ondevice, no_input.
 
 import AVFoundation
 import Foundation
@@ -22,8 +40,10 @@ func emit(_ obj: [String: Any]) {
     FileHandle.standardOutput.write(d)
 }
 
-func fail(_ message: String) -> Never {
-    emit(["type": "error", "message": message])
+func fail(_ message: String, code: String? = nil) -> Never {
+    var o: [String: Any] = ["type": "error", "message": message, "fatal": true]
+    if let code { o["code"] = code }
+    emit(o)
     exit(1)
 }
 
@@ -41,10 +61,13 @@ func parseLocale() -> Locale {
 
 final class LevelMeter {
     private var last = Date.distantPast
+    /// While true (muted) the meter reports silence.
+    var silent = false
     func feed(_ buffer: AVAudioPCMBuffer) {
         let now = Date()
         guard now.timeIntervalSince(last) >= 1.0 / 15.0 else { return }
         last = now
+        if silent { emit(["type": "level", "rms": 0]); return }
         guard let ch = buffer.floatChannelData, buffer.frameLength > 0 else { return }
         let n = Int(buffer.frameLength)
         let p = ch[0]
@@ -63,9 +86,9 @@ func ensureMicrophone() async {
     switch AVCaptureDevice.authorizationStatus(for: .audio) {
     case .authorized: return
     case .denied:
-        fail("Microphone access is denied. Allow Marsmelo in System Settings > Privacy & Security > Microphone.")
+        fail("Microphone access is denied. Allow Marsmelo in System Settings > Privacy & Security > Microphone.", code: "mic_denied")
     case .restricted:
-        fail("Microphone access is restricted on this Mac.")
+        fail("Microphone access is restricted on this Mac.", code: "mic_restricted")
     case .notDetermined:
         emit(["type": "status", "text": "Waiting for microphone permission…"])
         let ok: Bool = await withTaskGroup(of: Bool.self) { group in
@@ -75,7 +98,7 @@ func ensureMicrophone() async {
             group.cancelAll()
             return first
         }
-        if !ok { fail("Microphone permission was not granted. Allow Marsmelo in System Settings > Privacy & Security > Microphone.") }
+        if !ok { fail("Microphone permission was not granted. Allow Marsmelo in System Settings > Privacy & Security > Microphone.", code: "mic_denied") }
     @unknown default:
         fail("Could not determine microphone permission.")
     }
@@ -258,9 +281,9 @@ final class LegacyBackend: Backend {
         }
         switch status {
         case .authorized: break
-        case .denied: fail("Speech recognition is denied. Allow Marsmelo in System Settings > Privacy & Security > Speech Recognition.")
-        case .restricted: fail("Speech recognition is restricted on this Mac.")
-        default: fail("Speech recognition permission was not granted.")
+        case .denied: fail("Speech recognition is denied. Allow Marsmelo in System Settings > Privacy & Security > Speech Recognition.", code: "speech_denied")
+        case .restricted: fail("Speech recognition is restricted on this Mac.", code: "speech_restricted")
+        default: fail("Speech recognition permission was not granted.", code: "speech_denied")
         }
         guard let r = SFSpeechRecognizer(locale: locale) ?? SFSpeechRecognizer() else {
             fail("Speech recognition does not support the locale \(locale.identifier).")
@@ -374,12 +397,15 @@ final class Controller: @unchecked Sendable {
 }
 
 let controller = Controller()
+/// Call mode registers here to receive "commit", "mute" and "unmute".
+nonisolated(unsafe) var extraCommandHandler: ((String) -> Void)?
 
 func startStdinReader() {
     let t = Thread {
         while let line = readLine(strippingNewline: true) {
             let cmd = line.trimmingCharacters(in: .whitespaces).lowercased()
             if cmd == "stop" || cmd == "cancel" { controller.command(cmd) }
+            else if let h = extraCommandHandler { h(cmd) }
         }
         // stdin closed: the app is gone. Quit quietly.
         controller.command("cancel")
@@ -392,6 +418,19 @@ func startStdinReader() {
 signal(SIGPIPE, SIG_IGN)
 signal(SIGTERM) { _ in exit(0) }
 startStdinReader()
+
+if CommandLine.arguments.contains("--permissions") || CommandLine.arguments.contains("--request-permissions") {
+    Task {
+        await reportPermissions(request: CommandLine.arguments.contains("--request-permissions"))
+        exit(0)
+    }
+    dispatchMain()
+}
+
+if CommandLine.arguments.contains("--continuous") {
+    Task { await runContinuous(locale: parseLocale()) }
+    dispatchMain()
+}
 
 Task {
     let locale = parseLocale()

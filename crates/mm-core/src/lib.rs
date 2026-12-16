@@ -3,6 +3,7 @@
 
 pub mod agent;
 pub mod background;
+pub mod call;
 pub mod connectors;
 pub mod desktop;
 pub mod events;
@@ -97,6 +98,10 @@ pub struct Settings {
     pub voice_auto_send: bool,
     /// Hold-to-talk shortcut. Empty disables it.
     pub push_to_talk_hotkey: String,
+    /// Starts or ends call mode (continuous listening). Empty disables it.
+    pub call_hotkey: String,
+    /// Talk back during a call even if "Speak replies" is off.
+    pub call_speak_replies: bool,
     /// "system" | "light" | "dark"
     pub theme: String,
     pub onboarded: bool,
@@ -184,6 +189,8 @@ impl Default for Settings {
             voice_locale: String::new(),
             voice_auto_send: true,
             push_to_talk_hotkey: "Alt+Shift+Space".into(),
+            call_hotkey: "Alt+Shift+C".into(),
+            call_speak_replies: true,
             theme: "system".into(),
             onboarded: false,
             notify: true,
