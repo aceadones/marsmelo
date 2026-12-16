@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#171717" media="(prefers-color-scheme: dark)">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Marsmelo">
+<meta name="referrer" content="no-referrer">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon-192.png">
+<title>Marsmelo</title>
+<link rel="stylesheet" href="phone.css">
+</head>
+<body>
+<div class="app" id="app">
+  <header class="top">
+    <div class="brand"><img src="icon-192.png" alt="" width="26" height="26"><b>Marsmelo</b></div>
+    <span class="sp"></span>
+    <span class="badge" id="practice" hidden>Practice</span>
+    <button class="pill" id="conn" type="button" aria-live="polite"><i class="dot"></i><span>Connecting</span></button>
+    <button class="icon-btn" id="menu" type="button" aria-label="Menu"><svg class="i" viewBox="0 0 16 16"><circle cx="3.5" cy="8" r=".6"/><circle cx="8" cy="8" r=".6"/><circle cx="12.5" cy="8" r=".6"/></svg></button>
+  </header>
+  <main class="view" id="view"></main>
+  <div class="dock">
+    <div id="pending"></div>
+    <form class="composer" id="composer" hidden autocomplete="off">
+      <div class="comp-box">
+        <textarea id="cin" rows="1" placeholder="What should I do on your Mac?" enterkeyhint="send" aria-label="Message"></textarea>
+        <button class="send" id="send" type="submit" aria-label="Send"></button>
+      </div>
+    </form>
+  </div>
+</div>
+<div id="sheet"></div>
+<div class="toasts" id="toasts" aria-live="polite"></div>
+<script src="mmcrypto.js"></script>
+<script src="phone.js"></script>
+</body>
+</html>

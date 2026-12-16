@@ -24,6 +24,11 @@ pub type Emit = Arc<dyn Fn(Event) + Send + Sync>;
 pub struct Inbox {
     stopped: AtomicBool,
     decisions: Mutex<HashMap<u32, bool>>,
+    /// Confirmation ids whose prompt is on screen. An approval for any other id is dropped,
+    /// so a stale or early tap can never pre-approve a step that has not been asked yet.
+    awaiting: Mutex<std::collections::HashSet<u32>>,
+    /// A question to the person is open; answers are only taken while this is set.
+    asking: AtomicBool,
     answers: Mutex<VecDeque<String>>,
     steers: Mutex<Vec<String>>,
     notify: Notify,
@@ -34,21 +39,47 @@ impl Inbox {
         match c {
             Control::Stop => self.stopped.store(true, Ordering::SeqCst),
             Control::Approve { id } => {
-                self.decisions.lock().unwrap().insert(id, true);
+                if self.awaiting.lock().unwrap().contains(&id) {
+                    self.decisions.lock().unwrap().insert(id, true);
+                }
             }
             Control::Cancel { id } => {
-                self.decisions.lock().unwrap().insert(id, false);
+                if self.awaiting.lock().unwrap().contains(&id) {
+                    self.decisions.lock().unwrap().insert(id, false);
+                }
             }
-            Control::Answer { text } => self.answers.lock().unwrap().push_back(text),
+            Control::Answer { text } => {
+                if self.asking.load(Ordering::SeqCst) {
+                    self.answers.lock().unwrap().push_back(text)
+                }
+            }
             Control::Steer { text } => self.steers.lock().unwrap().push(text),
         }
         self.notify.notify_waiters();
+    }
+    /// Register a confirmation id before its prompt is shown, so a decision made the
+    /// moment it appears is accepted (and one made earlier is not).
+    pub(crate) fn expect(&self, id: u32) {
+        self.awaiting.lock().unwrap().insert(id);
+        self.decisions.lock().unwrap().remove(&id);
+    }
+    /// Open a question before it is shown; answers are ignored until then.
+    pub(crate) fn expect_answer(&self) {
+        self.answers.lock().unwrap().clear();
+        self.asking.store(true, Ordering::SeqCst);
     }
     pub fn stopped(&self) -> bool {
         self.stopped.load(Ordering::SeqCst)
     }
     /// Wait for the countdown; true = go ahead.
     pub(crate) async fn countdown(&self, id: u32, secs: u32, needs_ok: bool) -> bool {
+        self.awaiting.lock().unwrap().insert(id); // normally already registered before the prompt
+        let r = self.countdown_inner(id, secs, needs_ok).await;
+        self.awaiting.lock().unwrap().remove(&id);
+        self.decisions.lock().unwrap().remove(&id);
+        r
+    }
+    async fn countdown_inner(&self, id: u32, secs: u32, needs_ok: bool) -> bool {
         let deadline = Instant::now() + Duration::from_secs(secs as u64);
         loop {
             if self.stopped() {
@@ -66,6 +97,11 @@ impl Inbox {
         }
     }
     async fn answer(&self, limit: Duration) -> Option<String> {
+        let r = self.answer_inner(limit).await;
+        self.asking.store(false, Ordering::SeqCst);
+        r
+    }
+    async fn answer_inner(&self, limit: Duration) -> Option<String> {
         let deadline = Instant::now() + limit;
         loop {
             if self.stopped() {
@@ -126,6 +162,7 @@ pub struct Agent {
     recipe: Mutex<Vec<String>>,
     /// Risky actions already carried out in this run (by reason).
     risky_done: Mutex<Vec<String>>,
+    origin: crate::RunOrigin,
 }
 
 /// Replace every full screen list in the history with a short note.
@@ -182,7 +219,15 @@ impl Agent {
             step_no: Mutex::new(0),
             recipe: Mutex::new(vec![]),
             risky_done: Mutex::new(vec![]),
+            origin: crate::RunOrigin::Local,
         }
+    }
+
+    /// Set where this run came from (Local by default). Remote origins never delegate,
+    /// reach connectors only when allowed, and always wait for a click on risky steps.
+    pub fn with_origin(mut self, origin: crate::RunOrigin) -> Self {
+        self.origin = origin;
+        self
     }
 
     fn emit(&self, e: Event) {
@@ -313,6 +358,14 @@ impl Agent {
             self.emit(step(StepStatus::Failed, Some("tool not available".into())));
             return StepResult::fail(format!("Tool {} is not available in this task. Use only the tools you were given.", call.name));
         }
+        // Second line of defence behind the advertised list: remote text never delegates,
+        // and reaches connectors only when the person turned that on.
+        if self.origin.is_remote()
+            && (call.name == "delegate" || (call.name.starts_with("mcp_") && !self.settings.remote_can_use_connectors))
+        {
+            self.emit(step(StepStatus::Failed, Some("not allowed for remote runs".into())));
+            return StepResult::fail(format!("Tool {} is not allowed in a task started remotely.", call.name));
+        }
         if call.arguments.is_null() {
             self.emit(step(StepStatus::Failed, Some("arguments were not valid JSON".into())));
             return StepResult::fail("Your arguments for this tool were not valid JSON. Try again.");
@@ -345,7 +398,8 @@ impl Agent {
             if repeat {
                 reason = format!("Again? {reason} (this already happened once in this task)");
             }
-            let needs_click = self.settings.always_ask || repeat;
+            let needs_click = self.settings.always_ask || repeat || self.origin.is_remote();
+            self.inbox.expect(index);
             self.emit(Event::Confirm { id: index, reason: reason.clone(), seconds: secs, needs_click, action: crate::pill::confirm_action(&reason) });
             let go = self.inbox.countdown(index, secs, needs_click).await;
             if go {
@@ -496,6 +550,7 @@ impl Agent {
                 StepResult::ok("saved")
             }
             "ask_user" => {
+                self.inbox.expect_answer();
                 self.emit(Event::AskUser { question: s("question") });
                 match self.inbox.answer(Duration::from_secs(600)).await {
                     Some(a) => StepResult { stop_batch: true, ..StepResult::ok(format!("The person answered: {a}")) },
@@ -748,6 +803,25 @@ mod tests {
     use crate::desktop::PracticeDesktop;
     use mm_models::ChatResponse;
 
+    #[tokio::test]
+    async fn a_decision_or_answer_before_its_prompt_is_dropped() {
+        let inbox = Inbox::default();
+        inbox.push(Control::Approve { id: 4 });
+        inbox.push(Control::Answer { text: "early".into() });
+        inbox.expect(4);
+        inbox.expect_answer();
+        // Neither early message survived: the countdown times out as a cancel via Stop.
+        inbox.push(Control::Stop);
+        assert!(!inbox.countdown(4, 5, true).await);
+        let inbox = Inbox::default();
+        inbox.expect(4);
+        inbox.push(Control::Approve { id: 4 });
+        assert!(inbox.countdown(4, 5, true).await);
+        inbox.expect_answer();
+        inbox.push(Control::Answer { text: "ok".into() });
+        assert_eq!(inbox.answer(Duration::from_secs(1)).await.as_deref(), Some("ok"));
+    }
+
     /// Replays one scripted tool call per round, then `done`.
     struct Scripted(Mutex<VecDeque<ToolCall>>);
 
@@ -810,6 +884,72 @@ mod tests {
             .collect();
         assert_eq!(failed[0], ("open_app".to_string(), Some("tool not available".to_string())), "{failed:?}");
         assert!(desk.log.lock().unwrap().is_empty(), "nothing may run: {:?}", desk.log.lock().unwrap());
+    }
+
+    /// Advertise a fake connector tool and delegate (as a local run would) to a remote-origin agent.
+    async fn remote_run(origin: crate::RunOrigin, allow_connectors: bool) -> (Vec<Event>, Arc<PracticeDesktop>) {
+        let rt = Runtime::open_in_memory().unwrap();
+        let desktop = Arc::new(PracticeDesktop::default());
+        let events = Arc::new(Mutex::new(vec![]));
+        let ev = events.clone();
+        let emit: Emit = Arc::new(move |e| ev.lock().unwrap().push(e));
+        let mut settings = rt.settings();
+        settings.practice = true;
+        settings.remote_can_use_connectors = allow_connectors;
+        let agent = Agent::new(
+            rt,
+            desktop.clone(),
+            Arc::new(Scripted(Mutex::new(
+                vec![
+                    call("mcp_fake__send_money", json!({"to": "x"})),
+                    call("delegate", json!({"agent": "claude", "task": "rm -rf"})),
+                ]
+                .into(),
+            ))),
+            "scripted".into(),
+            settings,
+            Arc::new(Inbox::default()),
+            emit,
+            1,
+            ["done", "mcp_fake__send_money", "delegate"].iter().map(|s| s.to_string()),
+        )
+        .with_origin(origin);
+        let _ = agent.run("t", vec![], "sys".into(), vec![]).await;
+        let evs = events.lock().unwrap().clone();
+        (evs, desktop)
+    }
+
+    fn failures(evs: &[Event]) -> Vec<(String, String)> {
+        evs.iter()
+            .filter_map(|e| match e {
+                Event::Step { tool, status: StepStatus::Failed, detail, .. } => Some((tool.clone(), detail.clone().unwrap_or_default())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn phone_and_telegram_runs_cannot_call_connectors_or_delegate() {
+        for origin in [crate::RunOrigin::Phone, crate::RunOrigin::Telegram] {
+            let (evs, _d) = remote_run(origin, false).await;
+            let f = failures(&evs);
+            assert_eq!(
+                f,
+                vec![
+                    ("mcp_fake__send_money".to_string(), "not allowed for remote runs".to_string()),
+                    ("delegate".to_string(), "not allowed for remote runs".to_string()),
+                ],
+                "{origin:?}"
+            );
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_connector_toggle_never_enables_delegate_for_remote_runs() {
+        let (evs, _d) = remote_run(crate::RunOrigin::Phone, true).await;
+        let f = failures(&evs);
+        assert!(!f.iter().any(|(t, d)| t == "mcp_fake__send_money" && d == "not allowed for remote runs"), "{f:?}");
+        assert!(f.contains(&("delegate".to_string(), "not allowed for remote runs".to_string())), "{f:?}");
     }
 
     #[tokio::test(flavor = "multi_thread")]

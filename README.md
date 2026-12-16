@@ -302,14 +302,32 @@ Models run through OpenRouter or any OpenAI-compatible endpoint. Measure your ow
 </div>
 
 > [!NOTE]
-> **Coming in the next release.** These live on the `additional-features` branch and are not in `main` yet.
+> **Beta.** Everything in this section is new and ships on the **Beta** channel first. It is off by default, and
+> remote runs are locked down: they get no connector tools, never hand work to coding agents, and every risky
+> step waits for a tap.
 
-- **Phone remote:** send a task from your phone, watch it run, approve or cancel risky steps, answer
-  questions and stop a run. Pairing uses a secret only your devices hold, and every message is encrypted
-  end to end (AES-256-GCM): the relay in between only sees ciphertext. Android app plus a phone web page.
-- **Telegram:** pair a bot, send tasks, tap to confirm risky steps, `/stop` to stop.
-- **Skills:** instruction files (like Claude Agent Skills) that MarsMelo picks up for matching tasks, and a
-  **memory tidy** that tidies the memories it made while your Mac is idle.
+### Phone remote (Beta)
+
+Send a task from your phone, watch it run, approve or cancel risky steps, answer questions and stop a run.
+Pairing uses a secret only your devices hold, and every message is encrypted end to end (AES-256-GCM): the
+relay in between only sees ciphertext. Use the phone web page or the Android app (`mobile/`). The relay is the
+small `mm-relay` crate; it can run inside the app or on your own server. Setup: [docs/REMOTE.md](docs/REMOTE.md),
+Android: [docs/ANDROID.md](docs/ANDROID.md).
+
+### Telegram (Beta)
+
+Pair a bot, send tasks, tap to confirm risky steps, `/stop` to stop. Forwarded messages are refused.
+Setup: [docs/TELEGRAM.md](docs/TELEGRAM.md).
+
+### Skills (Beta)
+
+Instruction files (`SKILL.md` folders, like Claude Agent Skills) that MarsMelo picks up for matching tasks.
+Imported skills start untrusted until you approve them in **Memory**.
+
+### Memory tidy (Beta)
+
+While your Mac is idle, MarsMelo merges repeats and drops stale notes it made itself. Your own notes are never
+deleted, and every change is written to a log with a **Tidy now** button in **Memory**.
 
 ## Bots, coming soon
 

@@ -33,12 +33,26 @@ struct AppState {
     /// Where the bar window's top-left was last put by code, and where the user
     /// dragged it since (saved when the bar hides).
     bar: Mutex<BarPos>,
+    /// The phone link; created in `setup` once there is an app handle to emit through.
+    remote: std::sync::OnceLock<Arc<mm_remote::RemoteService>>,
+    /// The optional Telegram bridge; created in `setup`, off unless switched on in Settings.
+    telegram: std::sync::OnceLock<Arc<mm_telegram::TelegramService>>,
 }
 
 #[derive(Default)]
 struct BarPos {
     placed: Option<(f64, f64)>,
     dragged: Option<(f64, f64)>,
+}
+
+impl AppState {
+    fn telegram(&self) -> R<&Arc<mm_telegram::TelegramService>> {
+        self.telegram.get().ok_or_else(|| "Marsmelo is still starting".to_string())
+    }
+
+    fn remote(&self) -> R<&Arc<mm_remote::RemoteService>> {
+        self.remote.get().ok_or_else(|| "Marsmelo is still starting".to_string())
+    }
 }
 
 type R<T> = Result<T, String>;
@@ -80,6 +94,10 @@ fn save_settings(st: State<'_, AppState>, app: AppHandle, settings: Settings) ->
         vec![]
     };
     let _ = app.emit("settings", &settings);
+    if let Ok(remote) = st.remote() {
+        // Applied by the service's single worker, newest settings only.
+        remote.submit(&settings);
+    }
     if problems.is_empty() { Ok(()) } else { Err(format!("Saved, but {}", problems.join("; "))) }
 }
 
@@ -92,6 +110,53 @@ fn set_mode(st: State<'_, AppState>, app: AppHandle, mode: String) -> R<()> {
     st.rt.save_settings(&s).map_err(aerr)?;
     let _ = app.emit("settings", &s);
     Ok(())
+}
+
+// ------------------------------------------------------------------ telegram
+
+#[tauri::command]
+fn telegram_status(st: State<'_, AppState>) -> R<Value> {
+    Ok(st.telegram()?.status())
+}
+
+/// Save the bot token in the Keychain (never in settings). Empty removes it.
+#[tauri::command]
+async fn set_telegram_token(st: State<'_, AppState>, token: Option<String>) -> R<Value> {
+    mm_telegram::api::set_keychain_token(token.as_deref()).map_err(aerr)?;
+    let t = st.telegram()?;
+    t.apply();
+    Ok(t.status())
+}
+
+#[tauri::command]
+async fn set_telegram_enabled(st: State<'_, AppState>, enabled: bool) -> R<Value> {
+    let t = st.telegram()?;
+    t.set_enabled(enabled).map_err(aerr)?;
+    Ok(t.status())
+}
+
+#[tauri::command]
+fn remove_telegram_chat(st: State<'_, AppState>, id: i64) -> R<Value> {
+    let t = st.telegram()?;
+    t.remove_chat(id).map_err(aerr)?;
+    Ok(t.status())
+}
+
+// ------------------------------------------------------------------ phone
+
+#[tauri::command]
+async fn remote_status(st: State<'_, AppState>) -> R<Value> {
+    let remote = st.remote()?.clone();
+    let settings = st.rt.settings();
+    // Read-only: settings are applied by the service's worker, never by a status poll.
+    Ok(json!(remote.status(&settings).await))
+}
+
+/// New room and secret: every phone paired so far stops working.
+#[tauri::command]
+async fn remote_reset_pairing(st: State<'_, AppState>) -> R<()> {
+    let remote = st.remote()?.clone();
+    remote.reset_pairing(&st.rt.settings()).await.map_err(aerr)
 }
 
 #[tauri::command]
@@ -733,7 +798,7 @@ fn add_memory(st: State<'_, AppState>, kind: String, content: String) -> R<Value
 
 #[tauri::command]
 fn update_memory(st: State<'_, AppState>, id: i64, content: String) -> R<()> {
-    st.rt.store.update_memory(id, &content).map_err(aerr)
+    st.rt.store.edit_memory_by_user(id, &content).map_err(aerr)
 }
 
 #[tauri::command]
@@ -749,6 +814,59 @@ fn skills(st: State<'_, AppState>) -> R<Value> {
 #[tauri::command]
 fn delete_skill(st: State<'_, AppState>, id: i64) -> R<()> {
     st.rt.store.delete_skill(id).map_err(aerr)
+}
+
+#[tauri::command]
+fn dream_status(st: State<'_, AppState>) -> Value {
+    let log = mm_core::dream::log(&st.rt.store);
+    json!({"enabled": st.rt.settings().dream, "last": log.first(), "log": log})
+}
+
+#[tauri::command]
+async fn dream_now(st: State<'_, AppState>, app: AppHandle) -> R<Value> {
+    let log = st.rt.dream_now(emitter(&app, true)).await.map_err(aerr)?;
+    Ok(json!(log))
+}
+
+// Skill files: <data_dir>/skills/<name>/SKILL.md
+
+fn skills_dir(st: &AppState) -> std::path::PathBuf {
+    mm_core::skills::skills_dir(&st.rt.data_dir)
+}
+
+#[tauri::command]
+fn list_skill_files(st: State<'_, AppState>) -> Value {
+    json!(mm_core::skills::list(&skills_dir(&st)))
+}
+
+#[tauri::command]
+fn save_skill_file(st: State<'_, AppState>, name: String, content: String) -> R<Value> {
+    Ok(json!(mm_core::skills::save(&skills_dir(&st), &name, &content).map_err(aerr)?))
+}
+
+#[tauri::command]
+fn delete_skill_file(st: State<'_, AppState>, name: String) -> R<()> {
+    mm_core::skills::delete(&skills_dir(&st), &name).map_err(aerr)
+}
+
+#[tauri::command]
+fn import_skill_file(st: State<'_, AppState>, path: String) -> R<Value> {
+    Ok(json!(mm_core::skills::import(&skills_dir(&st), std::path::Path::new(path.trim())).map_err(aerr)?))
+}
+
+#[tauri::command]
+fn export_skill_file(st: State<'_, AppState>, id: i64) -> R<Value> {
+    let sk = st.rt.store.list_skills().map_err(aerr)?.into_iter().find(|s| s.id == id).ok_or("that routine is gone")?;
+    let steps: Vec<String> = serde_json::from_str(&sk.steps_json).unwrap_or_default();
+    Ok(json!(mm_core::skills::export_routine(&skills_dir(&st), &sk.name, &sk.trigger, &steps).map_err(aerr)?))
+}
+
+#[tauri::command]
+fn reveal_skills_dir(st: State<'_, AppState>) -> R<()> {
+    let d = skills_dir(&st);
+    std::fs::create_dir_all(&d).map_err(err)?;
+    std::process::Command::new("open").arg(d).spawn().map_err(err)?;
+    Ok(())
 }
 
 // ------------------------------------------------------------------ schedules
@@ -1168,6 +1286,8 @@ fn main() {
             by_voice: AtomicBool::new(false),
             cursor: Mutex::new((0.0, 0.0)),
             bar: Mutex::new(BarPos::default()),
+            remote: std::sync::OnceLock::new(),
+            telegram: std::sync::OnceLock::new(),
         })
         .manage(updates::TrayItem::default())
         .setup(move |app| {
@@ -1227,6 +1347,17 @@ fn main() {
                 std::thread::sleep(Duration::from_millis(400));
             });
 
+            // Phone link (off unless switched on in Settings).
+            let remote = Arc::new(mm_remote::RemoteService::new(rt.clone(), emitter(&handle, false), Arc::new(mm_remote::KeychainStore)));
+            let _ = app.state::<AppState>().remote.set(remote.clone());
+            remote.submit(&rt.settings());
+            tauri::async_runtime::spawn(remote.run_worker());
+
+            // Telegram bridge (off unless switched on in Settings).
+            let telegram = mm_telegram::TelegramService::new(rt.clone(), emitter(&handle, false));
+            let _ = app.state::<AppState>().telegram.set(telegram.clone());
+            tauri::async_runtime::spawn(async move { telegram.apply() });
+
             // Connectors and the schedule ticker.
             let rt2 = rt.clone();
             let h2 = handle.clone();
@@ -1234,7 +1365,8 @@ fn main() {
                 rt2.sync_connectors().await;
                 loop {
                     let emit = emitter(&h2, true);
-                    let _ = rt2.tick_schedules(emit).await;
+                    let _ = rt2.tick_schedules(emit.clone()).await;
+                    let _ = rt2.maybe_dream(emit, mm_core::dream::IDLE_SECS, mm_core::dream::EVERY_SECS).await;
                     tokio::time::sleep(Duration::from_secs(20)).await;
                 }
             });
@@ -1259,6 +1391,8 @@ fn main() {
             app_state,
             save_settings,
             set_mode,
+            remote_status,
+            remote_reset_pairing,
             set_api_key,
             test_key,
             list_models,
@@ -1280,6 +1414,18 @@ fn main() {
             delete_memory,
             skills,
             delete_skill,
+            telegram_status,
+            set_telegram_token,
+            set_telegram_enabled,
+            remove_telegram_chat,
+            dream_status,
+            dream_now,
+            list_skill_files,
+            save_skill_file,
+            delete_skill_file,
+            import_skill_file,
+            export_skill_file,
+            reveal_skills_dir,
             schedules,
             preview_schedule,
             add_schedule,

@@ -25,6 +25,8 @@ pub enum Event {
     Resumed,
     Remembered { kind: String, content: String, id: Option<i64> },
     Learned { skill: String },
+    /// Memory was tidied while idle.
+    Dreamed { merged: usize, deleted: usize, changes: Vec<String> },
     Delegate { agent: String, text: String },
     Usage { tokens_in: u64, tokens_out: u64, cost_usd: f64 },
     Finished { run_id: i64, status: RunStatus, summary: String, steps: u32, cost_usd: f64, ms: u64 },

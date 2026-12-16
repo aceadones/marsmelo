@@ -12,7 +12,7 @@ const BARS=`<span class="vbars" aria-hidden="true">${'<i></i>'.repeat(N)}</span>
 function create(opts){
   let state='idle',base='',guard=0;
   let sid=null,hi=0;           // current session id; highest session id ever seen (stale events are older)
-  let starting=false,buffer=[],cancelAsked=false;
+  let starting=false,buffer=[],cancelAsked=false,gen=0; // gen: bumped per start and on cancel, so a superseded voice_start result is dropped
   let ctx=null,lastSet=null;   // where we started; the last text we wrote into the composer
   const hist=new Array(N).fill(0);
   const setState=s=>{if(state===s)return;state=s;document.documentElement.classList.toggle('listening',s!=='idle');opts.onState&&opts.onState(s);paintMics();};
@@ -49,13 +49,17 @@ function create(opts){
     if(opts.canStart&&!opts.canStart())return;
     base=opts.getText?opts.getText():'';ctx=opts.getContext?opts.getContext():null;lastSet=null;
     setState('starting');starting=true;buffer=[];cancelAsked=false;sid=null;
+    const my=++gen;
     try{
       const id=await invoke('voice_start',{target:opts.target});
-      hi=Math.max(hi,id);sid=id;starting=false;
+      hi=Math.max(hi,id);
+      // Cancelled (and maybe restarted) while waiting: this session is dead, never adopt it.
+      if(my!==gen){invoke('voice_cancel',{session:id}).catch(()=>{});if(state==='idle')endSession();return;}
+      sid=id;starting=false;
       const queued=buffer;buffer=[];
       if(cancelAsked){invoke('voice_cancel',{session:id}).catch(()=>{});endSession();return;}
       queued.filter(p=>p.session===id).forEach(handle);
-    }catch(e){endSession();setState('idle');opts.onError&&opts.onError(typeof e==='string'?e:(e&&e.message)||String(e));}
+    }catch(e){if(my!==gen){if(state==='idle')endSession();return;}endSession();setState('idle');opts.onError&&opts.onError(typeof e==='string'?e:(e&&e.message)||String(e));}
   }
   function stop(){
     if(state==='idle'||state==='finishing')return;
@@ -66,7 +70,7 @@ function create(opts){
     if(state==='idle')return;
     clearTimeout(guard);
     if(sid!=null)invoke('voice_cancel',{session:sid}).catch(()=>{});
-    else if(starting)cancelAsked=true;
+    else if(starting){cancelAsked=true;gen++;}
     sid=null;
     setState('idle');
     restore();

@@ -6,6 +6,7 @@ pub mod background;
 pub mod call;
 pub mod connectors;
 pub mod desktop;
+pub mod dream;
 pub mod events;
 pub mod instant;
 pub mod locate;
@@ -13,6 +14,7 @@ pub mod mcp_server;
 pub mod pill;
 pub mod prompt;
 pub mod speech;
+pub mod skills;
 pub mod tools;
 
 use agent::{Agent, Emit, Inbox};
@@ -105,8 +107,15 @@ pub struct Settings {
     /// "system" | "light" | "dark"
     pub theme: String,
     pub onboarded: bool,
+    /// Control Marsmelo from a phone (see the mm-remote crate).
+    pub remote_enabled: bool,
+    pub relay_url: String,
+    /// Run the relay inside this app (otherwise `relay_url` is an external relay).
+    pub relay_embedded: bool,
     /// Native notification when a task finishes or needs you while the window is in the background.
     pub notify: bool,
+    /// Tidy memory (merge repeats, drop stale notes) when idle.
+    pub dream: bool,
     /// After the first round, send the model only what changed on screen.
     pub screen_diff: bool,
     /// Talk back with the Mac's own voice: off, only after a spoken request (default), or always.
@@ -122,6 +131,10 @@ pub struct Settings {
     /// Handle simple requests ("open Spotify", "new tab", "scroll down") on this Mac
     /// in about a millisecond, with no AI call. Anything else goes to the model.
     pub instant_commands: bool,
+    /// Let runs started from the phone or Telegram use connector tools. Off by
+    /// default: text that arrives remotely must not reach your connected services.
+    /// Delegating to coding agents stays off for remote runs either way.
+    pub remote_can_use_connectors: bool,
 }
 
 impl Settings {
@@ -193,7 +206,11 @@ impl Default for Settings {
             call_speak_replies: true,
             theme: "system".into(),
             onboarded: false,
+            remote_enabled: false,
+            relay_url: "http://127.0.0.1:8787".into(),
+            relay_embedded: true,
             notify: true,
+            dream: true,
             screen_diff: true,
             speak_replies: speech::SpeakReplies::WhenAsked,
             speech_voice: String::new(),
@@ -201,6 +218,7 @@ impl Default for Settings {
             auto_check_updates: true,
             update_channel: Channel::Stable,
             instant_commands: true,
+            remote_can_use_connectors: false,
         }
     }
 }
@@ -226,6 +244,33 @@ pub fn chat_title(task: &str) -> String {
     }
 }
 
+/// Where a run was started from. Phone and Telegram runs are driven by text that
+/// arrives over the network, so they get fewer tools and never auto-proceed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum RunOrigin {
+    #[default]
+    Local,
+    Scheduled,
+    Phone,
+    Telegram,
+}
+
+impl RunOrigin {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            RunOrigin::Local => "local",
+            RunOrigin::Scheduled => "scheduled",
+            RunOrigin::Phone => "phone",
+            RunOrigin::Telegram => "telegram",
+        }
+    }
+    /// Started by a message from outside this Mac.
+    pub fn is_remote(self) -> bool {
+        matches!(self, RunOrigin::Phone | RunOrigin::Telegram)
+    }
+}
+
 struct ActiveRun {
     inbox: Arc<Inbox>,
     run_id: i64,
@@ -242,6 +287,8 @@ pub struct Reservation {
 
 impl Drop for Reservation {
     fn drop(&mut self) {
+        // Stamp the idle clock first, so no tidy can qualify between the two.
+        *self.rt.last_activity.lock().unwrap() = std::time::Instant::now();
         *self.rt.active.lock().unwrap() = None;
     }
 }
@@ -256,6 +303,11 @@ pub struct Runtime {
     mac_desktop: Arc<MacDesktop>,
     env_key: Option<String>,
     instant: Mutex<instant::InstantState>,
+    /// Every event of every run, for listeners besides the one that started it
+    /// (the phone link). See `subscribe`.
+    events: tokio::sync::broadcast::Sender<Event>,
+    /// When the last run ended (or the app opened): memory tidying waits for quiet.
+    last_activity: Mutex<std::time::Instant>,
 }
 
 /// ~/Library/Application Support/Marsmelo
@@ -272,6 +324,7 @@ impl Runtime {
         let _ = store.close_stale_runs(2 * 3600);
         // A routine claimed by a ticker that was killed would otherwise look "running" forever.
         let _ = store.interrupt_stale_schedules(2 * 3600);
+        skills::seed_examples(&skills::skills_dir(data_dir));
         Ok(Arc::new(Runtime {
             store,
             data_dir: data_dir.to_path_buf(),
@@ -282,6 +335,8 @@ impl Runtime {
             mac_desktop: Arc::new(MacDesktop::default()),
             env_key: std::env::var("OPENROUTER_API_KEY").ok().filter(|k| !k.trim().is_empty()),
             instant: Default::default(),
+            events: tokio::sync::broadcast::channel(512).0,
+            last_activity: Mutex::new(std::time::Instant::now()),
         }))
     }
 
@@ -296,7 +351,20 @@ impl Runtime {
             mac_desktop: Arc::new(MacDesktop::default()),
             env_key: None,
             instant: Default::default(),
+            events: tokio::sync::broadcast::channel(512).0,
+            last_activity: Mutex::new(std::time::Instant::now()),
         }))
+    }
+
+    /// A live feed of every event emitted by any run, whoever started it.
+    /// Slow listeners may miss events (`RecvError::Lagged`); runs never wait.
+    pub fn subscribe(&self) -> tokio::sync::broadcast::Receiver<Event> {
+        self.events.subscribe()
+    }
+
+    /// How long since a run last ended (or since the app opened).
+    pub fn idle_for(&self) -> std::time::Duration {
+        self.last_activity.lock().unwrap().elapsed()
     }
 
     pub fn settings(&self) -> Settings {
@@ -414,6 +482,18 @@ impl Runtime {
         }
     }
 
+    /// Like `control`, but only if `run_id` is the run in progress: a control issued for a
+    /// finished run (a stale approval, a late Stop) never lands on the next one.
+    pub fn control_for_run(&self, run_id: i64, c: Control) -> bool {
+        match self.active.lock().unwrap().as_ref() {
+            Some(a) if a.run_id == run_id => {
+                a.inbox.push(c);
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// Claim the one run slot right now, or fail with a readable message. Call
     /// this before telling anyone a task was accepted.
     pub fn try_reserve(self: &Arc<Self>) -> Result<Reservation> {
@@ -439,8 +519,20 @@ impl Runtime {
         emit: Emit,
         overrides: Option<Settings>,
     ) -> Result<agent::Outcome> {
+        self.run_task_from(RunOrigin::Local, task, chat_id, emit, overrides).await
+    }
+
+    /// Like run_task_with, for a run that came from `origin`.
+    pub async fn run_task_from(
+        self: &Arc<Self>,
+        origin: RunOrigin,
+        task: &str,
+        chat_id: Option<i64>,
+        emit: Emit,
+        overrides: Option<Settings>,
+    ) -> Result<agent::Outcome> {
         let reservation = self.try_reserve()?;
-        self.run_reserved(reservation, task, chat_id, emit, overrides).await
+        self.run_reserved_from(origin, reservation, task, chat_id, emit, overrides).await
     }
 
     /// Run a task in a slot that was reserved earlier (and free it at the end).
@@ -452,6 +544,25 @@ impl Runtime {
         emit: Emit,
         overrides: Option<Settings>,
     ) -> Result<agent::Outcome> {
+        self.run_reserved_from(RunOrigin::Local, reservation, task, chat_id, emit, overrides).await
+    }
+
+    /// [`run_reserved`](Self::run_reserved) for a run that came from `origin`.
+    pub async fn run_reserved_from(
+        self: &Arc<Self>,
+        origin: RunOrigin,
+        reservation: Reservation,
+        task: &str,
+        chat_id: Option<i64>,
+        emit: Emit,
+        overrides: Option<Settings>,
+    ) -> Result<agent::Outcome> {
+        // Everything the run emits also goes to `subscribe()` listeners.
+        let events = self.events.clone();
+        let emit: Emit = Arc::new(move |e: Event| {
+            let _ = events.send(e.clone());
+            emit(e);
+        });
         let task = task.trim();
         if task.is_empty() {
             bail!("empty task");
@@ -467,6 +578,7 @@ impl Runtime {
         let desktop = self.desktop(&settings);
         let inbox = reservation.inbox.clone();
         let run_id = self.store.start_run(chat_id, task, &brain.name(), &model)?;
+        let _ = self.store.set_run_origin(run_id, origin.as_str());
         if let Some(a) = self.active.lock().unwrap().as_mut() {
             a.run_id = run_id;
             a.chat_id = chat_id;
@@ -491,19 +603,24 @@ impl Runtime {
         let recipes = self.store.find_skills(task, 3).unwrap_or_default();
         let agents = if settings.practice { vec![] } else { self.agents().await };
         // Practice mode must not reach anything real: no connectors, no delegation.
-        let can_delegate = !agents.is_empty() && model != "offline-demo" && !settings.practice;
+        // Remote runs (phone, Telegram) never delegate; connectors only if the person allowed it.
+        let can_delegate = !agents.is_empty() && model != "offline-demo" && !settings.practice && !origin.is_remote();
         let mut tool_specs = tools::builtin_tools(can_delegate);
-        let connector_names = if settings.practice {
+        let connector_names = if !tools::connectors_allowed(origin, &settings) {
             vec![]
         } else {
             self.sync_connectors_now().await;
             tool_specs.extend(self.connectors.tool_specs().await);
             self.connectors.names().await
         };
+        let front_app = if settings.practice { Some("Mail".to_string()) } else { desktop::front_app_name() };
+        let skill_files = skills::list(&skills::skills_dir(&self.data_dir));
+        let picked: Vec<skills::SkillFile> = skills::pick(&skill_files, task, front_app.as_deref(), 2).into_iter().cloned().collect();
         let system = prompt::system_prompt(&prompt::PromptParts {
             user_facts: &facts,
             notes: &notes,
             recipes: &recipes,
+            skills: &picked,
             custom_instructions: &settings.custom_instructions,
             connector_names: &connector_names,
             can_delegate,
@@ -511,7 +628,7 @@ impl Runtime {
             mode: settings.mode,
         });
 
-        let agent = Agent::new(self.clone(), desktop, brain.clone(), model.clone(), settings.clone(), inbox, emit.clone(), run_id, tool_specs.iter().map(|t| t.name.clone()));
+        let agent = Agent::new(self.clone(), desktop, brain.clone(), model.clone(), settings.clone(), inbox, emit.clone(), run_id, tool_specs.iter().map(|t| t.name.clone())).with_origin(origin);
         let mut out = agent.run(task, tool_specs, system, history).await;
 
         if out.status == RunStatus::Done {
@@ -643,7 +760,7 @@ impl Runtime {
                 continue; // another Marsmelo process took it
             }
             let chat = self.store.create_chat(&format!("⏰ {}", s.name))?;
-            let status = match self.run_reserved(slot, &s.task, Some(chat.id), emit.clone(), None).await {
+            let status = match self.run_reserved_from(RunOrigin::Scheduled, slot, &s.task, Some(chat.id), emit.clone(), None).await {
                 Ok(o) => o.status.as_str().to_string(),
                 Err(e) => format!("failed: {e}"),
             };
@@ -759,6 +876,7 @@ mod tests {
                 user_facts: &[],
                 notes: &[],
                 recipes: &[],
+                skills: &[],
                 custom_instructions: "",
                 connector_names: &[],
                 can_delegate: false,
@@ -824,6 +942,76 @@ mod tests {
         assert!(matches!(out.status, RunStatus::Done | RunStatus::Answered | RunStatus::GaveUp));
     }
 
+    /// Run "click New Message, then click Send" from `origin`; returns what each Confirm said.
+    async fn send_run_confirms(origin: RunOrigin) -> (Vec<bool>, Arc<Runtime>, i64) {
+        let rt = Runtime::open_in_memory().unwrap();
+        let mut s = rt.settings();
+        s.practice = true;
+        s.provider = "demo".into();
+        s.mouse_speed = "instant".into();
+        s.confirm_seconds = 1;
+        s.always_ask = false;
+        rt.save_settings(&s).unwrap();
+        let seen = Arc::new(Mutex::new(Vec::<bool>::new()));
+        let (rt2, seen2) = (rt.clone(), seen.clone());
+        let emit: Emit = Arc::new(move |e| {
+            if let Event::Confirm { id, needs_click, .. } = e {
+                seen2.lock().unwrap().push(needs_click);
+                // Hold the approval back past the 1 s countdown: a remote run must still be waiting.
+                let rt3 = rt2.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(1600));
+                    rt3.control(Control::Approve { id });
+                });
+            }
+        });
+        let started = std::time::Instant::now();
+        rt.run_task_from(origin, "click New Message, then click Send", None, emit, None).await.unwrap();
+        let waited = started.elapsed();
+        let run_id = rt.store.list_runs(1).unwrap()[0].id;
+        if origin.is_remote() {
+            assert!(waited >= std::time::Duration::from_millis(1500), "remote run must wait for approval, took {waited:?}");
+        }
+        let v = seen.lock().unwrap().clone();
+        (v, rt, run_id)
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn phone_run_waits_for_a_click_on_risky_steps_and_records_its_origin() {
+        let (seen, rt, run_id) = send_run_confirms(RunOrigin::Phone).await;
+        assert_eq!(seen, vec![true]);
+        assert_eq!(rt.store.run_origin(run_id).unwrap(), "phone");
+        assert!(rt.practice_log().iter().any(|l| l == "press Send"), "approved send runs");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn telegram_run_waits_for_a_click_on_risky_steps_and_records_its_origin() {
+        let (seen, rt, run_id) = send_run_confirms(RunOrigin::Telegram).await;
+        assert_eq!(seen, vec![true]);
+        assert_eq!(rt.store.run_origin(run_id).unwrap(), "telegram");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn local_run_keeps_the_countdown() {
+        let (seen, rt, run_id) = send_run_confirms(RunOrigin::Local).await;
+        assert_eq!(seen, vec![false]);
+        assert_eq!(rt.store.run_origin(run_id).unwrap(), "local");
+    }
+
+    #[test]
+    fn remote_runs_only_see_connectors_when_allowed() {
+        let mut s = Settings::default();
+        assert!(tools::connectors_allowed(RunOrigin::Local, &s));
+        assert!(tools::connectors_allowed(RunOrigin::Scheduled, &s));
+        assert!(!tools::connectors_allowed(RunOrigin::Phone, &s));
+        assert!(!tools::connectors_allowed(RunOrigin::Telegram, &s));
+        s.remote_can_use_connectors = true;
+        assert!(tools::connectors_allowed(RunOrigin::Phone, &s));
+        assert!(tools::connectors_allowed(RunOrigin::Telegram, &s));
+        s.practice = true;
+        assert!(!tools::connectors_allowed(RunOrigin::Local, &s));
+    }
+
     #[test]
     fn a_due_routine_is_claimed_once() {
         let rt = Runtime::open_in_memory().unwrap();
@@ -844,6 +1032,37 @@ mod tests {
         let label = d.label_at(x, y);
         assert_eq!(label.as_deref(), Some("Send"));
         assert!(tools::risk("click_at", &serde_json::json!({"x": x, "y": y}), label.as_deref()).is_some());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn subscribers_see_every_event_of_a_run() {
+        let rt = Runtime::open_in_memory().unwrap();
+        let mut s = rt.settings();
+        s.practice = true;
+        s.provider = "demo".into();
+        s.mouse_speed = "instant".into();
+        rt.save_settings(&s).unwrap();
+        let mut rx = rt.subscribe();
+        let own = Arc::new(Mutex::new(0usize));
+        let own2 = own.clone();
+        let emit: Emit = Arc::new(move |_| *own2.lock().unwrap() += 1);
+        rt.run_task("click New Message", None, emit).await.unwrap();
+        let mut seen = Vec::new();
+        while let Ok(e) = rx.try_recv() {
+            seen.push(e);
+        }
+        // The starter's own emitter still gets everything, and so does the feed.
+        assert_eq!(seen.len(), *own.lock().unwrap());
+        assert!(matches!(seen.first(), Some(Event::RunStarted { .. })));
+        assert!(matches!(seen.last(), Some(Event::Finished { .. })));
+        assert!(seen.iter().any(|e| matches!(e, Event::Step { .. })));
+    }
+
+    #[test]
+    fn old_settings_json_gets_remote_defaults() {
+        let s: Settings = serde_json::from_str(r#"{"provider":"demo"}"#).unwrap();
+        assert!(!s.remote_enabled && s.relay_embedded);
+        assert_eq!(s.relay_url, "http://127.0.0.1:8787");
     }
 
     #[tokio::test(flavor = "multi_thread")]

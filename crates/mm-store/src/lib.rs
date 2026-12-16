@@ -211,7 +211,10 @@ CREATE TABLE connectors (
     enabled INTEGER NOT NULL DEFAULT 1,
     created_at INTEGER NOT NULL
 );
-"#];
+"#,
+// Where a run came from: local | scheduled | phone | telegram.
+"ALTER TABLE runs ADD COLUMN origin TEXT NOT NULL DEFAULT 'local';",
+];
 
 pub(crate) fn now_ts() -> i64 {
     Local::now().timestamp()
@@ -507,6 +510,16 @@ impl Store {
             params![chat_id, task, provider, model, now_ts()],
         )?;
         Ok(c.last_insert_rowid())
+    }
+
+    /// Record where a run came from (local, scheduled, phone, telegram).
+    pub fn set_run_origin(&self, id: i64, origin: &str) -> Result<()> {
+        self.lock().execute("UPDATE runs SET origin=?1 WHERE id=?2", params![origin, id])?;
+        Ok(())
+    }
+
+    pub fn run_origin(&self, id: i64) -> Result<String> {
+        Ok(self.lock().query_row("SELECT origin FROM runs WHERE id=?1", [id], |r| r.get(0))?)
     }
 
     #[allow(clippy::too_many_arguments)]

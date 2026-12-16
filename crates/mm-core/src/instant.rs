@@ -100,6 +100,7 @@ impl Runtime {
             let secs = settings.confirm_seconds.max(1);
             emit(step(1, &plan.actions[0], StepStatus::Running, None));
             let action = crate::pill::confirm_action(&reason);
+            inbox.expect(1);
             emit(Event::Confirm { id: 1, reason, seconds: secs, needs_click: settings.always_ask, action });
             approved = inbox.countdown(1, secs, settings.always_ask).await;
             emit(Event::ConfirmResolved { id: 1, approved });

@@ -367,6 +367,7 @@ function onMM(p){
         toast('Remembered: '+tclip(p.content),null,{label:'Undo',run:()=>undoMemory(p.id)});
       }else toast('Remembered: '+tclip(p.content));
       break;}
+    case 'dreamed':toast('Tidied memory: '+p.merged+' merged, '+p.deleted+' forgotten');if(S.page==='memory')renderMain();break;
     case 'learned':toast('Learned a routine: '+((p.skill&&p.skill.name)||p.skill||''));break;
     case 'delegate':{const d=R.delegates[p.agent]||(R.delegates[p.agent]={text:'',open:true});d.text+=(d.text?'\n':'')+p.text;break;}
     case 'usage':R.cost=p.cost_usd||0;break;
@@ -419,12 +420,20 @@ function previewSpec(){
 
 /* ---------- memory ---------- */
 async function pMemory(){
-  const [mem,sk]=await Promise.all([inv('memories'),inv('skills')]);if(mem===ERR||sk===ERR)return '';
+  const [mem,sk,sf,dr]=await Promise.all([inv('memories'),inv('skills'),inv('list_skill_files'),inv('dream_status')]);if(mem===ERR||sk===ERR||sf===ERR||dr===ERR)return '';
   const sect=(kind,title,ph)=>{const l=mem.filter(m=>m.kind===kind);return `<h2>${title}</h2><div class="card">${l.length?l.map(m=>`<div class="item" data-mid="${m.id}"><div class="body"><div class="tt mc">${esc(m.content)}</div><div class="ss">${m.uses?`Used ${m.uses}×`:'Not used yet'}${m.source?` · from ${esc(m.source)}`:''}</div></div><div class="acts"><button class="icon-btn" data-act="mem-edit" data-id="${m.id}" title="Edit">${ic('edit')}</button><button class="icon-btn" data-act="mem-del" data-id="${m.id}" title="Delete">${ic('trash')}</button></div></div>`).join(''):`<div class="empty" style="padding:22px"><b>Nothing here yet</b></div>`}
     <div class="addrow"><input class="input" data-addk="${kind}" placeholder="${ph}"><button class="btn" data-act="mem-add" data-k="${kind}">${ic('plus')}Add</button></div></div>`;};
   return `<div class="page"><h1>Memory</h1><p class="sub">What Marsmelo knows about you. It also learns by itself from finished tasks: facts you mention and routines that worked are saved here, and you can edit or delete anything.</p>
+  <div class="card pad" style="display:flex;align-items:center;gap:12px;margin-bottom:6px"><div style="flex:1"><b style="font-weight:500">${dr.last?'Last tidied: '+esc(ago(dr.last.at))+', '+dr.last.merged+' merged'+(dr.last.deleted?', '+dr.last.deleted+' forgotten':''):'Not tidied yet'}</b><div class="ss">${dr.enabled?'When Marsmelo has been idle for a while it merges repeats and drops stale notes it wrote itself. Anything you wrote is left alone.':'Automatic tidying is off (Settings).'}</div>${dr.last&&dr.last.changes.length?`<div class="chips">${dr.last.changes.slice(0,4).map(c=>`<span class="chip">${esc(c)}</span>`).join('')}</div>`:''}</div><button class="btn" data-act="dream-now">${ic('spark')}Tidy now</button></div>
   ${sect('user','About you','e.g. I prefer short replies')}${sect('note','Notes','e.g. Sam’s email is sam@example.com')}
-  <h2>Learned routines</h2><div class="card">${sk.length?sk.map(s=>{let steps=[];try{steps=JSON.parse(s.steps_json)||[];}catch{}return `<div class="item"><div class="body"><div class="tt">${esc(s.name)}</div><div class="ss">When: ${esc(s.trigger)} · used ${s.uses}×${s.uses?`, ${s.successes} worked`:''}</div><div class="chips">${steps.map((t,i)=>`<span class="chip">${i+1}. ${esc(t)}</span>`).join('')}</div></div><div class="acts"><button class="icon-btn" data-act="skill-del" data-id="${s.id}" title="Forget">${ic('trash')}</button></div></div>`;}).join(''):`<div class="empty">${ic('spark')}<b>No routines learned yet</b>After a task goes well, Marsmelo can remember how it did it and reuse it next time.</div>`}</div></div>`;
+  <h2>Skills</h2><p class="sub" style="margin:-2px 2px 10px">Instruction files (SKILL.md) Marsmelo reads when a task fits. The two most relevant are used for each task. Imported skills stay off until you open them, read them and press Save.</p><div class="card">${sf.length?sf.map(k=>`<div class="item"><div class="body"><div class="tt">${esc(k.name)}${k.trusted?'':' <span class="chip" title="Imported or changed outside Marsmelo. Open it, read it, and press Save to let Marsmelo use it.">Not approved</span>'}</div><div class="ss">${esc(k.description)}</div>${(k.apps.length||k.triggers.length)?`<div class="chips">${k.apps.map(a=>`<span class="chip">${esc(a)}</span>`).join('')}${k.triggers.map(a=>`<span class="chip">${esc(a)}</span>`).join('')}</div>`:''}</div><div class="acts"><button class="icon-btn" data-act="skf-edit" data-n="${esc(k.name)}" title="Edit">${ic('edit')}</button><button class="icon-btn" data-act="skf-del" data-n="${esc(k.name)}" title="Delete">${ic('trash')}</button></div></div>`).join(''):`<div class="empty">${ic('layers')}<b>No skill files</b>Create one or import a folder with a SKILL.md.</div>`}
+    <div class="addrow"><button class="btn" data-act="skf-new">${ic('plus')}New</button><button class="btn" data-act="skf-import">Import…</button><button class="btn ghost" data-act="skf-reveal">Show folder</button></div></div>
+  <h2>Learned routines</h2><div class="card">${sk.length?sk.map(s=>{let steps=[];try{steps=JSON.parse(s.steps_json)||[];}catch{}return `<div class="item"><div class="body"><div class="tt">${esc(s.name)}</div><div class="ss">When: ${esc(s.trigger)} · used ${s.uses}×${s.uses?`, ${s.successes} worked`:''}</div><div class="chips">${steps.map((t,i)=>`<span class="chip">${i+1}. ${esc(t)}</span>`).join('')}</div></div> <div class="acts"><button class="btn sm" data-act="skill-export" data-id="${s.id}" title="Save as a skill file you can edit and share">Export as skill file</button><button class="icon-btn" data-act="skill-del" data-id="${s.id}" title="Forget">${ic('trash')}</button></div></div>`;}).join(''):`<div class="empty">${ic('spark')}<b>No routines learned yet</b>After a task goes well, Marsmelo can remember how it did it and reuse it next time.</div>`}</div></div>`;
+}
+function skillEditor(name,content){
+  modal(`<div class="modal-h">${name?'Edit skill':'New skill'}</div><div class="modal-b"><div class="field"><label>Name</label><input class="input mono" id="skf-name" value="${esc(name)}" ${name?'readonly':''} placeholder="mail-write-and-send"></div>
+    <div class="field"><label>SKILL.md</label><textarea class="textarea mono" id="skf-text" spellcheck="false" style="min-height:260px">${esc(content)}</textarea></div></div>
+    <div class="modal-f"><button class="btn ghost" data-act="close-modal">Cancel</button><button class="btn primary" data-act="skf-save">Save</button></div>`);
 }
 function inlineEdit(el,init,save){
   const i=document.createElement('input');i.className='input';i.value=init;
@@ -500,6 +509,8 @@ const seg=(k,opts,cur)=>`<div class="seg" data-seg="${k}">${opts.map(([v,l])=>`<
 const row=(t,sub,ctl,col)=>`<div class="row ${col?'col':''}"><div class="lbl"><b>${t}</b>${sub?`<small>${sub}</small>`:''}</div>${ctl||''}</div>`;
 async function pSettings(){
   await refreshState();await MMPerm.refresh(false);
+  S.rm=await _inv('remote_status').catch(()=>null);
+  S.tg=await _inv('telegram_status').catch(()=>null);
   const s=S.settings,st=S.st||{},p=st.permissions||{};
   const ch=s.update_channel==='beta'?'beta':'stable',chLabel=ch==='beta'?'Beta':'Stable';
   const us=await _inv('update_status',{check:false}).catch(()=>null);
@@ -525,10 +536,24 @@ async function pSettings(){
     ${row('Pause when I move the mouse','Take-over protection: your hand always wins.',sw('takeover',s.takeover))}
     ${row('Practice mode','Work in a safe practice desktop instead of your Mac.',sw('practice',s.practice))}
     ${row('Notify when done','A macOS notification when a task finishes or needs you while Marsmelo is in the background.',sw('notify',s.notify!==false))}
+    ${row('Tidy memory when idle','Merge repeats and drop stale notes Marsmelo wrote, at most every 6 hours.',sw('dream',s.dream!==false))}
     ${row('Learn from tasks','Remember facts and routines after tasks finish.',sw('learn',s.learn))}
     ${row('Max rounds','Upper limit of think-and-act cycles per task.',`<input class="input" type="number" min="1" max="200" data-s="max_rounds" data-num="1" value="${s.max_rounds}" style="width:84px">`)}
   </div>
   <h2>Instructions</h2><div class="card pad"><textarea class="textarea" data-s="custom_instructions" placeholder="Anything Marsmelo should always keep in mind — tone, apps you prefer, things to avoid.">${esc(s.custom_instructions)}</textarea></div>
+  <h2>Phone</h2><div class="card rows" id="phone">
+    ${row('Control from your phone','Send tasks, approve risky actions and watch progress from your phone. Everything is encrypted end to end.',sw('remote_enabled',s.remote_enabled))}
+    ${s.remote_enabled?`<div class="row"><div class="lbl"><b>Connection</b><small id="rm-txt">Checking…</small></div><span class="dot" id="rm-dot"></span></div>
+    <div class="row" id="rm-warn" hidden><div class="lbl"><b style="color:var(--bad)">This address is plain http</b><small>Messages stay end-to-end encrypted, but anyone on the same network can alter the phone page while it loads, and that page holds your pairing. Use https instead: a Cloudflare Tunnel or <span class="mono">tailscale serve</span>, then paste its https address as the relay. Plain http is fine only on a network you trust.</small></div></div>
+    ${row('Relay','The address your phone opens. Leave it for your home Wi-Fi.',`<input class="input mono" data-s="relay_url" value="${esc(s.relay_url)}" style="width:230px" spellcheck="false" autocomplete="off">`)}
+    ${row('Run the relay in Marsmelo','Turn off to use a relay you host yourself.',sw('relay_embedded',s.relay_embedded))}
+    ${row('Let remote tasks use connectors','Off by default. On lets text from your phone or Telegram reach your connected services. Coding agents stay off for remote tasks either way.',sw('remote_can_use_connectors',!!s.remote_can_use_connectors))}
+    <div class="row col" style="align-items:center;text-align:center"><div class="qr" id="rm-qr" hidden></div><div class="hint" style="color:var(--text-3);font-size:12.5px">Scan with your phone’s camera.</div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:center"><button class="btn sm" data-act="rm-copy">Copy link</button><button class="btn sm danger" data-act="rm-reset">New pairing (disconnects phones)</button></div></div>
+    <div class="row"><div class="lbl"><small>Away from home Wi-Fi? Use a Cloudflare Tunnel (<span class="mono">cloudflared tunnel --url http://127.0.0.1:8787</span>) or Tailscale, then paste its https address as the relay.</small></div></div>`:''}
+  </div>
+  <h2>Telegram</h2><div class="card rows" id="tg">${tgHtml(S.tg)}</div>
+  <div class="card rows" id="tg-conn">${row('Let remote tasks use connectors','Off by default. On lets text from your phone or Telegram reach your connected services. Coding agents stay off for remote tasks either way.',sw('remote_can_use_connectors',!!s.remote_can_use_connectors))}</div>
   <h2>Agents</h2><div class="card rows">${agents}${row('Let delegated agents edit files','Off means they can only read and report back.',sw('delegate_writes',s.delegate_writes))}</div>
   <h2>Permissions</h2><div class="card rows" id="perms">
     ${perm(p.accessibility,'Accessibility','Lets Marsmelo click and type for you.','a','accessibility')}
@@ -551,17 +576,39 @@ async function pSettings(){
   <h2>Appearance</h2><div class="card rows">${row('Theme','',seg('theme',[['system','System'],['light','Light'],['dark','Dark']],s.theme||'system'))}</div>
   <h2>About</h2><div class="card rows">${row('Marsmelo',`<span class="sel">v${esc(st.version||'')} · ${chLabel}</span>`,'')}${row('Release channel','<b class="chan-line">Stable</b>: tested releases. <b class="chan-line">Beta</b>: new features first, may have rough edges.',seg('update_channel',[['stable','Stable'],['beta','Beta']],ch))}${chanNote}${row('Check for updates','Looks at GitHub Releases when Marsmelo opens and every 6 hours. Updates never install while a task is running.',sw('auto_check_updates',s.auto_check_updates!==false)+`<button class="btn sm" data-act="upd-check">Check now</button>`)}${row('Data folder',`<span class="mono sel">${esc(st.data_dir||'')}</span>`,`<button class="btn sm" data-act="reveal-data">Show in Finder</button>`)}</div></div>`;
 }
+function tgHtml(t){
+  if(!t)return row('Telegram','Not available.','');
+  const chats=(t.chats||[]).map(c=>`<div class="row"><div class="lbl"><b>${esc(c.name)}</b><small>Chat ${c.id}</small></div><button class="btn sm danger" data-act="tg-remove" data-id="${c.id}">Remove</button></div>`).join('');
+  const pair=(t.pairings&&t.pairings.length)?t.pairings.map(p=>`<div class="row col" style="align-items:center;text-align:center"><div class="hint" style="color:var(--text-3);font-size:12.5px">${esc(p.name)}${p.username?' (@'+esc(p.username)+')':''} · chat ${esc(p.chat_id)} asked to pair. Only if that is you, send in that chat:</div><div class="mono" style="font-size:22px;letter-spacing:.04em;user-select:all">/pair ${esc(p.code)}</div></div>`).join(''):(t.enabled&&t.has_token&&!(t.chats||[]).length?`<div class="row"><div class="lbl"><small>Open your bot in Telegram and send /start. A pairing code appears here.</small></div></div>`:'');
+  return `${row('Control from Telegram','Send tasks to your Mac from a Telegram bot. Off by default. Risky steps always wait for a tap on Do it.',`<label class="switch"><input type="checkbox" data-chg="tg-toggle" ${t.enabled?'checked':''}><i></i></label>`)}
+    ${row('Bot token',t.has_token?'Saved in your Mac’s Keychain.':'Create a bot with @BotFather and paste its token.',t.has_token?`<button class="btn sm danger" data-act="tg-token-remove">Remove</button>`:`<input class="input mono" id="tg-token" type="password" placeholder="123456:ABC…" style="width:210px" autocomplete="off" spellcheck="false"><button class="btn sm primary" data-act="tg-token-save">Save</button>`)}
+    ${t.enabled?`<div class="row"><div class="lbl"><b>Status</b><small>${esc(t.error||(t.running?'Listening':'Not running'))}</small></div><span class="dot ${t.error?'bad':t.running?'ok':'warn'}"></span></div>`:''}
+    ${pair}${chats}`;
+}
+function paintTg(t){S.tg=t;const b=$('#tg');if(b&&!document.activeElement.matches('#tg input'))b.innerHTML=tgHtml(t);}
+function paintPhone(rm){
+  S.rm=rm;if(!rm||!S.settings.remote_enabled)return;
+  const d=$('#rm-dot'),t=$('#rm-txt');
+  if(d&&t){
+    const [cls,txt]=rm.error?['bad',rm.error]:rm.note?['bad',rm.note]:!rm.connected?['warn','Connecting to the relay…']:rm.phones>0?['ok',rm.phones+(rm.phones>1?' phones':' phone')+' connected']:['ok','Ready. Scan the code below with your phone.'];
+    d.className='dot '+cls;t.textContent=txt;
+  }
+  const w=$('#rm-warn');if(w)w.hidden=!rm.insecure_http;
+  const q=$('#rm-qr');
+  if(q&&q.dataset.link!==(rm.pairing_link||'')){q.dataset.link=rm.pairing_link||'';q.innerHTML=rm.qr_svg||'';q.hidden=!rm.qr_svg;}
+}
 const cmCtx=()=>({raw:_inv,toast,settings:()=>S.settings,hasKey:()=>!!(S.st&&S.st.has_key),
   saved:o=>{if(o&&o.settings)S.settings=o.settings;if(S.st&&o)S.st.has_key=!!o.has_key;updateFoot();if(S.page==='settings'){const y=view.scrollTop;renderMain().then(()=>{view.scrollTop=y;});}}});
 AFTER.settings=tok=>{
   const cm=$('#cm');if(cm)MMConnect.mount(cm,cmCtx());
   MMPerm.paint();
+  paintPhone(S.rm);
   if(S.hlChannel){S.hlChannel=false;const r=$('[data-seg="update_channel"]');const row=r&&r.closest('.row');
     if(row){row.scrollIntoView({block:'center',behavior:'smooth'});row.classList.add('flash');setTimeout(()=>row.classList.remove('flash'),2600);}}
   inv('voices').then(l=>{const sel=$('#voice-sel');if(!sel||l===ERR||!Array.isArray(l))return;const cur=S.settings.speech_voice||'';
     sel.innerHTML='<option value="">System default</option>'+l.map(v=>`<option value="${esc(v.name)}" ${v.name===cur?'selected':''}>${esc(v.name)} · ${esc(v.locale)}</option>`).join('');
     if(cur&&!l.some(v=>v.name===cur))sel.insertAdjacentHTML('beforeend',`<option value="${esc(cur)}" selected>${esc(cur)}</option>`);});
-  pollT=setInterval(async()=>{if(S.page!=='settings')return;const s=await _inv('app_state').catch(()=>null);if(!s)return;
+  pollT=setInterval(async()=>{if(S.page!=='settings')return;_inv('remote_status').then(paintPhone).catch(()=>{});_inv('telegram_status').then(paintTg).catch(()=>{});const s=await _inv('app_state').catch(()=>null);if(!s)return;
     const old=JSON.stringify(S.st&&S.st.permissions);S.st=s;if(JSON.stringify(s.permissions)!==old&&!document.activeElement.matches('input,textarea'))renderMain();updateFoot();},3000);
 };
 async function setChannel(v){
@@ -676,6 +723,18 @@ document.addEventListener('click',async e=>{
     case 'mem-edit':{const it=el.closest('.item');const tt=$('.mc',it);inlineEdit(tt,tt.textContent,async v=>{if(v){const r=await inv('update_memory',{id,content:v});if(r!==ERR)toast('Saved');}renderMain();});break;}
     case 'mem-undo':undoMemory(id);break;
     case 'mem-del':{const r=await inv('delete_memory',{id});if(r!==ERR)renderMain();break;}
+    case 'dream-now':{el.disabled=true;el.textContent='Tidying…';const r=await inv('dream_now');if(r!==ERR)toast(r.changes.length?'Tidied: '+r.merged+' merged, '+r.deleted+' forgotten':'Nothing to tidy');renderMain();break;}
+    case 'skf-new':skillEditor('','---\nname: \ndescription: \napps: []\ntriggers: []\n---\n# Title\n\n1. First step\n2. Second step\n');break;
+    case 'skf-edit':{const l=await inv('list_skill_files');const k=l!==ERR&&l.find(x=>x.name===el.dataset.n);if(k)skillEditor(k.name,k.content);break;}
+    case 'skf-save':{const name=$('#skf-name').value.trim()||(($('#skf-text').value.match(/^name:\s*(.+)$/m)||[])[1]||'').trim();const r=await inv('save_skill_file',{name,content:$('#skf-text').value});if(r!==ERR){closeModal();toast('Skill saved');renderMain();}break;}
+    case 'skf-del':{const r=await inv('delete_skill_file',{name:el.dataset.n});if(r!==ERR)renderMain();break;}
+    case 'skf-reveal':inv('reveal_skills_dir');break;
+    case 'skf-import':modal(`<div class="modal-h">Import a skill</div><div class="modal-b"><div class="field"><label>Path to a skill folder or a .md file</label><input class="input mono" id="skf-path" placeholder="/Users/you/Downloads/my-skill" autocomplete="off"></div></div><div class="modal-f"><button class="btn ghost" data-act="close-modal">Cancel</button><button class="btn primary" data-act="skf-import-go">Import</button></div>`);break;
+    case 'skf-import-go':{const r=await inv('import_skill_file',{path:$('#skf-path').value});if(r!==ERR){closeModal();toast('Skill imported');renderMain();}break;}
+    case 'skill-export':{const r=await inv('export_skill_file',{id});if(r!==ERR){toast('Saved as skill file: '+r.name);renderMain();}break;}
+    case 'tg-token-save':{const v=$('#tg-token').value.trim();if(!v){toast('Paste the bot token first','err');break;}const r=await inv('set_telegram_token',{token:v});if(r!==ERR){toast('Token saved to the Keychain');paintTg(r);}break;}
+    case 'tg-token-remove':{const r=await inv('set_telegram_token',{token:null});if(r!==ERR)paintTg(r);break;}
+    case 'tg-remove':{const r=await inv('remove_telegram_chat',{id});if(r!==ERR)paintTg(r);break;}
     case 'skill-del':{const r=await inv('delete_skill',{id});if(r!==ERR)renderMain();break;}
     case 'sch-add':{
       const name=$('#sc-name').value.trim(),spec=$('#sc-spec').value.trim(),task=$('#sc-task').value.trim();
@@ -696,6 +755,11 @@ document.addEventListener('click',async e=>{
       const args=$('#cc-args').value.trim().split(/\s+/).filter(Boolean),env={};
       $('#cc-env').value.split('\n').forEach(l=>{const i=l.indexOf('=');if(i>0)env[l.slice(0,i).trim()]=l.slice(i+1).trim();});
       const r=await inv('save_connector',{connector:{id:0,name,kind:'mcp-stdio',command,args,env,enabled:true,created_at:0}});if(r!==ERR){toast('Connector added');renderMain();}break;}
+    case 'rm-copy':{const l=S.rm&&S.rm.pairing_link;if(!l){toast('No link yet','err');break;}
+      try{await navigator.clipboard.writeText(l);toast('Link copied');}catch(_){const t=document.createElement('textarea');t.value=l;document.body.appendChild(t);t.select();document.execCommand('copy');t.remove();toast('Link copied');}break;}
+    case 'rm-reset':{
+      if(el.dataset.arm!=='1'){el.dataset.arm='1';setTimeout(()=>{el.dataset.arm='';},2600);toast('Click again to disconnect all phones and make a new code');break;}
+      const r=await inv('remote_reset_pairing');if(r!==ERR){toast('New pairing ready');renderMain();}break;}
     case 'reveal-data':{await inv('reveal_data_dir');break;}
     case 'conn-restart':{const r=await inv('restart_connector',{id});if(r!==ERR){toast('Restarted');renderMain();}break;}
     case 'conn-del':{const r=await inv('delete_connector',{id});if(r!==ERR)renderMain();break;}
@@ -711,9 +775,14 @@ document.addEventListener('click',async e=>{
 });
 document.addEventListener('change',async e=>{
   const el=e.target;
+  if(el.dataset.chg==='tg-toggle'){const r=await inv('set_telegram_enabled',{enabled:el.checked});if(r!==ERR)paintTg(r);}
   if(el.dataset.chg==='sch-toggle'){const r=await inv('toggle_schedule',{id:Number(el.dataset.id),enabled:el.checked});if(r!==ERR)renderMain();}
   if(el.dataset.chg==='conn-toggle'){const c=S.conn.stored.find(c=>c.id===Number(el.dataset.id));const r=await inv('save_connector',{connector:{...c,enabled:el.checked}});if(r!==ERR)renderMain();}
-  if(el.dataset.s&&el.type==='checkbox'){setSetting(el.dataset.s,el.checked,el.dataset.s==='practice');}
+  if(el.dataset.s&&el.type==='checkbox'){
+    const k=el.dataset.s;
+    if(k==='remote_enabled'||k==='relay_embedded'){S.settings[k]=el.checked;clearTimeout(saveT);const r=await inv('save_settings',{settings:S.settings});if(r!==ERR)renderMain();return;}
+    setSetting(k,el.checked,k==='practice');
+  }
 });
 document.addEventListener('input',e=>{
   const el=e.target;
