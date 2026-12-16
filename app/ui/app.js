@@ -518,7 +518,8 @@ async function pSettings(){
   <h2>Agents</h2><div class="card rows">${agents}${row('Let delegated agents edit files','Off means they can only read and report back.',sw('delegate_writes',s.delegate_writes))}</div>
   <h2>Permissions</h2><div class="card rows" id="perms">
     ${perm(p.accessibility,'Accessibility','Lets Marsmelo click and type for you.','a','accessibility')}
-    ${perm(p.screen_recording,'Screen Recording','Lets Marsmelo see what is on screen.','s','screen')}</div>
+    ${perm(p.screen_recording,'Screen Recording','Lets Marsmelo see what is on screen. After switching it on, quit and reopen Marsmelo.','s','screen')}
+    ${row('Switched on but still says Needed?','This happens after an update. Reset Marsmelo’s permissions, press Grant, switch both on, then restart Marsmelo.',`<button class="btn sm" data-act="perm-reset">Reset permissions</button>`)}</div>
   <h2>Shortcut</h2><div class="card rows">${row('Command bar','Open the command bar from anywhere.',`<input class="input mono" data-s="hotkey" value="${esc(s.hotkey)}" style="width:150px">`)}</div>
   <h2>Voice</h2><div class="card rows">
     ${row('Send when I stop talking','Start the task as soon as push-to-talk finishes. Off means the words wait in the box for you.',sw('voice_auto_send',s.voice_auto_send!==false))}
@@ -636,6 +637,7 @@ document.addEventListener('click',async e=>{
     case 'upd-check':window.MMUpdate&&window.MMUpdate.openSheet(true);break;
     case 'perm-grant':{const r=await inv('request_permissions');if(r!==ERR){S.st.permissions=r;updateFoot();OB.step===1&&$('.ob')?renderOB():S.page==='settings'&&renderMain();}break;}
     case 'perm-open':inv('open_privacy',{pane:el.dataset.pane});break;
+    case 'perm-reset':{await inv('reset_permissions');toast('Permissions reset. Press Grant to be asked again, then restart Marsmelo.');const r=await inv('request_permissions');if(r!==ERR){S.st.permissions=r;updateFoot();S.page==='settings'&&renderMain();}break;}
     case 'key-save':{const v=$('#keyin').value.trim();if(!v){toast('Paste a key first','err');break;}const r=await inv('set_api_key',{key:v});if(r!==ERR){toast('Key saved');renderMain();}break;}
     case 'key-remove':{const r=await inv('set_api_key',{key:null});if(r!==ERR){toast('Key removed');renderMain();}break;}
     case 'key-test':{const r=await inv('test_key');if(r===ERR)break;const d=(r&&r.data)||r||{};const b=$('#key-res');
