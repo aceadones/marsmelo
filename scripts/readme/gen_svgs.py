@@ -104,31 +104,27 @@ PAL = {
 }
 
 CLOUD_CSS = ('.aura{animation:aura 10s ease-in-out infinite}'
-             '@keyframes aura{0%,100%{transform:rotate(0) scale(1)}25%{transform:rotate(25deg) scale(1.08,1.02)}'
-             '50%{transform:rotate(0) scale(1.03,1.1)}75%{transform:rotate(-25deg) scale(1.1,1.04)}}'
+             '@keyframes aura{0%,100%{transform:rotate(0) scale(1);opacity:.85}25%{transform:rotate(40deg) scale(1.12)}'
+             '50%{transform:rotate(0) scale(1.2);opacity:1}75%{transform:rotate(-40deg) scale(1.1)}}'
              '.fl{animation:fl 4.6s ease-in-out infinite}@keyframes fl{0%,100%{transform:translateY(0)}50%{transform:translateY(-3px)}}')
 
 
 def cloud_defs(blur=4.5):
     return ('<filter id="ab" x="-150%%" y="-150%%" width="400%%" height="400%%"><feGaussianBlur stdDeviation="%s"/></filter>'
-            '<radialGradient id="cg" gradientUnits="userSpaceOnUse" cx="-3" cy="-4" r="24"><stop offset="0" stop-color="#ffffff"/>'
-            '<stop offset=".45" stop-color="#eef7ff"/><stop offset=".8" stop-color="#bfe0ff"/><stop offset="1" stop-color="#9ccbff"/></radialGradient>'
+            '<radialGradient id="ag"><stop offset="0" stop-color="#bfe0ff"/><stop offset=".35" stop-color="#5aa8ff" stop-opacity=".85"/>'
+            '<stop offset=".7" stop-color="#a98bff" stop-opacity=".4"/><stop offset="1" stop-color="#ffb99a" stop-opacity="0"/></radialGradient>'
             '<linearGradient id="iri" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#5aa8ff"/><stop offset=".55" stop-color="#a98bff"/>'
             '<stop offset="1" stop-color="#ffb99a"/></linearGradient>') % blur
 
 
 def pointer(s=1.0, pulse=None, D=None, neg=0):
-    """MarsMelo pointer: navy tailless arrowhead floating in a puffy glass marshmallow-cloud halo."""
-    pet = [(0, -9), (8.6, -2.8), (5.3, 7.3), (-5.3, 7.3), (-8.6, -2.8)]
-    rr = [9.5, 9, 9.8, 8.8, 9.2]
-    glow = ''.join('<circle cx="%s" cy="%s" r="%s"/>' % (x * 1.05, y * 1.05, r + 2.5) for (x, y), r in zip(pet, rr))
-    body = ''.join('<circle cx="%s" cy="%s" r="%s"/>' % (x, y, r) for (x, y), r in zip(pet, rr)) + '<circle r="10.5"/>'
+    """MarsMelo pointer: navy tailless arrowhead in a soft, diffuse aura (no outline); breathes, pulses on click."""
     ps = ' style="animation:%s %ss ease-out -%ss infinite"' % (pulse, D, neg) if pulse else ''
     return ('<g transform="scale(%s)"><g class="fl"><g transform="translate(10 10)"><g%s><g class="aura">'
-            '<g filter="url(#ab)" fill="#a98bff" opacity=".75">%s<circle cx="8" cy="7" r="7" fill="#ffb99a"/></g>'
-            '<g fill="url(#cg)" opacity=".94">%s</g>'
-            '<ellipse cx="-6" cy="-8" rx="5" ry="3" fill="#fff" opacity=".9" transform="rotate(-30 -6 -8)"/></g></g></g>'
-            '<path d="%s" fill="%s" stroke="#ffffff" stroke-width="1.6" stroke-linejoin="round"/></g></g>') % (s, ps, glow, body, ARROW, NAVY)
+            '<g filter="url(#ab)"><circle r="23" fill="url(#ag)"/>'
+            '<circle cx="-8" cy="6" r="9" fill="#a98bff" opacity=".55"/><circle cx="8" cy="8" r="8" fill="#ffb99a" opacity=".5"/></g>'
+            '</g></g></g>'
+            '<path d="%s" fill="%s" stroke="#ffffff" stroke-width="1.6" stroke-linejoin="round"/></g></g>') % (s, ps, ARROW, NAVY)
 
 
 def tile_defs():
@@ -280,6 +276,7 @@ def demo(mode):
              b3=(10.55, 10.95), send=11.65, cd=11.85, sent=14.85, end=16.3)
     # window (frosted glass chrome, solid content)
     body.append(f'<g filter="url(#sh)"><rect x="{wx}" y="{wy}" width="{ww}" height="{wh}" rx="18" fill="{p["card"]}"/></g>'
+                f'<rect x="{wx}" y="{wy}" width="{ww}" height="{wh}" rx="18" fill="{p["card"]}"/>'
                 f'<path d="M{wx} {wy+18}a18 18 0 0 1 18-18h{ww-36}a18 18 0 0 1 18 18v34h-{ww}z" fill="{p["card2"]}"/>'
                 f'<line x1="{wx}" y1="{wy+52}" x2="{wx+ww}" y2="{wy+52}" stroke="{p["line"]}"/>'
                 f'<rect x="{wx+.75}" y="{wy+.75}" width="{ww-1.5}" height="{wh-1.5}" rx="17.3" fill="none" stroke="{"#ffffff" if mode == "light" else "#9ccbff"}" stroke-opacity="{".9" if mode == "light" else ".2"}" stroke-width="1.5"/>')
@@ -330,6 +327,7 @@ def demo(mode):
                 + vis('tn', [(T['sent'] + 0.08, T['end'])], sent, fade=0.12) + '</g>')
     # command bar
     body.append(f'<g filter="url(#sh)"><rect x="{bar_x}" y="{bar_y}" width="{bar_w}" height="{bar_h}" rx="24" fill="{p["bar"]}"/></g>'
+                f'<rect x="{bar_x}" y="{bar_y}" width="{bar_w}" height="{bar_h}" rx="24" fill="{p["bar"]}"/>'
                 f'<rect x="{bar_x+.75}" y="{bar_y+.75}" width="{bar_w-1.5}" height="{bar_h-1.5}" rx="23.3" fill="none" stroke="url(#iri)" stroke-opacity=".7" stroke-width="1.5"/>')
     body.append(f'<g transform="translate({bar_x+38} {bar_y+36})"><rect x="-18" y="-18" width="36" height="36" rx="11" fill="url(#ic)" stroke="#9ccbff"/>'
                 f'<rect x="-11" y="-7" width="22" height="14.5" rx="6.5" fill="url(#mm)" stroke="#9ccbff" stroke-width=".8"/><path d="{ARROW}" transform="translate(3 1) scale(.42)" fill="{NAVY}" stroke="#fff" stroke-width="2.2" stroke-linejoin="round"/></g>')
@@ -402,7 +400,7 @@ def typing(mode):
     return f'''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {H}" width="{W}" height="{H}" role="img" aria-label="MarsMelo command bar typing: Email Sam that I'm running 10 minutes late; Find the cheapest flight to Goa in Safari; Every morning at 9, summarise my unread mail">
 <style>{''.join(css)}</style>
 <defs>{tile_defs()}{cloud_defs()}<filter id="sh" x="-5%" y="-30%" width="110%" height="180%"><feDropShadow dx="0" dy="6" stdDeviation="7" flood-color="{shadow}" flood-opacity="{'.12' if mode == 'light' else '.5'}"/></filter>{F5.defs()}{F7.defs()}</defs>
-<g filter="url(#sh)"><rect x="8" y="6" width="{W-16}" height="{H-16}" rx="26" fill="{p['bar']}"/></g>
+<g filter="url(#sh)"><rect x="8" y="6" width="{W-16}" height="{H-16}" rx="26" fill="{p['bar']}"/></g><rect x="8" y="6" width="{W-16}" height="{H-16}" rx="26" fill="{p['bar']}"/>
 <rect x="8.75" y="6.75" width="{W-17.5}" height="{H-17.5}" rx="25.3" fill="none" stroke="url(#iri)" stroke-opacity=".75" stroke-width="1.5"/>
 <g transform="translate(50 46)"><rect x="-20" y="-20" width="40" height="40" rx="12" fill="url(#ic)" stroke="#9ccbff"/>
 <rect x="-12.5" y="-8" width="25" height="16.5" rx="7.5" fill="url(#mm)" stroke="#9ccbff" stroke-width=".8"/><path d="{ARROW}" transform="translate(3.5 1.5) scale(.46)" fill="{NAVY}" stroke="#fff" stroke-width="2.2" stroke-linejoin="round"/></g>
