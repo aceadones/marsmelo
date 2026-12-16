@@ -19,6 +19,7 @@ use tauri_plugin_notification::NotificationExt;
 use call::{call_expand, call_minimize, call_mute, call_pill_reset, call_pill_saved, call_requeue, call_start, call_state, call_stop, call_toggle, voice_permissions};
 
 mod call;
+mod draw;
 mod updates;
 
 struct AppState {
@@ -586,6 +587,9 @@ fn emitter(app: &AppHandle, scheduled: bool) -> mm_core::agent::Emit {
             _ => {}
         }
         let finished = matches!(e, Event::Finished { .. });
+        if let Event::Draw { .. } = &e {
+            show_overlay(&app, true);
+        }
         let _ = app.emit("mm", &e);
         if finished {
             let app2 = app.clone();
@@ -970,8 +974,11 @@ fn show_overlay(app: &AppHandle, on: bool) {
         if on {
             let _ = w.show();
             let _ = w.set_ignore_cursor_events(true);
-        } else if !app.state::<AppState>().rt.is_running() {
+            draw::show_secondary(app, true);
+        } else if !app.state::<AppState>().rt.is_running() && !draw::has_shapes() {
+            // Drawings outlive the run that made them: stay up until the last one fades or is closed.
             let _ = w.hide();
+            draw::show_secondary(app, false);
         }
     }
 }
@@ -1070,6 +1077,7 @@ fn build_windows(app: &AppHandle) -> tauri::Result<()> {
         .resizable(false)
         .focused(false)
         .focusable(false)
+        .accept_first_mouse(true)
         .position(0.0, 0.0)
         .inner_size(w, h)
         .visible(false)
@@ -1256,6 +1264,7 @@ fn main() {
                 }
         })
         .invoke_handler(tauri::generate_handler![
+            draw::draw_hits,
             app_state,
             save_settings,
             set_mode,

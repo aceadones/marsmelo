@@ -44,6 +44,9 @@ pub fn builtin_tools(can_delegate: bool) -> Vec<ToolSpec> {
         spec("done", "Finish the task. Summary in one short sentence of what you did.",
              obj(json!({"summary": {"type": "string"}}), &["summary"])),
     ];
+    for (name, desc, params) in crate::draw::tool_specs() {
+        t.push(spec(name, desc, params));
+    }
     if can_delegate {
         t.push(spec(
             "delegate",
@@ -139,6 +142,7 @@ pub fn normalize_combo(c: &str) -> String {
 pub fn describe(tool: &str, args: &Value, label: Option<&str>) -> String {
     let l = label.map(|l| format!("\"{l}\"")).unwrap_or_else(|| format!("[{}]", args["id"]));
     let s = |k: &str| args[k].as_str().unwrap_or("").to_string();
+    let target_l = || label.map(|l| format!("\"{l}\"")).unwrap_or_else(|| format!("[{}]", args["target"]));
     match tool {
         "press" => format!("Press {l}"),
         "click" => format!("Click {l}"),
@@ -155,6 +159,12 @@ pub fn describe(tool: &str, args: &Value, label: Option<&str>) -> String {
         "remember" => format!("Remember: {}", short(&s("content"), 50)),
         "ask_user" => format!("Ask: {}", s("question")),
         "done" => "Done".into(),
+        "draw_circle" => format!("Circle {}", target_l()),
+        "draw_arrow" => format!("Point an arrow at {}", target_l()),
+        "label" => format!("Label {}: \"{}\"", target_l(), short(&s("text"), 40)),
+        "say_bubble" => format!("Bubble: {}", short(&s("text"), 60)),
+        "clear_drawings" => "Clear the drawings".into(),
+        "set_mode_intent" => format!("Mode: {}", s("intent")),
         "delegate" => format!("Hand to {}: {}", s("agent"), short(&s("task"), 40)),
         other => format!("{other} {}", short(&args.to_string(), 50)),
     }
@@ -174,6 +184,16 @@ mod tests {
         assert_eq!(normalize_combo("shift+cmd+d"), normalize_combo("cmd+shift+d"));
         assert_eq!(normalize_combo("Option + Control + Command + x"), "ctrl+alt+cmd+x");
         assert_eq!(normalize_combo("cmd+enter"), "cmd+return");
+    }
+
+    #[test]
+    fn drawing_tools_are_offered_and_harmless() {
+        let names: Vec<String> = builtin_tools(false).into_iter().map(|t| t.name).collect();
+        for n in ["draw_circle", "draw_arrow", "say_bubble", "label", "clear_drawings", "set_mode_intent"] {
+            assert!(names.contains(&n.to_string()), "{n}");
+            assert!(risk(n, &json!({"target": 1, "text": "Send"}), Some("Send")).is_none(), "{n} must never need a countdown");
+        }
+        assert_eq!(describe("draw_circle", &json!({"target": 4}), Some("Send")), "Circle \"Send\"");
     }
 
     #[test]

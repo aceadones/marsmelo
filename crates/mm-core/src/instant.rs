@@ -123,6 +123,15 @@ impl Runtime {
                 if !(i == 0 && confirmed) {
                     emit(step(index, action, StepStatus::Running, None));
                 }
+                // Drawings are the overlay's business, not the desktop's.
+                if let Action::System { op } = action
+                    && let Some(ev) = crate::draw::instant_event(op)
+                {
+                    emit(ev);
+                    done += 1;
+                    emit(step(index, action, StepStatus::Ok, None));
+                    continue;
+                }
                 let d = desktop.clone();
                 let a = action.clone();
                 let res = tokio::task::spawn_blocking(move || run_action(&*d, &a)).await.map_err(|e| anyhow!("{e}")).and_then(|r| r);

@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <title>Marsmelo overlay</title>
 <link rel="stylesheet" href="pill.css">
+<link rel="stylesheet" href="overlay.css">
 <style>
 :root{color-scheme:light}
 html,body{margin:0;width:100%;height:100%;background:transparent!important;overflow:hidden;pointer-events:none;user-select:none;-webkit-user-select:none;font:12.5px/1.3 -apple-system,"SF Pro Text",system-ui,sans-serif}
@@ -41,6 +42,7 @@ html,body{margin:0;width:100%;height:100%;background:transparent!important;overf
 </style>
 </head>
 <body>
+<div id="draw"><svg id="dsvg" xmlns="http://www.w3.org/2000/svg"></svg><div id="dhtml"></div></div>
 <div id="stage">
   <div id="cur">
     <div class="aura"><i class="edge"></i><i class="fl"></i><i class="a3"></i></div>
@@ -139,5 +141,6 @@ listen('mm',e=>{
 listen('mm-error',e=>{active=false;clearTimeout(thinkT);show();setPill('error',MMPill.short(String(e.payload)),{hideAfter:2400});});
 })();
 </script>
+<script src="overlay.js"></script>
 </body>
 </html>

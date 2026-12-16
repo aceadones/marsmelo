@@ -3,6 +3,7 @@
 //! short countdown the person can cancel; real mouse movement pauses the run.
 
 use crate::desktop::{Desktop, ScreenUpdate, View, screen_update};
+use crate::draw::{self, ModeIntent};
 use crate::events::{Control, CursorPhase, Event, RunStatus, StepStatus};
 use crate::tools::{self, describe, risk};
 use crate::{Mode, Runtime, Settings};
@@ -126,6 +127,8 @@ pub struct Agent {
     recipe: Mutex<Vec<String>>,
     /// Risky actions already carried out in this run (by reason).
     risky_done: Mutex<Vec<String>>,
+    /// Show (point at things, click nothing) or Do; `None` until the wording or the model decides.
+    intent: Mutex<Option<ModeIntent>>,
 }
 
 /// Replace every full screen list in the history with a short note.
@@ -182,7 +185,21 @@ impl Agent {
             step_no: Mutex::new(0),
             recipe: Mutex::new(vec![]),
             risky_done: Mutex::new(vec![]),
+            intent: Mutex::new(None),
         }
+    }
+
+    /// Set this task's Show/Do intent (the instant rule, or the model's `set_mode_intent`).
+    pub fn set_intent(&self, i: Option<ModeIntent>) {
+        *self.intent.lock().unwrap() = i;
+    }
+
+    fn show_mode(&self) -> bool {
+        *self.intent.lock().unwrap() == Some(ModeIntent::Show)
+    }
+
+    fn pointer(&self) -> Option<(f64, f64)> {
+        self.cursor.lock().unwrap().or_else(|| self.desktop.mouse())
     }
 
     fn emit(&self, e: Event) {
@@ -282,6 +299,8 @@ impl Agent {
             self.emit(Event::Step { index, tool: call.name.clone(), label: describe(&call.name, args, None), pill: tools::pill_label(&call.name, args, None), status: StepStatus::Failed, detail: Some("invalid element id".into()) });
             return StepResult::fail("That element id is out of range. Look at the screen list and use one of its ids.");
         }
+        // Drawing tools name their element with `target`; look it up the same way.
+        let id = id.or_else(|| draw::is_draw_tool(&call.name).then(|| draw::parse_target(args).ok()).flatten());
         let node = id.and_then(|i| view.node(i)).cloned();
         let mut label = node.as_ref().and_then(|n| n.label.clone());
         if call.name == "click_at" {
@@ -327,6 +346,17 @@ impl Agent {
             return StepResult::fail("The person moved the mouse, so this step was skipped. Check the new screen before continuing.");
         }
 
+        // Show mode: the click or the typing becomes a circle and a bubble; nothing is done.
+        if self.show_mode() && draw::show_converts(&call.name) {
+            self.emit(step(StepStatus::Running, None));
+            for shape in draw::show_shapes(&call.name, args, node.as_ref(), self.pointer()) {
+                self.emit(shape.event());
+            }
+            self.emit(step(StepStatus::Ok, None));
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            return StepResult::ok("Shown on screen only (Show mode): nothing was clicked or typed. Continue with the next thing to point at, or call done.");
+        }
+
         self.emit(step(StepStatus::Running, None));
         if let Some(f) = node.as_ref().and_then(|n| n.frame) {
             let (cx, cy) = f.center();
@@ -369,7 +399,7 @@ impl Agent {
             Ok(r) => {
                 let st = if r.ok { StepStatus::Ok } else { StepStatus::Failed };
                 self.emit(step(st, if r.ok { None } else { Some(r.text.clone()) }));
-                if r.ok && !matches!(call.name.as_str(), "say" | "remember" | "done" | "ask_user" | "wait") {
+                if r.ok && !matches!(call.name.as_str(), "say" | "remember" | "done" | "ask_user" | "wait" | "set_mode_intent") && !draw::is_draw_tool(&call.name) {
                     self.recipe.lock().unwrap().push(r.recipe.clone().unwrap_or_else(|| text.clone()));
                 }
             }
@@ -484,8 +514,28 @@ impl Agent {
             }
             "say" => {
                 self.emit(Event::Say { text: s("text") });
+                if let Some(b) = draw::answer_bubble(&s("text"), self.pointer()) {
+                    self.emit(b);
+                }
                 StepResult::ok("shown")
             }
+            n if draw::is_draw_tool(n) => match draw::run_tool(n, args, view, self.pointer()) {
+                Ok(out) => {
+                    for e in out.events {
+                        self.emit(e);
+                    }
+                    StepResult::ok(out.text)
+                }
+                Err(e) => StepResult::fail(e),
+            },
+            "set_mode_intent" => match ModeIntent::parse(&s("intent")) {
+                Some(i) => {
+                    self.set_intent(Some(i));
+                    self.emit(Event::ModeIntent { intent: i.as_str().into(), source: "model".into() });
+                    StepResult::ok(format!("Mode is now {}.", i.as_str()))
+                }
+                None => StepResult::fail("intent must be \"show\" or \"do\""),
+            },
             "remember" => {
                 let kind = if s("kind") == "note" { MemoryKind::Note } else { MemoryKind::User };
                 let content = s("content");
@@ -637,6 +687,9 @@ impl Agent {
             if resp.tool_calls.is_empty() {
                 // A plain answer: show it and finish.
                 let text = if resp.text.trim().is_empty() { "Done.".to_string() } else { resp.text.trim().to_string() };
+                if let Some(b) = draw::answer_bubble(&text, self.pointer()) {
+                    self.emit(b);
+                }
                 return finish(RunStatus::Answered, text, steps, usage);
             }
             if let Some((status, summary)) = results.iter().find_map(|(_, r)| r.finished.clone()) {
@@ -764,6 +817,10 @@ mod tests {
     }
 
     async fn run_script(calls: Vec<ToolCall>, advertised: &[&str], practice: bool) -> (Vec<Event>, Arc<Runtime>, Arc<PracticeDesktop>) {
+        run_script_intent(calls, advertised, practice, None).await
+    }
+
+    async fn run_script_intent(calls: Vec<ToolCall>, advertised: &[&str], practice: bool, intent: Option<ModeIntent>) -> (Vec<Event>, Arc<Runtime>, Arc<PracticeDesktop>) {
         let rt = Runtime::open_in_memory().unwrap();
         let desktop = Arc::new(PracticeDesktop::default());
         let events = Arc::new(Mutex::new(vec![]));
@@ -783,6 +840,7 @@ mod tests {
             1,
             advertised.iter().map(|s| s.to_string()),
         );
+        agent.set_intent(intent);
         let specs: Vec<ToolSpec> = vec![];
         let _ = agent.run("t", specs, "sys".into(), vec![]).await;
         let evs = events.lock().unwrap().clone();
@@ -829,5 +887,47 @@ mod tests {
         let (evs, _rt, desk) = run_script(vec![call("press", json!({"id": 4294967297u64}))], &["press", "done"], true).await;
         assert!(evs.iter().any(|e| matches!(e, Event::Step { status: StepStatus::Failed, detail: Some(d), .. } if d == "invalid element id")));
         assert!(desk.log.lock().unwrap().is_empty());
+    }
+
+    fn drawn(evs: &[Event]) -> Vec<serde_json::Value> {
+        evs.iter().filter_map(|e| if let Event::Draw { shape } = e { Some(shape.clone()) } else { None }).collect()
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn show_mode_draws_instead_of_clicking() {
+        let calls = vec![call("press", json!({"id": 1})), call("type_text", json!({"text": "hi"}))];
+        let (evs, _rt, desk) = run_script_intent(calls, &["press", "type_text", "done"], true, Some(ModeIntent::Show)).await;
+        assert!(desk.log.lock().unwrap().is_empty(), "nothing may be clicked or typed: {:?}", desk.log.lock().unwrap());
+        let shapes = drawn(&evs);
+        assert!(shapes.iter().any(|s| s["kind"] == "circle"), "{shapes:?}");
+        assert!(shapes.iter().any(|s| s["text"] == "Click “New Message”"));
+        assert!(!evs.iter().any(|e| matches!(e, Event::Confirm { .. })));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn do_mode_still_clicks_and_the_model_can_switch_to_show() {
+        let (_evs, _rt, desk) = run_script(vec![call("press", json!({"id": 1}))], &["press", "done"], true).await;
+        assert!(desk.log.lock().unwrap().iter().any(|l| l.starts_with("press")));
+        let calls = vec![call("set_mode_intent", json!({"intent": "show"})), call("press", json!({"id": 1}))];
+        let (evs, _rt, desk) = run_script(calls, &["set_mode_intent", "press", "done"], true).await;
+        assert!(desk.log.lock().unwrap().is_empty());
+        assert!(evs.iter().any(|e| matches!(e, Event::ModeIntent { intent, source } if intent == "show" && source == "model")));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn draw_tools_land_on_real_controls_and_a_short_say_is_also_a_bubble() {
+        let calls = vec![
+            call("draw_circle", json!({"target": 1})),
+            call("label", json!({"target": 1, "text": "Start here"})),
+            call("say", json!({"text": "Click it."})),
+            call("draw_circle", json!({"target": 4000})),
+        ];
+        let (evs, _rt, _d) = run_script(calls, &["draw_circle", "label", "say", "done"], true).await;
+        let shapes = drawn(&evs);
+        assert_eq!(shapes[0]["kind"], "circle");
+        assert!(shapes[0]["x"].as_f64().unwrap() < 250.0, "circle must surround the New Message button at x=250");
+        assert_eq!(shapes[1]["text"], "Start here");
+        assert_eq!(shapes[2]["kind"], "bubble");
+        assert!(evs.iter().any(|e| matches!(e, Event::Step { tool, status: StepStatus::Failed, .. } if tool == "draw_circle")));
     }
 }
