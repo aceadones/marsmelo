@@ -8,7 +8,7 @@ const KEEP=/[?&]keep/.test(location.search);/* dev preview: hold Done/notice on 
 const reduce=matchMedia('(prefers-reduced-motion: reduce)').matches;
 const SPEEDS={deliberate:'Deliberate',balanced:'Balanced',fast:'Fast'};
 
-const S={run:false,brain:'',task:'',title:'',working:false,paused:false,ask:'',confirm:null,left:0,fin:null,
+const S={run:false,brain:'',task:'',title:'',working:false,progress:null,paused:false,ask:'',confirm:null,left:0,fin:null,
   call:{active:false,status:'Listening',muted:false,queued:0},ptt:false,speed:'balanced',notice:null,queued:0,thinkAt:0};
 let finT=0,noticeT=0,cdT=0,hideT=0,shown=false,shownKey='',lvl=0,lvlRaf=0;
 
@@ -33,7 +33,8 @@ function derive(){
   if(S.run){
     const instant=/^instant/i.test(S.brain);
     const w=S.working||instant?'Working':'Thinking';
-    return {s:w==='Working'?'working':'thinking',w,t:taskTitle(),stop:true,chip:true};
+    const pr=S.progress,t=taskTitle();
+    return {s:w==='Working'?'working':'thinking',w,t:pr?`${t} · Step ${pr[0]} of ${pr[1]}`:t,stop:true,chip:true};
   }
   if(S.fin){
     const f=S.fin,bad=f.status==='failed'||f.status==='gave_up';
@@ -125,11 +126,11 @@ listen('mm',e=>{
   const p=e.payload||{};
   switch(p.type){
     case 'run_started':
-      clearTimeout(finT);S.fin=null;S.run=true;S.brain=p.brain||'';S.task=p.task||'';S.title='';S.working=false;S.paused=false;S.ask='';endCountdown();
+      clearTimeout(finT);S.fin=null;S.run=true;S.brain=p.brain||'';S.task=p.task||'';S.title='';S.progress=null;S.working=false;S.paused=false;S.ask='';endCountdown();
       break;
     case 'title':S.title=p.text||'';break;
     case 'thinking':S.working=false;S.ask='';break;
-    case 'step':if(p.status==='running')S.working=true;else if(p.status==='ok'||p.status==='failed'){S.working=false;S.ask='';}break;
+    case 'step':if(Array.isArray(p.progress))S.progress=p.progress;if(p.status==='running')S.working=true;else if(p.status==='ok'||p.status==='failed'){S.working=false;S.ask='';}break;
     case 'paused':S.paused=true;break;
     case 'resumed':S.paused=false;break;
     case 'ask_user':S.ask=p.question||'Question';break;

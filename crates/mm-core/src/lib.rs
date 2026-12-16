@@ -3,6 +3,7 @@
 
 pub mod agent;
 pub mod background;
+pub mod bridge_tool;
 pub mod call;
 pub mod connectors;
 pub mod desktop;
@@ -10,6 +11,7 @@ pub mod events;
 pub mod instant;
 pub mod island;
 pub mod locate;
+pub mod looping;
 pub mod mcp_server;
 pub mod pill;
 pub mod prompt;
