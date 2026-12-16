@@ -4,7 +4,7 @@ const $=s=>document.querySelector(s);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const inp=$('#inp'),go=$('#go'),run=$('#run');
 const I={ok:'<svg class="i" viewBox="0 0 16 16"><path d="m3.5 8.5 3 3 6-7"/></svg>',x:'<svg class="i" viewBox="0 0 16 16"><path d="m4 4 8 8M12 4l-8 8"/></svg>',dash:'<svg class="i" viewBox="0 0 16 16"><path d="M4 8h8"/></svg>'};
-let st=null,lastEsc=0,theme='system';
+let st=null,lastEsc=0,theme='system',byVoice=false;
 function applyTheme(t){theme=t||'system';if(t==='light'||t==='dark')document.documentElement.dataset.theme=t;else delete document.documentElement.dataset.theme;}
 invoke('app_state').then(s=>applyTheme(s.settings.theme)).catch(()=>{});
 listen('settings',e=>applyTheme(e.payload&&e.payload.theme));
@@ -54,11 +54,12 @@ const V=MMVoice.create({
   onState:s=>{$('.in-row').classList.toggle('hearing',s!=='idle');inp.placeholder=s==='idle'?'Tell Marsmelo what to do…':'Listening…';},
   onFinal:text=>{
     if(st&&!st.fin){invoke('control',{c:{type:'steer',text}});inp.value='';return;}
+    byVoice=true;
     if(autoSend)submit();else inp.focus();
   },
   onError:m=>{inp.placeholder=m;setTimeout(()=>{if(!V.active)inp.placeholder='Tell Marsmelo what to do…';},4000);}
 });
-mic.onclick=()=>V.toggle();
+mic.onclick=()=>{invoke('speak_stop').catch(()=>{});V.toggle();};
 let alwaysAsk=false;
 invoke('app_state').then(s=>{alwaysAsk=!!s.settings.always_ask;}).catch(()=>{});
 listen('settings',e=>{if(e.payload)alwaysAsk=!!e.payload.always_ask;});
@@ -67,7 +68,8 @@ function submit(){
   const t=inp.value.trim();
   if(!t||st&&!st.fin)return;
   st=fresh();setRunning(true);inp.disabled=true;paint();
-  invoke('run_task',{task:t,chatId:null}).catch(e=>{
+  const bv=byVoice;byVoice=false;
+  invoke('run_task',{task:t,chatId:null,byVoice:bv}).catch(e=>{
     st={...fresh(),fin:{status:'failed',summary:String(e),steps:0,ms:0}};setRunning(false);inp.disabled=false;paint();
   });
 }
@@ -75,6 +77,7 @@ go.onclick=()=>{if(st&&!st.fin)invoke('control',{c:{type:'stop'}});else submit()
 inp.addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.isComposing){e.preventDefault();submit();}});
 document.addEventListener('keydown',e=>{
   if(e.key!=='Escape')return;
+  invoke('speak_stop').catch(()=>{});
   const running=st&&!st.fin;
   if(!running){invoke('hide_bar');return;}
   const n=Date.now();if(n-lastEsc<600)invoke('control',{c:{type:'stop'}});lastEsc=n;

@@ -12,10 +12,12 @@ pub enum Event {
     Thinking { round: u32 },
     BrainReply { ms: u64, first_token_ms: Option<u64>, steps: usize },
     Text { text: String },
-    Step { index: u32, tool: String, label: String, status: StepStatus, detail: Option<String> },
+    /// `pill` is the short cursor-pill text (28 characters at most).
+    Step { index: u32, tool: String, label: String, pill: String, status: StepStatus, detail: Option<String> },
     Cursor { x: f64, y: f64, phase: CursorPhase },
     Highlight { rect: Rect, label: String },
-    Confirm { id: u32, reason: String, seconds: u32, needs_click: bool },
+    /// `action` is a short verb for the countdown pill: "Sending".
+    Confirm { id: u32, reason: String, seconds: u32, needs_click: bool, action: String },
     ConfirmResolved { id: u32, approved: bool },
     Say { text: String },
     AskUser { question: String },

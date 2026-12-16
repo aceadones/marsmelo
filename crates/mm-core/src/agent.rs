@@ -272,7 +272,7 @@ impl Agent {
         let id = args["id"].as_u64().and_then(|v| u32::try_from(v).ok());
         if args["id"].is_number() && id.is_none() {
             let index = self.next_step_no();
-            self.emit(Event::Step { index, tool: call.name.clone(), label: describe(&call.name, args, None), status: StepStatus::Failed, detail: Some("invalid element id".into()) });
+            self.emit(Event::Step { index, tool: call.name.clone(), label: describe(&call.name, args, None), pill: tools::pill_label(&call.name, args, None), status: StepStatus::Failed, detail: Some("invalid element id".into()) });
             return StepResult::fail("That element id is out of range. Look at the screen list and use one of its ids.");
         }
         let node = id.and_then(|i| view.node(i)).cloned();
@@ -288,10 +288,12 @@ impl Agent {
         }
         let index = self.next_step_no();
         let text = describe(&call.name, args, label.as_deref());
+        let pill = tools::pill_label(&call.name, args, label.as_deref());
         let step = |status, detail: Option<String>| Event::Step {
             index,
             tool: call.name.clone(),
             label: text.clone(),
+            pill: pill.clone(),
             status,
             detail,
         };
@@ -337,7 +339,7 @@ impl Agent {
                 reason = format!("Again? {reason} (this already happened once in this task)");
             }
             let needs_click = self.settings.always_ask || repeat;
-            self.emit(Event::Confirm { id: index, reason: reason.clone(), seconds: secs, needs_click });
+            self.emit(Event::Confirm { id: index, reason: reason.clone(), seconds: secs, needs_click, action: crate::pill::confirm_action(&reason) });
             let go = self.inbox.countdown(index, secs, needs_click).await;
             if go {
                 self.risky_done.lock().unwrap().push(key);

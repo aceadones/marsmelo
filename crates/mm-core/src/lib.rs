@@ -7,7 +7,9 @@ pub mod desktop;
 pub mod events;
 pub mod locate;
 pub mod mcp_server;
+pub mod pill;
 pub mod prompt;
+pub mod speech;
 pub mod tools;
 
 use agent::{Agent, Emit, Inbox};
@@ -66,6 +68,12 @@ pub struct Settings {
     pub notify: bool,
     /// After the first round, send the model only what changed on screen.
     pub screen_diff: bool,
+    /// Talk back with the Mac's own voice: off, only after a spoken request (default), or always.
+    pub speak_replies: speech::SpeakReplies,
+    /// Name of the system voice. Empty means the system default.
+    pub speech_voice: String,
+    /// Speaking speed, 1.0 = normal.
+    pub speech_rate: f32,
 }
 
 impl Default for Settings {
@@ -96,6 +104,9 @@ impl Default for Settings {
             onboarded: false,
             notify: true,
             screen_diff: true,
+            speak_replies: speech::SpeakReplies::WhenAsked,
+            speech_voice: String::new(),
+            speech_rate: 1.0,
         }
     }
 }

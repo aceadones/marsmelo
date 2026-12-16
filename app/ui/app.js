@@ -133,7 +133,7 @@ const V=MMVoice.create({
   getText:()=>{const t=$('#cin');return t?t.value:'';},
   setText:x=>{const t=$('#cin');if(t){t.value=x;autogrow();updateSend();}},
   onState:st=>{const b=$('.comp-box');if(b)b.classList.toggle('hearing',st!=='idle');},
-  onFinal:()=>{if(S.settings.voice_auto_send!==false)doSend();else{const t=$('#cin');t&&t.focus();}},
+  onFinal:()=>{S.byVoice=true;if(S.settings.voice_auto_send!==false)doSend();else{const t=$('#cin');t&&t.focus();}},
   onError:m=>toast(m,'err'),
   // Dictation belongs to the chat it started in: if you moved elsewhere it becomes that chat's draft.
   getContext:()=>({page:S.page,chatId:S.chatId}),
@@ -183,7 +183,8 @@ async function doSend(){
   const tmpId='tmp'+Date.now();
   S.msgs.push({id:tmpId,role:'user',content:text,created_at:Date.now()/1000,tmp:true});
   if(!wasGreeting)renderThread(true);
-  const r=await inv('run_task',{task:text,chatId:S.chatId});
+  const byVoice=!!S.byVoice;S.byVoice=false;
+  const r=await inv('run_task',{task:text,chatId:S.chatId,byVoice});
   const failed=r===ERR||req.failed;
   if(failed){
     // Only undo what this request did; never touch a different run, or a draft typed meanwhile.
@@ -500,12 +501,18 @@ async function pSettings(){
     ${row('Send when I stop talking','Start the task as soon as push-to-talk finishes. Off means the words wait in the box for you.',sw('voice_auto_send',s.voice_auto_send!==false))}
     ${row('Language','Speech language, like en-US or de-DE. Leave empty to use your Mac’s language.',`<input class="input mono" data-s="voice_locale" value="${esc(s.voice_locale||'')}" placeholder="System language" style="width:150px">`)}
     ${row('Push-to-talk shortcut','Hold to talk, let go to finish. Leave empty to turn it off.',`<input class="input mono" data-s="push_to_talk_hotkey" value="${esc(s.push_to_talk_hotkey||'')}" placeholder="Alt+Shift+Space" style="width:150px">`)}
+    ${row('Speak replies','Short spoken answers with your Mac’s own voice. Nothing leaves your Mac. Esc or the talk shortcut silences it.',seg('speak_replies',[['off','Off'],['when_asked','When I use voice'],['always','Always']],s.speak_replies||'when_asked'))}
+    ${row('Voice','Any voice installed on this Mac.',`<div style="display:flex;gap:8px"><select class="input" id="voice-sel" data-s="speech_voice" style="width:200px"><option value="">System default</option>${s.speech_voice?`<option value="${esc(s.speech_voice)}" selected>${esc(s.speech_voice)}</option>`:''}</select><button class="btn sm" data-act="speak-test">Try it</button></div>`)}
+    ${row('Speaking speed','','<div style="display:flex;gap:10px;align-items:center"><input class="range" type="range" min="0.6" max="1.6" step="0.1" data-s="speech_rate" data-num="1" value="'+(s.speech_rate||1)+'"><b id="sr-v" style="width:36px">'+Number(s.speech_rate||1).toFixed(1)+'×</b></div>')}
     ${row('Microphone','Marsmelo asks the first time you use voice. Speech is transcribed on this Mac.',`<button class="btn sm" data-act="perm-open" data-pane="mic">Open Settings</button>`)}
   </div>
   <h2>Appearance</h2><div class="card rows">${row('Theme','',seg('theme',[['system','System'],['light','Light'],['dark','Dark']],s.theme||'system'))}</div>
   <h2>About</h2><div class="card rows">${row('Marsmelo',`Version ${esc(st.version||'')}`,'')}${row('Data folder',`<span class="mono sel">${esc(st.data_dir||'')}</span>`,`<button class="btn sm" data-act="reveal-data">Show in Finder</button>`)}</div></div>`;
 }
 AFTER.settings=tok=>{
+  inv('voices').then(l=>{const sel=$('#voice-sel');if(!sel||l===ERR||!Array.isArray(l))return;const cur=S.settings.speech_voice||'';
+    sel.innerHTML='<option value="">System default</option>'+l.map(v=>`<option value="${esc(v.name)}" ${v.name===cur?'selected':''}>${esc(v.name)} · ${esc(v.locale)}</option>`).join('');
+    if(cur&&!l.some(v=>v.name===cur))sel.insertAdjacentHTML('beforeend',`<option value="${esc(cur)}" selected>${esc(cur)}</option>`);});
   pollT=setInterval(async()=>{if(S.page!=='settings')return;const s=await _inv('app_state').catch(()=>null);if(!s)return;
     const old=JSON.stringify(S.st&&S.st.permissions);S.st=s;if(JSON.stringify(s.permissions)!==old&&!document.activeElement.matches('input,textarea'))renderMain();updateFoot();},3000);
 };
@@ -581,7 +588,8 @@ document.addEventListener('click',async e=>{
       if(S.chatId===id){S.msgs=[];S.chatId=null;}
       await loadChats();renderNav();renderMain();break;}
     case 'send':doSend();break;
-    case 'mic':V.toggle();break;
+    case 'speak-test':inv('speak_test',{voice:S.settings.speech_voice||'',rate:Number(S.settings.speech_rate)||1});break;
+    case 'mic':inv('speak_stop');V.toggle();break;
     case 'stop':inv('control',{c:{type:'stop'}});break;
     case 'chip':{const t=$('#cin');if(t){t.value=el.dataset.t;autogrow();updateSend();t.focus();}break;}
     case 'toggle-practice':{S.settings.practice=!S.settings.practice;queueSave();renderMain();updateFoot();break;}
@@ -648,6 +656,7 @@ document.addEventListener('input',e=>{
   if(el.dataset&&el.dataset.s&&el.type!=='checkbox'){
     const v=el.dataset.num?Number(el.value):el.value;
     if(el.dataset.s==='confirm_seconds'){const o=$('#cs-v');if(o)o.textContent=v+'s';}
+    if(el.dataset.s==='speech_rate'){const o=$('#sr-v');if(o)o.textContent=v.toFixed(1)+'×';}
     setSetting(el.dataset.s,v);
   }
 });
@@ -662,6 +671,7 @@ document.addEventListener('keydown',e=>{
   else if(mod&&e.key==='k'){e.preventDefault();if(S.page!=='home')navigate('home',S.chatId).then(()=>$('#cin')&&$('#cin').focus());else{const t=$('#cin');t&&t.focus();}}
   else if(mod&&e.key===','){e.preventDefault();navigate('settings');}
   else if(e.key==='Escape'){
+    inv('speak_stop');
     if($('.scrim')&&!$('.ob')){closeModal();return;}
     const n=Date.now();if(running()&&n-(S.lastEsc||0)<600){inv('control',{c:{type:'stop'}});toast('Stopping…');}S.lastEsc=n;
   }

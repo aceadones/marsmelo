@@ -155,6 +155,8 @@ pub fn describe(tool: &str, args: &Value, label: Option<&str>) -> String {
     }
 }
 
+pub use crate::pill::pill_label;
+
 pub fn short(s: &str, n: usize) -> String {
     if s.chars().count() <= n { s.to_string() } else { format!("{}…", s.chars().take(n).collect::<String>()) }
 }
