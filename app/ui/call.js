@@ -61,6 +61,10 @@ async function gate(){
   if(problems().length)return false;                       // banner already shows what to do
   if(!seen()){const ok=await explain();if(!ok)return false;markSeen();}
   await refresh(true);                                       // triggers the system prompts
+  if(!allOk()&&!problems().length){                          // macOS only asks once: go to the page where it is switched on
+    const pane=P.mic!=='authorized'?'mic':'speech';
+    invoke('open_privacy',{pane}).catch(()=>{});
+  }
   return allOk();
 }
 /* A sidecar error that names a permission: show the banner. */

@@ -650,7 +650,7 @@ document.addEventListener('click',async e=>{
     case 'speak-test':inv('speak_test',{voice:S.settings.speech_voice||'',rate:Number(S.settings.speech_rate)||1});break;
     case 'mic':inv('speak_stop');if(V.active)V.toggle();else MMPerm.gate().then(ok=>{if(ok)V.toggle();});break;
     case 'call':MMCall.toggle();break;
-    case 'perm-voice':await MMPerm.gate();await MMPerm.refresh(true);S.page==='settings'&&renderMain();break;
+    case 'perm-voice':{await MMPerm.gate();await MMPerm.refresh(true);const st=MMPerm.state;const miss=st.mic!=='authorized'?'mic':st.speech!=='authorized'?'speech':null;if(miss){await inv('open_privacy',{pane:miss});toast(miss==='mic'?'Switch Marsmelo on under Microphone, then restart it.':'Switch Marsmelo on under Speech Recognition, then restart it.');}S.page==='settings'&&renderMain();break;}
     case 'perm-voice-check':await MMPerm.refresh(false);S.page==='settings'&&renderMain();break;
     case 'stop':inv('control',{c:{type:'stop'}});break;
     case 'chip':{const t=$('#cin');if(t){t.value=el.dataset.t;autogrow();updateSend();t.focus();}break;}
@@ -661,7 +661,9 @@ document.addEventListener('click',async e=>{
     case 'close-modal':closeModal();break;
     case 'bots-beta':S.hlChannel=true;navigate('settings',null);break;
     case 'upd-check':window.MMUpdate&&window.MMUpdate.openSheet(true);break;
-    case 'perm-grant':{const r=await inv('request_permissions');if(r!==ERR){S.st.permissions=r;updateFoot();OB.step===1&&$('.ob')?renderOB():S.page==='settings'&&renderMain();}break;}
+    case 'perm-grant':{const r=await inv('request_permissions');if(r!==ERR){S.st.permissions=r;updateFoot();OB.step===1&&$('.ob')?renderOB():S.page==='settings'&&renderMain();
+      /* macOS shows its prompt only once. If something is still missing, take the user straight to the right Settings page. */
+      const miss=!r.accessibility?'accessibility':!r.screen_recording?'screen':null;if(miss){await inv('open_privacy',{pane:miss});toast(miss==='screen'?'Switch Marsmelo on under Screen & System Audio Recording, then restart it.':'Switch Marsmelo on under Accessibility.');}}break;}
     case 'perm-open':inv('open_privacy',{pane:el.dataset.pane});break;
     case 'perm-reset':{await inv('reset_permissions');toast('Permissions reset. Press Grant to be asked again, then restart Marsmelo.');const r=await inv('request_permissions');if(r!==ERR){S.st.permissions=r;updateFoot();S.page==='settings'&&renderMain();}break;}
     case 'key-save':{const v=$('#keyin').value.trim();if(!v){toast('Paste a key first','err');break;}const r=await inv('set_api_key',{key:v});if(r!==ERR){toast('Key saved');renderMain();}break;}
