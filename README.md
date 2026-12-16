@@ -2,6 +2,14 @@
 
 <img alt="MarsMelo. Say it. Your Mac does it. The MarsMelo cursor and command bar popping out of a dark stage." src="assets/readme/hero.png" width="100%">
 
+**Install in one line** (macOS 13+, Apple Silicon and Intel, opens with no security warning):
+
+```bash
+curl -fsSL https://github.com/aceadones/marsmelo/releases/latest/download/install.sh | sh
+```
+
+<sub>Prefer Homebrew: <code>brew install --cask aceadones/marsmelo/marsmelo</code> · or the <a href="#install">DMG and other ways</a></sub>
+
 <h1>MarsMelo</h1>
 
 **Say it. Your Mac does it.**
