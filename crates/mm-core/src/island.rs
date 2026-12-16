@@ -216,7 +216,7 @@ pub fn clean_title(raw: &str) -> String {
 /// The fallback title: the first three words of the request.
 pub fn title_fallback(task: &str) -> String {
     let t = task.split_whitespace().take(3).collect::<Vec<_>>().join(" ");
-    let t = t.trim_end_matches(|c: char| matches!(c, ',' | '.' | ':' | ';' | '!' | '?'));
+    let t = t.trim_end_matches([',', '.', ':', ';', '!', '?']);
     clip_chars(t, TITLE_CHARS)
 }
 
