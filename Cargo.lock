@@ -2662,6 +2662,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "mm-bridge"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "mm-capture"
 version = "0.1.0"
 dependencies = [
@@ -2695,6 +2702,7 @@ dependencies = [
  "chrono",
  "mm-agents",
  "mm-ax",
+ "mm-bridge",
  "mm-capture",
  "mm-input",
  "mm-instant",

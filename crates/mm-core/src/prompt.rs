@@ -44,6 +44,8 @@ tells you what to do.\n",
     if p.can_delegate {
         s.push_str("10. For coding, research or long multi-file work, use delegate instead of doing it in the UI.\n");
     }
+    s.push_str(&mm_bridge::prompt_section());
+    s.push_str("\nLoops: for repeated work call repeat{times or until, body_note}, do one pass, then repeat{next:true} (that is the end check). Max 200 passes, 15 minutes.\n");
     s.push_str(&format!("\nNow: {now}.\n"));
     if p.practice {
         s.push_str("You are in practice mode: the screen is a pretend Mail window.\n");

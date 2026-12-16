@@ -350,7 +350,7 @@ function onMM(p){
     case 'step':{
       let s=R.steps[R.idx[p.index]];
       if(!s){s={};R.idx[p.index]=R.steps.length;R.steps.push(s);}
-      Object.assign(s,{label:p.label,status:p.status,detail:p.detail,tool:p.tool});
+      Object.assign(s,{label:p.progress?`Step ${p.progress[0]} of ${p.progress[1]} · ${p.label}`:p.label,status:p.status,detail:p.detail,tool:p.tool});
       R.openText=false;if(p.status==='running')R.status='';break;}
     case 'confirm':showConfirm(p);break;
     case 'confirm_resolved':
@@ -560,6 +560,7 @@ async function pSettings(){
     ${perm(p.screen_recording,'Screen Recording','Lets Marsmelo see what is on screen. After switching it on, quit and reopen Marsmelo.','s','screen')}
     ${vperm('mic','Microphone','Lets Marsmelo hear you. Speech is turned into text on this Mac.')}
     ${vperm('speech','Speech Recognition','Turns what you say into text, on this Mac.')}
+    ${row('Automation','Lets Marsmelo use Mail, Notes, Calendar, Music, Finder and other apps directly, without clicking. macOS asks the first time; switch each app on here. If it is off, Marsmelo falls back to clicking.',`<button class="btn sm" data-act="perm-open" data-pane="automation">Open Settings</button>`)}
     ${row('Switched on but still says Needed?','This happens after an update. Reset Marsmelo’s permissions, press Grant, switch both on, then restart Marsmelo.',`<button class="btn sm" data-act="perm-reset">Reset permissions</button>`)}</div>
   <h2>Shortcut</h2><div class="card rows">${row('Command bar','Open the command bar from anywhere.',`<input class="input mono" data-s="hotkey" value="${esc(s.hotkey)}" style="width:150px">`)}</div>
   <h2>Voice</h2><div class="card rows">
