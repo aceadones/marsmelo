@@ -15,6 +15,8 @@ function setRunning(on){
   go.innerHTML=on?'<svg class="i" viewBox="0 0 16 16"><rect x="4" y="4" width="8" height="8" rx="1.8"/></svg>':'<svg class="i" viewBox="0 0 16 16"><path d="M8 13V3M3.5 7.5 8 3l4.5 4.5"/></svg>';
   go.title=on?'Stop':'Send';
 }
+/* ⌘D: switch between talking and typing. */
+document.addEventListener('keydown',e=>{if((e.metaKey||e.ctrlKey)&&!e.shiftKey&&!e.altKey&&e.key==='d'){e.preventDefault();mic.click();}});
 function paint(){
   if(!st){run.hidden=true;run.innerHTML='';return;}
   run.hidden=false;
@@ -24,7 +26,8 @@ function paint(){
     h+=`<div class="sum">${esc(f.summary||({stopped:'Stopped.',failed:'Something went wrong.',gave_up:'I could not finish this.'}[f.status]||'Done.'))}</div>`;
     h+=`<div class="foot"><span>${esc(f.status)} · ${f.steps??0} steps · ${((f.ms||0)/1000).toFixed(1)}s${f.cost_usd?' · $'+Number(f.cost_usd).toFixed(4):''}</span><span class="sp"></span><button class="btn sm" data-a="open">Open in Marsmelo</button></div>`;
   }else{
-    h+=`<div class="cur"><div class="spin"></div><span>${esc(st.paused?'Paused — '+st.paused:st.label)}</span><em class="cost">${st.cost?'$'+st.cost.toFixed(4):''}</em></div>`;
+    if(st.note)h+=`<div class="hist"><div>${esc(st.note)}</div></div>`;
+    h+=`<div class="cur"><div class="spin"></div><span>${esc(st.paused?'Paused · '+st.paused:st.label)}</span><em class="cost">${st.cost?'$'+st.cost.toFixed(4):''}</em></div>`;
     const last=st.steps.slice(-5,-1);
     if(last.length)h+=`<div class="hist">${last.map(s=>`<div class="${s.status}">${s.status==='ok'?I.ok:s.status==='failed'?I.x:I.dash}<span>${esc(s.label)}</span></div>`).join('')}</div>`;
     if(st.confirm){
@@ -59,10 +62,10 @@ const V=MMVoice.create({
   target:'bar',
   getText:()=>inp.value,
   setText:t=>{inp.value=t;},
-  canStart:()=>!(st&&!st.fin),
+  canStart:()=>true,
   onState:s=>{$('.in-row').classList.toggle('hearing',s!=='idle');inp.placeholder=s==='idle'?'Tell Marsmelo what to do…':'Listening…';},
   onFinal:text=>{
-    if(st&&!st.fin){invoke('control',{c:{type:'steer',text}});inp.value='';return;}
+    if(st&&!st.fin){followUp(text);inp.value='';return;}
     byVoice=true;
     if(autoSend)submit();else inp.focus();
   },
@@ -106,16 +109,33 @@ $('#grip').addEventListener('dblclick',()=>invoke('bar_reset_pos').catch(()=>{})
 invoke('bar_glass').then(on=>document.documentElement.classList.toggle('nv',!!on)).catch(()=>{});
 document.addEventListener('keydown',e=>{if((e.metaKey||e.ctrlKey)&&!e.shiftKey&&!e.altKey&&e.key==='n'){e.preventDefault();newConversation();}});
 
+/* Typed (or spoken) while a run is going: steer it, answer it, or queue it for after. */
+function followUp(text){
+  invoke('follow_up',{text}).then(r=>{
+    if(!st||st.fin)return;
+    st.note={steer:'Sent to the task',answer:'Answered',queued:`Queued (${r.queued} waiting)`,stop:'Stopping…',ignored:''}[r.kind]||'';paint();
+    clearTimeout(st.noteT);st.noteT=setTimeout(()=>{if(st){st.note='';paint();}},2600);
+  }).catch(()=>{});
+}
+function syncGo(){
+  const running=st&&!st.fin,typed=!!inp.value.trim();
+  go.classList.toggle('stop',running&&!typed);
+  go.innerHTML=running&&!typed?'<svg class="i" viewBox="0 0 16 16"><rect x="4" y="4" width="8" height="8" rx="1.8"/></svg>':'<svg class="i" viewBox="0 0 16 16"><path d="M8 13V3M3.5 7.5 8 3l4.5 4.5"/></svg>';
+  go.title=running&&!typed?'Stop':running?'Send follow-up':'Send';
+}
+inp.addEventListener('input',syncGo);
 function submit(){
   const t=inp.value.trim();
-  if(!t||st&&!st.fin)return;
-  st=fresh();setRunning(true);inp.disabled=true;th.hidden=true;paint();
+  if(!t)return;
+  if(st&&!st.fin){followUp(t);inp.value='';syncGo();return;}
+  inp.value='';
+  st=fresh();setRunning(true);inp.placeholder='Add a follow-up…';th.hidden=true;paint();
   const bv=byVoice;byVoice=false;
   invoke('run_task',{task:t,chatId:null,byVoice:bv}).catch(e=>{
-    st={...fresh(),fin:{status:'failed',summary:String(e),steps:0,ms:0}};setRunning(false);inp.disabled=false;paint();
+    st={...fresh(),fin:{status:'failed',summary:String(e),steps:0,ms:0}};setRunning(false);paint();
   });
 }
-go.onclick=()=>{if(st&&!st.fin)invoke('control',{c:{type:'stop'}});else submit();};
+go.onclick=()=>{if(st&&!st.fin&&!inp.value.trim())invoke('control',{c:{type:'stop'}});else submit();};
 inp.addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.isComposing){e.preventDefault();submit();}});
 document.addEventListener('keydown',e=>{
   if(e.key!=='Escape')return;
@@ -137,7 +157,7 @@ function sendAnswer(){const i=$('#ask-in');if(!i||!i.value.trim())return;invoke(
 
 listen('bar-open',()=>{
   openedAt=Date.now();if(MMCall.state.active&&MMCall.state.minimized)invoke('call_expand',{openBar:false}).catch(()=>{});
-  if(st&&st.fin){st=null;setRunning(false);inp.disabled=false;inp.value='';paint();}
+  if(st&&st.fin){st=null;setRunning(false);inp.value='';paint();}
   loadThread();
   inp.focus();if(!V.active)inp.select();
 });
@@ -145,7 +165,7 @@ listen('mm',e=>{
   const p=e.payload||{};
   if(p.type==='run_started'){
     if(!st||st.fin)st=fresh();
-    setRunning(true);inp.disabled=true;if(!inp.value)inp.value=p.task||'';
+    setRunning(true);inp.placeholder='Add a follow-up…';if(inp.value===p.task)inp.value='';syncGo();
   }
   if(!st)return;
   switch(p.type){
@@ -165,12 +185,12 @@ listen('mm',e=>{
     case 'resumed':st.paused=null;break;
     case 'usage':st.cost=p.cost_usd||0;break;
     case 'finished':
-      st.fin=p;st.confirm=null;st.ask=null;setRunning(false);inp.disabled=false;inp.value='';break;
+      st.fin=p;st.confirm=null;st.ask=null;setRunning(false);inp.placeholder='Tell Marsmelo what to do…';inp.value='';break;
   }
   paint();
 });
 listen('mm-error',e=>{
-  if(st&&!st.fin){st.fin={status:'failed',summary:String(e.payload),steps:0,ms:0};setRunning(false);inp.disabled=false;paint();}
+  if(st&&!st.fin){st.fin={status:'failed',summary:String(e.payload),steps:0,ms:0};setRunning(false);paint();}
 });
 new ResizeObserver(()=>invoke('bar_resize',{height:Math.ceil(document.body.scrollHeight)}).catch(()=>{})).observe(document.body);
 setRunning(false);loadThread();inp.focus();

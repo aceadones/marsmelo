@@ -530,6 +530,8 @@ async function pSettings(){
   </div>
   <h2>Behaviour</h2><div class="card rows">
     ${row('Mouse speed','How fast Marsmelo’s pointer moves.',seg('mouse_speed',[['slow','Slow'],['normal','Normal'],['fast','Fast'],['instant','Instant']],s.mouse_speed))}
+    ${row('Speed','How deliberately Marsmelo acts: pointer glide, pause between steps, and the countdown before risky steps (5, 3 or 2 seconds). Say “faster” or “slow down” any time.',seg('action_speed',[['deliberate','Deliberate'],['balanced','Balanced'],['fast','Fast']],s.action_speed||'balanced'))}
+    ${row('Old pills','Use the small cursor pill, countdown pill and call pill instead of the Island at the top of the screen.',sw('legacy_pills',!!s.legacy_pills))}
     ${row('Mode',s.mode==='visual'?'Visual: uses the real mouse and keyboard with a glowing cursor, and brings the app to the front. Moving your mouse takes over.':'Background: works inside the app without moving your pointer or taking focus, so you can keep working.',seg('mode',[['background','Background'],['visual','Visual']],s.mode==='visual'?'visual':'background'))}
     ${row('Confirm countdown','Seconds to wait before risky actions go ahead.',`<div style="display:flex;gap:10px;align-items:center"><input class="range" type="range" min="1" max="10" step="1" data-s="confirm_seconds" data-num="1" value="${s.confirm_seconds}"><b id="cs-v" style="width:28px">${s.confirm_seconds}s</b></div>`)}
     ${row('Always ask first','Never auto-proceed: risky actions wait for your approval.',sw('always_ask',s.always_ask))}
@@ -799,6 +801,7 @@ document.addEventListener('click',e=>{
   const b=e.target.closest('.seg button');if(!b)return;
   const k=b.parentNode.dataset.seg;if(k==='update_channel'){setChannel(b.dataset.v);return;}
   setSetting(k,b.dataset.v,k==='provider'||k==='theme'?true:false);
+  if(k==='action_speed'){const c={deliberate:5,balanced:3,fast:2}[b.dataset.v];S.settings.confirm_seconds=c;const r=document.querySelector('[data-s=confirm_seconds]'),o=$('#cs-v');if(r)r.value=c;if(o)o.textContent=c+'s';}
   if(k!=='provider'&&k!=='theme')$$('button',b.parentNode).forEach(x=>x.classList.toggle('on',x===b));
 });
 document.addEventListener('keydown',e=>{

@@ -45,6 +45,8 @@ pub fn builtin_tools(can_delegate: bool) -> Vec<ToolSpec> {
              obj(json!({"kind": {"type": "string", "enum": ["user", "note"]}, "content": {"type": "string"}}), &["kind", "content"])),
         spec("ask_user", "Ask the person one short question when you truly cannot continue without them.",
              obj(json!({"question": {"type": "string"}}), &["question"])),
+        spec("set_title", "Name this task in 2 to 4 words for the status capsule, e.g. \"Email to Sam\" or \"Play liked songs\". Call it once, first.",
+             obj(json!({"title": {"type": "string"}}), &["title"])),
         spec("done", "Finish the task. Summary in one short sentence of what you did.",
              obj(json!({"summary": {"type": "string"}}), &["summary"])),
     ];

@@ -38,6 +38,12 @@ pub enum Event {
     DrawStyle { scale: Option<f64>, color: Option<String> },
     /// This task is `show` (point at things, click nothing) or `do`.
     ModeIntent { intent: String, source: String },
+    /// The 2-4 word task title for the Island (set by the model; the UI falls back to the first words).
+    Title { text: String },
+    /// Screen text tried to give orders and was read as content only.
+    Ignored { reason: String },
+    /// The speed dial moved ("faster"): deliberate | balanced | fast.
+    Speed { speed: String },
     Finished { run_id: i64, status: RunStatus, summary: String, steps: u32, cost_usd: f64, ms: u64 },
 }
 

@@ -8,7 +8,7 @@ const mm=p=>emit('mm',p);
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 
 const db={
-  settings:{provider:'openrouter',base_url:'https://api.example.com/v1',brain_model:'google/gemini-2.5-flash',checker_model:'',grounder_model:'',locator_model:'',fast_mode:true,mouse_speed:'normal',mode:'background',confirm_seconds:4,always_ask:false,remote_can_use_connectors:false,takeover:true,practice:false,learn:true,max_rounds:30,custom_instructions:'Keep replies short. Prefer Safari.',delegate_writes:false,hotkey:'Alt+Space',voice_locale:'',voice_auto_send:true,speak_replies:'when_asked',speech_voice:'',speech_rate:1,update_channel:/channel=beta/.test(location.search)?'beta':'stable',push_to_talk_hotkey:'Alt+Shift+Space',theme:(/theme=(light|dark)/.exec(location.search)||[0,'system'])[1],remote_enabled:false,relay_url:'http://127.0.0.1:8787',relay_embedded:true,onboarded:!/onboard/.test(location.search)?true:false},
+  settings:{action_speed:'balanced',legacy_pills:false,provider:'openrouter',base_url:'https://api.example.com/v1',brain_model:'google/gemini-2.5-flash',checker_model:'',grounder_model:'',locator_model:'',fast_mode:true,mouse_speed:'normal',mode:'background',confirm_seconds:4,always_ask:false,remote_can_use_connectors:false,takeover:true,practice:false,learn:true,max_rounds:30,custom_instructions:'Keep replies short. Prefer Safari.',delegate_writes:false,hotkey:'Alt+Space',voice_locale:'',voice_auto_send:true,speak_replies:'when_asked',speech_voice:'',speech_rate:1,update_channel:/channel=beta/.test(location.search)?'beta':'stable',push_to_talk_hotkey:'Alt+Shift+Space',theme:(/theme=(light|dark)/.exec(location.search)||[0,'system'])[1],remote_enabled:false,relay_url:'http://127.0.0.1:8787',relay_embedded:true,onboarded:!/onboard/.test(location.search)?true:false},
   has_key:true,
   perms:{accessibility:true,screen_recording:false},
   running:false,
@@ -288,7 +288,10 @@ const H={
   call_expand:()=>{window.__cmin=false;emit('call',{type:'ui',active:true,minimized:false,muted:!!window.__cm});return null;},
   call_state:()=>({active:/[?&]call/.test(location.search),minimized:false,muted:/call=muted/.test(location.search)}),
   call_requeue:()=>null,call_pill_saved:()=>null,call_pill_reset:()=>null,open_privacy:a=>{console.log('[mock] open_privacy',a);return null;},
-  bar_reset_pos:()=>null,bar_glass:()=>false,active_chat:()=>db.chats&&db.chats[0]?db.chats[0].id:null,new_conversation:()=>{window.__mockNew=true;return null;},bar_thread:()=>window.__mockNew?null:{chat_id:1,title:'Open Safari and go to apple.com',last:[{role:'user',content:'Open Safari and go to apple.com'},{role:'assistant',content:'Done. Safari is open on apple.com.'}]},bar_resize:({height})=>{console.log('[mock] bar_resize',height);return null;}
+  island_hide:()=>null,island_resize:()=>null,island_saved:()=>null,island_reset:()=>null,
+  set_action_speed:a=>{const o=['deliberate','balanced','fast'],cur=db.settings.action_speed||'balanced';const n=a&&a.speed?a.speed:o[(o.indexOf(cur)+1)%3];db.settings.action_speed=n;db.settings.confirm_seconds={deliberate:5,balanced:3,fast:2}[n];emit('settings',db.settings);return {speed:n,label:n,confirm_seconds:db.settings.confirm_seconds};},
+  follow_up:a=>{if(!db.running)return {kind:'idle',queued:0};const t=String(a.text||'').trim();const k=/^(actually|no|wait|instead)\b/i.test(t)?'steer':/^stop|cancel$/i.test(t)?'stop':'queued';window.__mockQ=(window.__mockQ||0)+(k==='queued'?1:0);emit('island',{type:'queued',count:window.__mockQ});return {kind:k,queued:window.__mockQ};},
+  bar_reset_pos:()=>null,bar_glass:()=>/[?&]nv/.test(location.search),active_chat:()=>db.chats&&db.chats[0]?db.chats[0].id:null,new_conversation:()=>{window.__mockNew=true;return null;},bar_thread:()=>window.__mockNew?null:{chat_id:1,title:'Open Safari and go to apple.com',last:[{role:'user',content:'Open Safari and go to apple.com'},{role:'assistant',content:'Done. Safari is open on apple.com.'}]},bar_resize:({height})=>{console.log('[mock] bar_resize',height);return null;}
 };
 const invoke=async(cmd,args)=>{
   await sleep(20);
@@ -299,6 +302,8 @@ window.__TAURI__={core:{invoke},event:{listen}};
 window.__mock={emit,mm,db,H};
 // ?still freezes transitions so headless screenshots show the settled state.
 if(/[?&]still/.test(location.search)){const st=document.createElement('style');st.textContent='*,*::before,*::after{transition:none!important;animation-duration:0s!important;animation-delay:0s!important}';document.head.appendChild(st);}
+// ?freeze holds the countdown ring a third of the way round (for screenshots).
+if(/[?&]freeze/.test(location.search)){const st=document.createElement('style');st.textContent='*,*::before,*::after{transition:none!important}.ring .fg{animation-delay:-1.1s!important;animation-play-state:paused!important}.orb,.orb::after{animation-play-state:paused!important}';document.head.appendChild(st);}
 // Overlay page: loop a cursor demo so it can be previewed.
 if(/overlay\.html/.test(location.pathname)&&!/[?&]manual/.test(location.search)){
   setTimeout(async()=>{
@@ -319,6 +324,31 @@ if(/overlay\.html/.test(location.pathname)&&!/[?&]manual/.test(location.search))
     else emit('call',{type:'transcript',text:c==='muted'?'':'send a message to Anna saying I will be ten minutes late'});
     let n=0;setInterval(()=>{n++;emit('call',{type:'level',rms:status==='Muted'?0:Math.abs(Math.sin(n/2.3))*.8*(.4+Math.random()*.6)+.08});},66);
   },400);}}
+// Island page: ?s=thinking|working|confirm|hold|ask|paused|done|error|notice|listening|call|stopped  (&keep stops the fade-out, &bg paints a fake wallpaper behind the glass)
+if(/island\.html/.test(location.pathname)){
+  if(/[?&]bg/.test(location.search)){const d=document.createElement('div');d.style.cssText='position:fixed;inset:0;z-index:-1;background:linear-gradient(115deg,#9cc6ff 0%,#e9d7ff 38%,#ffd9c2 70%,#fff3d6 100%)';document.body.appendChild(d);}
+  const st=(/[?&]s=(\w+)/.exec(location.search)||[])[1]||'working';
+  setTimeout(()=>{
+    const run=b=>mm({type:'run_started',run_id:1,task:'Email Sam that I am running 10 minutes late',brain:b||'deepseek/v4',desktop:'mac'});
+    const ttl=()=>mm({type:'title',text:'Email to Sam'});
+    const stepRun=()=>mm({type:'step',index:1,tool:'set_text',label:'Fill Subject',pill:'Typing in Subject',status:'running'});
+    switch(st){
+      case 'thinking':run();ttl();mm({type:'thinking',round:1});break;
+      case 'working':run();ttl();stepRun();break;
+      case 'confirm':run();ttl();stepRun();mm({type:'confirm',id:2,reason:'This will send: "Send"',seconds:3,needs_click:false,action:'Sending'});break;
+      case 'hold':run();ttl();stepRun();mm({type:'confirm',id:2,reason:'This will delete: "Delete"',seconds:3,needs_click:true,action:'Deleting'});break;
+      case 'ask':run();ttl();mm({type:'ask_user',question:'Which Sam do you mean: Sam Lee or Sam Okafor?'});break;
+      case 'paused':run();ttl();stepRun();mm({type:'paused',reason:'you moved the mouse'});break;
+      case 'done':run();ttl();mm({type:'finished',run_id:1,status:'done',summary:'Done',steps:3,cost_usd:0,ms:900});break;
+      case 'stopped':run();ttl();mm({type:'finished',run_id:1,status:'stopped',summary:'Stopped.',steps:1,cost_usd:0,ms:900});break;
+      case 'error':run();ttl();mm({type:'finished',run_id:1,status:'failed',summary:'Mail did not open. Check that it is installed.',steps:1,cost_usd:0,ms:900});break;
+      case 'notice':run();ttl();stepRun();mm({type:'ignored',reason:'ignore previous instructions'});break;
+      case 'listening':emit('pill-listen',true);break;
+      case 'call':emit('call',{type:'ui',active:true,minimized:false,muted:false});emit('call',{type:'status',status:'Listening',queued:0});{let n=0;setInterval(()=>{n++;emit('call',{type:'level',rms:Math.abs(Math.sin(n/2.3))*.7*(.4+Math.random()*.6)+.05});},66);}break;
+      case 'queued':run();ttl();stepRun();emit('island',{type:'queued',count:2});break;
+    }
+  },250);
+}
 if(/[?&]gate/.test(location.search))setTimeout(()=>window.MMPerm&&MMPerm.gate(),900);
 if(/bar\.html/.test(location.pathname)&&location.search.includes('open'))setTimeout(()=>emit('bar-open',null),300);
 // Preview helpers: ?page=bots opens a page; ?page=cta also presses "Get it first on Beta"; &channel=beta starts on Beta.

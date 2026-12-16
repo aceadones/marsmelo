@@ -20,6 +20,7 @@ use call::{call_expand, call_minimize, call_mute, call_pill_reset, call_pill_sav
 
 mod call;
 mod draw;
+mod island;
 mod updates;
 
 struct AppState {
@@ -86,8 +87,9 @@ async fn app_state(st: State<'_, AppState>) -> R<Value> {
 }
 
 #[tauri::command]
-fn save_settings(st: State<'_, AppState>, app: AppHandle, settings: Settings) -> R<()> {
+fn save_settings(st: State<'_, AppState>, app: AppHandle, mut settings: Settings) -> R<()> {
     let old = st.rt.settings();
+    settings.follow_speed_change(&old);
     st.rt.save_settings(&settings).map_err(aerr)?;
     let problems = if old.hotkey != settings.hotkey || old.push_to_talk_hotkey != settings.push_to_talk_hotkey || old.call_hotkey != settings.call_hotkey {
         reconcile_shortcuts(&app, &settings)
@@ -332,9 +334,11 @@ fn voice_emit(app: &AppHandle, target: &str, session: u64, mut v: Value) {
         Some("ready") => {
             show_overlay(app, true);
             let _ = app.emit_to("overlay", "pill-listen", true);
+            island::listening(app, true);
         }
         Some("final") | Some("error") | Some("end") => {
             let _ = app.emit_to("overlay", "pill-listen", false);
+            island::listening(app, false);
             show_overlay(app, false);
         }
         _ => {}
@@ -640,6 +644,7 @@ fn emitter(app: &AppHandle, scheduled: bool) -> mm_core::agent::Emit {
             }
         }
         talk_and_pill(&app, &e);
+        island::on_event(&app, &e);
         match &e {
             Event::AskUser { .. } => notify(&app, scheduled, "Needs you".into()),
             Event::Confirm { needs_click: true, .. } => notify(&app, scheduled, "Needs you".into()),
@@ -720,6 +725,10 @@ const PILL_CTL: (f64, f64) = (268.0, 30.0);
 const PILL_PAD: (f64, f64, f64) = (16.0, 10.0, 20.0);
 
 fn show_pill_ctl(app: &AppHandle) {
+    // The Island carries the countdown now; the small separate pill is the legacy one.
+    if !app.state::<AppState>().rt.settings().legacy_pills {
+        return;
+    }
     let Some(w) = app.get_webview_window("pillctl") else { return };
     let (sw, sh) = mm_capture_size();
     let cur = app.state::<AppState>().cursor.lock().map(|c| *c).unwrap_or((sw / 2.0, sh / 2.0));
@@ -1142,10 +1151,18 @@ fn bar_glass() -> bool {
 /// card, so the padding stays clear.
 #[cfg(target_os = "macos")]
 fn native_glass(app: &AppHandle) {
+    native_glass_for(app, "bar", mm_core::pill::BAR_PAD, 18.0, false);
+}
+
+/// The same always-active vibrancy layer for any window: `pad` is its transparent
+/// padding, `radius` the corner radius of the glass, `light` forces the light (aqua)
+/// look whatever the system appearance is (the Island's sky-blue glass).
+#[cfg(target_os = "macos")]
+fn native_glass_for(app: &AppHandle, label: &str, pad: f64, radius: f64, light: bool) {
     use objc2::msg_send;
     use objc2::runtime::{AnyClass, AnyObject};
     use objc2_foundation::{NSPoint, NSRect, NSSize};
-    let Some(w) = app.get_webview_window("bar") else { return };
+    let Some(w) = app.get_webview_window(label) else { return };
     let Ok(ns) = w.ns_window() else { return };
     let ns = ns as usize;
     let _ = w.run_on_main_thread(move || unsafe {
@@ -1159,7 +1176,6 @@ fn native_glass(app: &AppHandle) {
             return;
         }
         let b: NSRect = msg_send![cv, bounds];
-        let pad = mm_core::pill::BAR_PAD;
         let frame = NSRect::new(NSPoint::new(b.origin.x + pad, b.origin.y + pad), NSSize::new((b.size.width - 2.0 * pad).max(1.0), (b.size.height - 2.0 * pad).max(1.0)));
         let ev: *mut AnyObject = msg_send![cls, alloc];
         let ev: *mut AnyObject = msg_send![ev, initWithFrame: frame];
@@ -1167,13 +1183,23 @@ fn native_glass(app: &AppHandle) {
             return;
         }
         let _: () = msg_send![ev, setMaterial: 6isize]; // popover: follows light/dark
+        if light
+            && let (Some(ap), Some(st)) = (AnyClass::get(c"NSAppearance"), AnyClass::get(c"NSString"))
+        {
+            // Sky-blue glass stays light even in dark mode: pin this window to the aqua appearance.
+            let name: *mut AnyObject = msg_send![st, stringWithUTF8String: c"NSAppearanceNameAqua".as_ptr()];
+            let aqua: *mut AnyObject = msg_send![ap, appearanceNamed: name];
+            if !aqua.is_null() {
+                let _: () = msg_send![win, setAppearance: aqua];
+            }
+        }
         let _: () = msg_send![ev, setBlendingMode: 0isize]; // behind window
         let _: () = msg_send![ev, setState: 1isize]; // NSVisualEffectStateActive: never dims
         let _: () = msg_send![ev, setAutoresizingMask: 18usize]; // width + height flexible, margins fixed
         let _: () = msg_send![ev, setWantsLayer: true];
         let layer: *mut AnyObject = msg_send![ev, layer];
         if !layer.is_null() {
-            let _: () = msg_send![layer, setCornerRadius: 18.0f64];
+            let _: () = msg_send![layer, setCornerRadius: radius];
             let _: () = msg_send![layer, setMasksToBounds: true];
         }
         let _: () = msg_send![cv, addSubview: ev, positioned: -1isize, relativeTo: std::ptr::null_mut::<AnyObject>()];
@@ -1184,7 +1210,11 @@ fn native_glass(app: &AppHandle) {
 #[cfg(not(target_os = "macos"))]
 fn native_glass(_app: &AppHandle) {}
 
+#[cfg(not(target_os = "macos"))]
+fn native_glass_for(_app: &AppHandle, _label: &str, _pad: f64, _radius: f64, _light: bool) {}
+
 fn build_windows(app: &AppHandle) -> tauri::Result<()> {
+    app.manage(island::IslandState::default());
     // Click-through overlay over the main display: Marsmelo's cursor and highlights.
     let (w, h) = mm_capture_size();
     WebviewWindowBuilder::new(app, "overlay", WebviewUrl::App("overlay.html".into()))
@@ -1240,6 +1270,24 @@ fn build_windows(app: &AppHandle) -> tauri::Result<()> {
         .inner_size(call::PILL.0, call::PILL.1)
         .visible(false)
         .build()?;
+
+    // The Island: a glass capsule under the menu bar. Never focused (it must not steal focus
+    // from the app being used); 36px of transparent padding so its shadow is not clipped.
+    WebviewWindowBuilder::new(app, "island", WebviewUrl::App("island.html".into()))
+        .title("Marsmelo Island")
+        .transparent(true)
+        .decorations(false)
+        .shadow(false)
+        .always_on_top(true)
+        .visible_on_all_workspaces(true)
+        .skip_taskbar(true)
+        .resizable(false)
+        .focused(false)
+        .accept_first_mouse(true)
+        .inner_size(island::SIZE.0, island::SIZE.1)
+        .visible(false)
+        .build()?;
+    native_glass_for(app, "island", mm_core::island::ISLAND_PAD, mm_core::island::ISLAND_CARD_H / 2.0, true);
 
     // Floating command bar.
     WebviewWindowBuilder::new(app, "bar", WebviewUrl::App("bar.html".into()))
@@ -1473,6 +1521,12 @@ fn main() {
             call_expand,
             call_pill_saved,
             call_pill_reset,
+            island::island_hide,
+            island::island_resize,
+            island::island_saved,
+            island::island_reset,
+            island::set_action_speed,
+            island::follow_up,
             speak_stop,
             speak_test,
             voices,

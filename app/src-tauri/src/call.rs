@@ -101,6 +101,7 @@ fn apply(app: &AppHandle, a: UiAction) -> CallUi {
         *g
     };
     emit_ui(app);
+    crate::island::call_ui(app, u.active);
     u
 }
 
@@ -484,6 +485,11 @@ fn screen_of(app: &AppHandle) -> (f64, f64, f64, f64) {
 }
 
 fn show_pill(app: &AppHandle) {
+    // The Island replaces the minimised pill unless the old pills are switched on.
+    if !app.state::<AppState>().rt.settings().legacy_pills {
+        crate::island::call_ui(app, true);
+        return;
+    }
     let Some(w) = app.get_webview_window("callpill") else { return };
     load_pill_pos(app);
     let screen = screen_of(app);
