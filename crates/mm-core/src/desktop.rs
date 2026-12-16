@@ -347,7 +347,8 @@ fn find_pid(name: &str) -> Option<i32> {
 fn proc_info(pid: i32) -> crate::rules::ProcInfo {
     use std::collections::HashMap;
     use std::time::Instant;
-    static CACHE: Mutex<Option<HashMap<i32, (Instant, Option<String>)>>> = Mutex::new(None);
+    type Cache = HashMap<i32, (Instant, Option<String>)>;
+    static CACHE: Mutex<Option<Cache>> = Mutex::new(None);
     let bundle = {
         let mut g = CACHE.lock().unwrap();
         let map = g.get_or_insert_with(HashMap::new);

@@ -7,8 +7,10 @@ const listen=async(ev,f)=>{(L[ev]=L[ev]||[]).push(f);return()=>{L[ev]=L[ev].filt
 const mm=p=>emit('mm',p);
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 
+const defaultRules=()=>[['com.1password.1password','app','1Password'],['com.bitwarden.desktop','app','Bitwarden'],['com.apple.keychainaccess','app','Keychain Access'],['com.apple.systempreferences','app','System Settings'],['com.apple.Terminal','app','Terminal'],['com.googlecode.iterm2','app','iTerm'],['chase.com','site','Chase'],['bankofamerica.com','site','Bank of America'],['paypal.com','site','PayPal'],['revolut.com','site','Revolut'],['coinbase.com','site','Coinbase']].map(([key,kind,label])=>({key,kind,level:'ask',label,is_default:true}));
 const db={
-  settings:{provider:'openrouter',base_url:'https://api.example.com/v1',brain_model:'google/gemini-2.5-flash',checker_model:'',grounder_model:'',locator_model:'',fast_mode:true,mouse_speed:'normal',mode:'background',confirm_seconds:4,always_ask:false,takeover:true,practice:false,learn:true,max_rounds:30,custom_instructions:'Keep replies short. Prefer Safari.',delegate_writes:false,hotkey:'Alt+Space',voice_locale:'',voice_auto_send:true,speak_replies:'when_asked',speech_voice:'',speech_rate:1,update_channel:/channel=beta/.test(location.search)?'beta':'stable',push_to_talk_hotkey:'Alt+Shift+Space',theme:(/theme=(light|dark)/.exec(location.search)||[0,'system'])[1],onboarded:!/onboard/.test(location.search)?true:false},
+  rules:defaultRules(),
+  settings:{local_only:/local=1/.test(location.search),daily_cap_usd:/budget=/.test(location.search)?5:0,provider:'openrouter',base_url:'https://api.example.com/v1',brain_model:'google/gemini-2.5-flash',checker_model:'',grounder_model:'',locator_model:'',fast_mode:true,mouse_speed:'normal',mode:'background',confirm_seconds:4,always_ask:false,takeover:true,practice:false,learn:true,max_rounds:30,custom_instructions:'Keep replies short. Prefer Safari.',delegate_writes:false,hotkey:'Alt+Space',voice_locale:'',voice_auto_send:true,speak_replies:'when_asked',speech_voice:'',speech_rate:1,update_channel:/channel=beta/.test(location.search)?'beta':'stable',push_to_talk_hotkey:'Alt+Shift+Space',theme:(/theme=(light|dark)/.exec(location.search)||[0,'system'])[1],onboarded:!/onboard/.test(location.search)?true:false},
   has_key:true,
   perms:{accessibility:true,screen_recording:false},
   running:false,
@@ -259,6 +261,21 @@ const H={
   voice_permissions:()=>{const m=(/[?&]perm=(\w+)/.exec(location.search)||[0,'ok'])[1];return m==='denied'?{mic:'denied',speech:'authorized'}:m==='speech'?{mic:'authorized',speech:'denied'}:m==='both'?{mic:'denied',speech:'denied'}:m==='ask'?{mic:'notDetermined',speech:'notDetermined'}:{mic:'authorized',speech:'authorized'};},
   call_start:()=>{emit('call',{type:'ui',active:true,minimized:false,muted:false});return null;},
   call_stop:()=>{emit('call',{type:'ui',active:false,minimized:false,muted:false});emit('call',{type:'ended',reason:'ended'});return null;},
+  // ---- trust (G5) ----
+  rules_list:()=>db.rules,
+  rules_set:({key,kind,level,label})=>{const r=db.rules.find(x=>x.key===key);if(r){r.level=level;r.is_default=false;}else db.rules.push({key,kind,level,label:label||key,is_default:false});return null;},
+  rules_delete:({key})=>{db.rules=db.rules.filter(x=>x.key!==key);return null;},
+  rules_reset:()=>{db.rules=defaultRules();return null;},
+  installed_apps:()=>[['Calendar','com.apple.iCal'],['Figma','com.figma.Desktop'],['Finder','com.apple.finder'],['Mail','com.apple.mail'],['Notes','com.apple.Notes'],['Safari','com.apple.Safari'],['Slack','com.tinyspeck.slackmacgap'],['Spotify','com.spotify.client'],['WhatsApp','net.whatsapp.WhatsApp']].map(([name,bundle])=>({name,bundle})),
+  privacy_report:()=>({local_only:!!db.settings.local_only,endpoint:{provider:'OpenRouter',host:'openrouter.ai',local:false,offline:false},total_requests:9,runs:[
+    {run_id:9,task:'Email Sam that I am running 10 minutes late',started_at:now()-300,status:'done',requests:3,bytes:48210,kinds:['ax_tree','text'],blocked:0,details:[{ts:now()-300,provider:'OpenRouter',model:'deepseek/deepseek-v4.1-flash',host:'openrouter.ai',bytes:21400,kinds:'text,ax_tree',local:false,blocked:false},{ts:now()-296,provider:'OpenRouter',model:'deepseek/deepseek-v4.1-flash',host:'openrouter.ai',bytes:14100,kinds:'text,ax_tree',local:false,blocked:false},{ts:now()-290,provider:'OpenRouter',model:'deepseek/deepseek-v4.1-flash',host:'openrouter.ai',bytes:12710,kinds:'text,ax_tree',local:false,blocked:false}]},
+    {run_id:8,task:'Where is the export button?',started_at:now()-3600,status:'done',requests:2,bytes:301442,kinds:['ax_tree','screenshot','text'],blocked:0,details:[{ts:now()-3600,provider:'OpenRouter',model:'typesafe/jev-1.14',host:'openrouter.ai',bytes:290000,kinds:'text,screenshot',local:false,blocked:false},{ts:now()-3590,provider:'OpenRouter',model:'deepseek/deepseek-v4.1-flash',host:'openrouter.ai',bytes:11442,kinds:'text,ax_tree',local:false,blocked:false}]},
+    {run_id:7,task:'Open Spotify and play my liked songs',started_at:now()-7200,status:'done',requests:0,bytes:0,kinds:[],blocked:0,details:[]},
+    {run_id:6,task:'Summarise this page',started_at:now()-90000,status:'done',requests:1,bytes:0,kinds:['text','ax_tree'],blocked:1,details:[{ts:now()-90000,provider:'OpenRouter',model:'deepseek/deepseek-v4.1-flash',host:'openrouter.ai',bytes:9000,kinds:'text,ax_tree',local:false,blocked:true}]}]}),
+  privacy_clear:()=>null,
+  reset_memory:()=>3,
+  budget_status:()=>{const cap=db.settings.daily_cap_usd||0,spent=window.__mockSpent!=null?window.__mockSpent:(/budget=over/.test(location.search)?cap*1.05:cap*0.62);const pct=cap?spent/cap*100:0;const lvl=pct>=100?100:pct>=80?80:pct>=50?50:0;return {cap_usd:cap,spent_usd:spent,percent:pct,level:lvl,paused:!!cap&&lvl>=100&&!window.__mockCont,continued:!!cap&&lvl>=100&&!!window.__mockCont};},
+  budget_continue:()=>{window.__mockCont=true;return H.budget_status();},
   call_toggle:()=>null,call_mute:()=>{window.__cm=!window.__cm;emit('call',{type:'ui',active:true,minimized:!!window.__cmin,muted:window.__cm});return null;},
   call_minimize:()=>{window.__cmin=true;emit('call',{type:'ui',active:true,minimized:true,muted:!!window.__cm});return null;},
   call_expand:()=>{window.__cmin=false;emit('call',{type:'ui',active:true,minimized:false,muted:!!window.__cm});return null;},

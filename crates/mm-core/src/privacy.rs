@@ -229,8 +229,7 @@ mod tests {
 
     #[test]
     fn endpoints_follow_the_settings() {
-        let mut s = Settings::default();
-        s.provider = "openrouter".into();
+        let mut s = Settings { provider: "openrouter".into(), ..Default::default() };
         let e = endpoint_of(&s, "m");
         assert_eq!((e.host.as_str(), e.local, e.offline), ("openrouter.ai", false, false));
         s.provider = "openai-compatible".into();

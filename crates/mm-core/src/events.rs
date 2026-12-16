@@ -13,7 +13,8 @@ pub enum Event {
     BrainReply { ms: u64, first_token_ms: Option<u64>, steps: usize },
     Text { text: String },
     /// `pill` is the short cursor-pill text (28 characters at most).
-    Step { index: u32, tool: String, label: String, pill: String, status: StepStatus, detail: Option<String> },
+    /// `progress` is (pass, passes) while a counted `repeat` loop runs: "Step 3 of 12".
+    Step { index: u32, tool: String, label: String, pill: String, status: StepStatus, detail: Option<String>, #[serde(skip_serializing_if = "Option::is_none")] progress: Option<(u32, u32)> },
     Cursor { x: f64, y: f64, phase: CursorPhase },
     Highlight { rect: Rect, label: String },
     /// `action` is a short verb for the countdown pill: "Sending".

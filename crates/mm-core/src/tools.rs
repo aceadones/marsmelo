@@ -35,6 +35,10 @@ pub fn builtin_tools(can_delegate: bool) -> Vec<ToolSpec> {
              obj(json!({"seconds": {"type": "number"}}), &["seconds"])),
         spec("find_on_screen", "When the element you need is not in the list (canvas, game, web image), describe it and get its screen coordinates from a screenshot.",
              obj(json!({"description": {"type": "string"}}), &["description"])),
+        spec("bridge", "Run a ready-made action in an app (Mail, Notes, Calendar, Reminders, Music, Spotify, Finder, Safari, Chrome, System Events, Shortcuts) without clicking. Prefer this over clicking when the action exists; see the bridge list in your instructions. Returns the action's result text.",
+             obj(json!({"app": {"type": "string", "enum": ["mail", "notes", "calendar", "reminders", "music", "spotify", "finder", "safari", "chrome", "brave", "system_events", "shortcuts"]}, "action": {"type": "string"}, "args": {"type": "object"}}), &["app", "action"])),
+        spec("repeat", "Do the same steps several times. Start: repeat{times or until, body_note}. After finishing each pass call repeat{next:true}; the end check runs then. repeat{stop:true} ends early. At most 200 passes and 15 minutes.",
+             obj(json!({"times": {"type": "integer", "minimum": 1, "maximum": 200}, "until": {"type": "string"}, "body_note": {"type": "string"}, "next": {"type": "boolean"}, "stop": {"type": "boolean"}}), &[])),
         spec("say", "Show a short message to the person on screen (a tip, an answer, progress).",
              obj(json!({"text": {"type": "string"}}), &["text"])),
         spec("remember", "Save a lasting fact: kind \"user\" for facts about the person (name, preferences, who people are), \"note\" for how an app or workflow works.",
@@ -87,6 +91,7 @@ pub fn risk(tool: &str, args: &Value, label: Option<&str>) -> Option<String> {
                 None
             }
         }
+        "bridge" => mm_bridge::confirm_reason(args),
         "quit_app" => Some(format!("This quits {}", args["name"].as_str().unwrap_or("the app"))),
         "delegate" if args["agent"].is_string() => Some("This hands the task to a coding agent on your Mac".into()),
         _ => None,
@@ -154,6 +159,8 @@ pub fn describe(tool: &str, args: &Value, label: Option<&str>) -> String {
         "say" => short(&s("text"), 60),
         "remember" => format!("Remember: {}", short(&s("content"), 50)),
         "ask_user" => format!("Ask: {}", s("question")),
+        "bridge" => mm_bridge::describe(args),
+        "repeat" => crate::looping::describe(args),
         "done" => "Done".into(),
         "delegate" => format!("Hand to {}: {}", s("agent"), short(&s("task"), 40)),
         other => format!("{other} {}", short(&args.to_string(), 50)),
@@ -192,5 +199,18 @@ mod tests {
         assert!(risk("key", &json!({"combo": "shift+cmd+backspace"}), None).is_some());
         assert!(risk("key", &json!({"combo": "cmd+shift+n"}), None).is_none());
         assert!(risk("type_text", &json!({"text": "send it"}), None).is_none());
+    }
+
+    #[test]
+    fn bridge_risk_and_labels() {
+        let send = json!({"app": "mail", "action": "send", "args": {}});
+        assert!(risk("bridge", &send, None).unwrap().starts_with("This will send"));
+        let compose = json!({"app": "mail", "action": "compose", "args": {"to": "a@b.c"}});
+        assert!(risk("bridge", &compose, None).is_none());
+        assert!(risk("bridge", &json!({"app": "finder", "action": "trash", "args": {"path": "/Users/me/Desktop/x"}}), None).is_some());
+        assert!(describe("bridge", &compose, None).contains("not sent"));
+        assert!(pill_label("bridge", &compose, None).chars().count() <= 28);
+        assert!(builtin_tools(false).iter().any(|t| t.name == "bridge"));
+        assert!(builtin_tools(false).iter().any(|t| t.name == "repeat"));
     }
 }

@@ -143,10 +143,8 @@ const SEEDED_KEY: &str = "app_rules_seeded";
 
 /// Rules from the store. The first time, the defaults are written.
 pub fn load(store: &Store) -> Vec<Rule> {
-    if store.get_setting(SEEDED_KEY).ok().flatten().is_none() {
-        if store.reset_app_rules(&defaults()).is_ok() {
-            let _ = store.set_setting(SEEDED_KEY, "1");
-        }
+    if store.get_setting(SEEDED_KEY).ok().flatten().is_none() && store.reset_app_rules(&defaults()).is_ok() {
+        let _ = store.set_setting(SEEDED_KEY, "1");
     }
     store.list_app_rules().unwrap_or_default().iter().map(Rule::from).collect()
 }
@@ -329,17 +327,38 @@ pub struct Subject {
 }
 
 /// Tools that read or change nothing on screen.
-const PASSIVE: &[&str] = &["say", "remember", "done", "ask_user", "wait"];
+const PASSIVE: &[&str] = &["say", "remember", "done", "ask_user", "wait", "repeat"];
 /// Tools that type or press keys into whatever has focus.
 const KEYBOARD: &[&str] = &["type_text", "key"];
 /// Tools whose app is named in their arguments.
-const NAMED_APP: &[(&str, &str)] = &[("open_app", "name"), ("bridge", "app"), ("quit_app", "name"), ("hide_app", "name")];
-const BROWSERS: &[&str] = &["safari", "google chrome", "chrome", "arc", "brave browser", "microsoft edge", "firefox", "opera", "vivaldi", "chromium"];
+const NAMED_APP: &[(&str, &str)] = &[("open_app", "name"), ("quit_app", "name"), ("hide_app", "name")];
+const BROWSERS: &[&str] = &["safari", "google chrome", "chrome", "arc", "brave browser", "brave", "microsoft edge", "firefox", "opera", "vivaldi", "chromium"];
 
 fn app_by_name(name: &str, bundle: Option<&str>) -> ProcInfo {
     // A name that looks like a bundle id is matched as one.
     let bundle = bundle.filter(|b| !b.is_empty()).map(String::from).or_else(|| (name.contains('.') && !name.contains(' ')).then(|| name.to_string()));
     ProcInfo { name: name.into(), bundle_id: bundle, window: None }
+}
+
+/// Real app name and bundle id behind a bridge app id ("chrome" is Google Chrome).
+/// `None` for System Events, which acts in whatever app is in front.
+fn bridge_app(id: &str) -> Option<ProcInfo> {
+    let (name, bundle) = match id.to_lowercase().as_str() {
+        "mail" => ("Mail", "com.apple.mail"),
+        "notes" => ("Notes", "com.apple.Notes"),
+        "calendar" => ("Calendar", "com.apple.iCal"),
+        "reminders" => ("Reminders", "com.apple.reminders"),
+        "music" => ("Music", "com.apple.Music"),
+        "spotify" => ("Spotify", "com.spotify.client"),
+        "finder" => ("Finder", "com.apple.finder"),
+        "safari" => ("Safari", "com.apple.Safari"),
+        "chrome" => ("Google Chrome", "com.google.Chrome"),
+        "brave" => ("Brave Browser", "com.brave.Browser"),
+        "shortcuts" => ("Shortcuts", "com.apple.shortcuts"),
+        "system_events" => return None,
+        other => return Some(ProcInfo { name: other.into(), ..Default::default() }),
+    };
+    Some(ProcInfo { name: name.into(), bundle_id: Some(bundle.into()), window: None })
 }
 
 fn display(rule: &Rule) -> String {
@@ -390,7 +409,11 @@ pub fn check(rules: &[Rule], s: &Subject) -> Verdict {
     // 3. rules. Where the action lands, and what it names.
     let mut hit: Vec<&Rule> = vec![];
     let host = s.ctx.url.as_deref().and_then(host_of);
-    let named = NAMED_APP.iter().find(|(t, _)| *t == tool).and_then(|(_, k)| s.args[*k].as_str()).map(|n| app_by_name(n, s.args["bundle"].as_str()));
+    let named = if tool == "bridge" {
+        s.args["app"].as_str().and_then(bridge_app)
+    } else {
+        NAMED_APP.iter().find(|(t, _)| *t == tool).and_then(|(_, k)| s.args[*k].as_str()).map(|n| app_by_name(n, s.args["bundle"].as_str()))
+    };
     let acts_in_front = tool != "open_url" && named.is_none();
     if acts_in_front {
         hit.extend(strictest(rules, Some(&s.ctx.target), host.as_deref()));
@@ -407,7 +430,7 @@ pub fn check(rules: &[Rule], s: &Subject) -> Verdict {
         let url = s.args["url"].as_str().unwrap_or("");
         hit.extend(strictest(rules, None, host_of(url).as_deref()));
     }
-    if let Some(u) = s.args["url"].as_str().filter(|_| tool == "bridge") {
+    if let Some(u) = s.args["args"]["url"].as_str().filter(|_| tool == "bridge") {
         hit.extend(strictest(rules, None, host_of(u).as_deref()));
     }
     match hit.into_iter().max_by_key(|r| r.level) {
@@ -553,17 +576,31 @@ mod tests {
     fn bridge_in_a_browser_also_checks_the_page_in_front() {
         let rules = vec![site("chase.com", Level::Never)];
         let c = ctx("Safari", "com.apple.Safari", Some("https://chase.com/accounts"));
-        let v = check(&rules, &subj("bridge", json!({"app": "Safari", "action": "run_javascript"}), c));
+        let v = check(&rules, &subj("bridge", json!({"app": "safari", "action": "run_js"}), c));
         assert!(matches!(v, Verdict::Block { code: CODE_RULE_NEVER, .. }), "{v:?}");
         let other = ctx("Safari", "com.apple.Safari", Some("https://example.com"));
-        assert_eq!(check(&rules, &subj("bridge", json!({"app": "Safari", "action": "run_javascript"}), other)), Verdict::Allow);
+        assert_eq!(check(&rules, &subj("bridge", json!({"app": "safari", "action": "run_js"}), other)), Verdict::Allow);
         // A bridge to Notes is not about the browser in front.
         let c = ctx("Safari", "com.apple.Safari", Some("https://chase.com/accounts"));
-        assert_eq!(check(&rules, &subj("bridge", json!({"app": "Notes", "action": "create"}), c)), Verdict::Allow);
+        assert_eq!(check(&rules, &subj("bridge", json!({"app": "notes", "action": "create"}), c)), Verdict::Allow);
     }
 
     fn el(role: &str, sub: Option<&str>, rd: Option<&str>, label: Option<&str>) -> ElementInfo {
         ElementInfo { role: role.into(), subrole: sub.map(Into::into), role_description: rd.map(Into::into), label: label.map(Into::into) }
+    }
+
+    #[test]
+    fn bridge_ids_map_to_real_apps_and_system_events_acts_in_front() {
+        let rules = vec![app("com.apple.mail", "Mail", Level::Never), app("com.google.Chrome", "Google Chrome", Level::Ask), app("com.apple.Terminal", "Terminal", Level::Ask)];
+        let front = ctx("Finder", "com.apple.finder", None);
+        assert!(matches!(check(&rules, &subj("bridge", json!({"app": "mail", "action": "compose"}), front.clone())), Verdict::Block { .. }));
+        assert!(matches!(check(&rules, &subj("bridge", json!({"app": "chrome", "action": "get_title"}), front.clone())), Verdict::Ask { .. }));
+        assert_eq!(check(&rules, &subj("bridge", json!({"app": "notes", "action": "create"}), front)), Verdict::Allow);
+        let term = ctx("Terminal", "com.apple.Terminal", None);
+        assert!(matches!(check(&rules, &subj("bridge", json!({"app": "system_events", "action": "menu_click"}), term)), Verdict::Ask { .. }));
+        let site = vec![site("chase.com", Level::Never)];
+        let v = check(&site, &subj("bridge", json!({"app": "safari", "action": "open_url", "args": {"url": "https://chase.com"}}), ctx("Finder", "com.apple.finder", None)));
+        assert!(matches!(v, Verdict::Block { .. }), "{v:?}");
     }
 
     #[test]

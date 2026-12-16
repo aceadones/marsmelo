@@ -128,6 +128,8 @@ pub struct Agent {
     risky_done: Mutex<Vec<String>>,
     /// Rules the person approved ("ask") during this run: one approval covers the run.
     gate_ok: Mutex<HashSet<String>>,
+    /// The `repeat` loop in progress, if any.
+    loop_state: Mutex<Option<crate::looping::LoopState>>,
 }
 
 /// Replace every full screen list in the history with a short note.
@@ -185,6 +187,7 @@ impl Agent {
             recipe: Mutex::new(vec![]),
             risky_done: Mutex::new(vec![]),
             gate_ok: Mutex::new(HashSet::new()),
+            loop_state: Mutex::new(None),
         }
     }
 
@@ -282,6 +285,48 @@ impl Agent {
         self.emit(Event::Resumed);
     }
 
+    fn loop_progress(&self) -> Option<(u32, u32)> {
+        self.loop_state.lock().unwrap().as_ref().and_then(|l| l.progress())
+    }
+
+    fn loop_active(&self) -> bool {
+        self.loop_state.lock().unwrap().is_some()
+    }
+
+    fn loop_expired(&self) -> bool {
+        self.loop_state.lock().unwrap().as_ref().is_some_and(|l| l.expired(Instant::now()))
+    }
+
+    fn repeat(&self, args: &Value) -> StepResult {
+        let r = crate::looping::handle(&mut self.loop_state.lock().unwrap(), args, Instant::now());
+        if r.limit_reached {
+            return StepResult { finished: Some((RunStatus::GaveUp, r.text.clone())), ..StepResult::fail(r.text) };
+        }
+        if r.ok { StepResult::ok(r.text) } else { StepResult::fail(r.text) }
+    }
+
+    async fn bridge(&self, args: &Value) -> StepResult {
+        let a = args.clone();
+        let practice = self.settings.practice;
+        let activate = self.settings.mode == Mode::Visual;
+        let inbox = self.inbox.clone();
+        let r = tokio::task::spawn_blocking(move || {
+            crate::bridge_tool::run(&a, practice, activate, &mm_bridge::OsaRunner, &|| inbox.stopped())
+        })
+        .await;
+        match r {
+            Ok(r) => {
+                if let Some(app) = &r.denied_app {
+                    self.emit(Event::Say {
+                        text: format!("Marsmelo needs your OK to control {app}. Open Settings, then Permissions, then Automation, and switch {app} on. I will use clicks for now."),
+                    });
+                }
+                StepResult { ok: r.ok, stop_batch: r.stop_batch || !r.ok, text: r.text, finished: None, recipe: None }
+            }
+            Err(e) => StepResult::fail(format!("bridge failed: {e}")),
+        }
+    }
+
     fn next_step_no(&self) -> u32 {
         let mut n = self.step_no.lock().unwrap();
         *n += 1;
@@ -293,7 +338,7 @@ impl Agent {
         let id = args["id"].as_u64().and_then(|v| u32::try_from(v).ok());
         if args["id"].is_number() && id.is_none() {
             let index = self.next_step_no();
-            self.emit(Event::Step { index, tool: call.name.clone(), label: describe(&call.name, args, None), pill: tools::pill_label(&call.name, args, None), status: StepStatus::Failed, detail: Some("invalid element id".into()) });
+            self.emit(Event::Step { index, tool: call.name.clone(), label: describe(&call.name, args, None), pill: tools::pill_label(&call.name, args, None), status: StepStatus::Failed, detail: Some("invalid element id".into()), progress: self.loop_progress() });
             return StepResult::fail("That element id is out of range. Look at the screen list and use one of its ids.");
         }
         let node = id.and_then(|i| view.node(i)).cloned();
@@ -317,6 +362,7 @@ impl Agent {
             pill: pill.clone(),
             status,
             detail,
+            progress: self.loop_progress(),
         };
 
         if self.inbox.stopped() {
@@ -415,7 +461,7 @@ impl Agent {
             Ok(r) => {
                 let st = if r.ok { StepStatus::Ok } else { StepStatus::Failed };
                 self.emit(step(st, if r.ok { None } else { Some(r.text.clone()) }));
-                if r.ok && !matches!(call.name.as_str(), "say" | "remember" | "done" | "ask_user" | "wait") {
+                if r.ok && !matches!(call.name.as_str(), "say" | "remember" | "done" | "ask_user" | "wait" | "repeat") {
                     self.recipe.lock().unwrap().push(r.recipe.clone().unwrap_or_else(|| text.clone()));
                 }
             }
@@ -551,6 +597,8 @@ impl Agent {
                     },
                 }
             }
+            "bridge" => self.bridge(args).await,
+            "repeat" => self.repeat(args),
             "done" => StepResult { finished: Some((RunStatus::Done, s("summary"))), ..StepResult::ok("done") },
             _ if self.settings.practice && (call.name == "delegate" || call.name.starts_with("mcp_")) => {
                 StepResult::fail("tool not available in practice mode")
@@ -645,12 +693,21 @@ impl Agent {
         messages.push(Message::user(format!("Task: {task}\n\nScreen:\n{}", view.text)));
         let mut said = String::new();
 
-        for round in 1..=self.settings.max_rounds {
+        let mut round = 0u32;
+        loop {
+            round += 1;
+            // A running `repeat` loop may use more rounds than the usual limit (it has its own caps).
+            if round > self.settings.max_rounds && (!self.loop_active() || round > self.settings.max_rounds.saturating_add(1000)) {
+                break;
+            }
             if self.inbox.stopped() {
                 return finish(RunStatus::Stopped, "Stopped.".into(), steps, usage);
             }
             if let Some(stopped) = self.budget_pause(usage.cost_usd).await {
                 return finish(RunStatus::Stopped, stopped, steps, usage);
+            }
+            if self.loop_expired() {
+                return finish(RunStatus::GaveUp, "The loop ran for 15 minutes, the limit, so I stopped.".into(), steps, usage);
             }
             self.emit(Event::Thinking { round });
             let req = ChatRequest {
@@ -899,5 +956,58 @@ mod tests {
         let (evs, _rt, desk) = run_script(vec![call("press", json!({"id": 4294967297u64}))], &["press", "done"], true).await;
         assert!(evs.iter().any(|e| matches!(e, Event::Step { status: StepStatus::Failed, detail: Some(d), .. } if d == "invalid element id")));
         assert!(desk.log.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn bridge_in_practice_mode_describes_and_runs_nothing() {
+        let (evs, _rt, _d) = run_script(
+            vec![call("bridge", json!({"app": "notes", "action": "create", "args": {"title": "Groceries"}}))],
+            &["bridge", "done"],
+            true,
+        )
+        .await;
+        let ok = evs.iter().any(|e| matches!(e, Event::Step { tool, status: StepStatus::Ok, .. } if tool == "bridge"));
+        assert!(ok, "{evs:?}");
+        assert!(!evs.iter().any(|e| matches!(e, Event::Confirm { .. })));
+        let label = evs.iter().find_map(|e| match e {
+            Event::Step { tool, label, .. } if tool == "bridge" => Some(label.clone()),
+            _ => None,
+        });
+        assert_eq!(label.as_deref(), Some("Create a note \"Groceries\" in Notes"));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn bridge_errors_fail_the_step() {
+        let (evs, _rt, _d) = run_script(vec![call("bridge", json!({"app": "nope", "action": "x"}))], &["bridge", "done"], true).await;
+        assert!(evs.iter().any(|e| matches!(e, Event::Step { tool, status: StepStatus::Failed, .. } if tool == "bridge")));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn repeat_loop_reports_step_n_of_m() {
+        let (evs, _rt, _d) = run_script(
+            vec![
+                call("repeat", json!({"times": 2, "body_note": "say hi"})),
+                call("say", json!({"text": "hi 1"})),
+                call("repeat", json!({"next": true})),
+                call("say", json!({"text": "hi 2"})),
+                call("repeat", json!({"next": true})),
+                call("repeat", json!({"next": true})),
+            ],
+            &["repeat", "say", "done"],
+            true,
+        )
+        .await;
+        let progress: Vec<(String, Option<(u32, u32)>)> = evs
+            .iter()
+            .filter_map(|e| match e {
+                Event::Step { tool, status: StepStatus::Running, progress, .. } => Some((tool.clone(), *progress)),
+                _ => None,
+            })
+            .collect();
+        // The say calls inside the loop carry the pass they belong to.
+        assert!(progress.contains(&("say".to_string(), Some((1, 2)))), "{progress:?}");
+        assert!(progress.contains(&("say".to_string(), Some((2, 2)))), "{progress:?}");
+        // After the loop is complete, steps carry no progress.
+        assert_eq!(progress.last().unwrap().1, None, "{progress:?}");
     }
 }

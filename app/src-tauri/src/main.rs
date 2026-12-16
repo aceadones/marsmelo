@@ -19,6 +19,7 @@ use tauri_plugin_notification::NotificationExt;
 use call::{call_expand, call_minimize, call_mute, call_pill_reset, call_pill_saved, call_requeue, call_start, call_state, call_stop, call_toggle, voice_permissions};
 
 mod call;
+mod trust;
 mod updates;
 
 struct AppState {
@@ -175,6 +176,8 @@ fn open_privacy(pane: String) -> R<()> {
         }
         // Microphone and Speech Recognition prompts come from the voice helper (voice_permissions).
         "mic" | "speech" => {}
+        // Automation is asked per app the first time a bridge runs; nothing to request up front.
+        "automation" => {}
         _ => {
             if !mm_core::desktop::permissions().accessibility {
                 mm_core::desktop::request_permissions();
@@ -185,6 +188,7 @@ fn open_privacy(pane: String) -> R<()> {
         "screen" => "Privacy_ScreenCapture",
         "mic" => "Privacy_Microphone",
         "speech" => "Privacy_SpeechRecognition",
+        "automation" => "Privacy_Automation",
         _ => "Privacy_Accessibility",
     };
     // Newer macOS versions moved the privacy panes; try the current link, then the old one.
@@ -573,6 +577,10 @@ fn emitter(app: &AppHandle, scheduled: bool) -> mm_core::agent::Emit {
         talk_and_pill(&app, &e);
         match &e {
             Event::AskUser { .. } => notify(&app, scheduled, "Needs you".into()),
+            // Budget notices always reach you, even with the window in front.
+            Event::Budget { message, .. } => {
+                let _ = app.notification().builder().title("Marsmelo budget").body(message.clone()).show();
+            }
             Event::Confirm { needs_click: true, .. } => notify(&app, scheduled, "Needs you".into()),
             Event::Finished { status, summary, .. } => notify(
                 &app,
@@ -1318,6 +1326,16 @@ fn main() {
             speak_stop,
             speak_test,
             voices,
+            trust::rules_list,
+            trust::rules_set,
+            trust::rules_delete,
+            trust::rules_reset,
+            trust::installed_apps,
+            trust::privacy_report,
+            trust::privacy_clear,
+            trust::reset_memory,
+            trust::budget_status,
+            trust::budget_continue,
             updates::update_status,
             updates::update_skip,
             updates::update_launched,
