@@ -11,6 +11,7 @@ pub mod call;
 pub mod connectors;
 pub mod desktop;
 pub mod draw;
+pub mod doctor;
 pub mod dream;
 pub mod early;
 pub mod events;
@@ -1068,7 +1069,7 @@ mod tests {
         rt.run_task_from(origin, "click New Message, then click Send", None, emit, None).await.unwrap();
         let waited = started.elapsed();
         let run_id = rt.store.list_runs(1).unwrap()[0].id;
-        if origin.is_remote() {
+        if origin.needs_click() {
             assert!(waited >= std::time::Duration::from_millis(1500), "remote run must wait for approval, took {waited:?}");
         }
         let v = seen.lock().unwrap().clone();
@@ -1088,6 +1089,14 @@ mod tests {
         let (seen, rt, run_id) = send_run_confirms(RunOrigin::Telegram).await;
         assert_eq!(seen, vec![true]);
         assert_eq!(rt.store.run_origin(run_id).unwrap(), "telegram");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_run_started_over_mcp_waits_for_a_click_too() {
+        let (seen, rt, run_id) = send_run_confirms(RunOrigin::Mcp).await;
+        assert_eq!(seen, vec![true]);
+        assert_eq!(rt.store.run_origin(run_id).unwrap(), "mcp");
+        assert!(RunOrigin::Mcp.needs_click() && !RunOrigin::Mcp.is_remote());
     }
 
     #[tokio::test(flavor = "multi_thread")]
