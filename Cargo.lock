@@ -2641,6 +2641,7 @@ dependencies = [
  "anyhow",
  "chrono",
  "mm-core",
+ "mm-live",
  "mm-mcp",
  "mm-models",
  "mm-remote",

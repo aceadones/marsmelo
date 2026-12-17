@@ -97,7 +97,10 @@ function sectionHTML(){
 }
 const ACTION_WORD={send:'Sent',queue:'Queued',steer:'Told it',answer:'Answered',stop:'Stopping',end:'Ending call',ignored:'Ignored'};
 function paintCall(){
+  paintLive();
   $$('[data-slot=call]').forEach(slot=>{
+    if(L.on){return;}                                     // the Live section owns the slot
+    if(slot.dataset.kind==='live'){slot.innerHTML='';delete slot.dataset.kind;}
     if(!C.active){slot.hidden=true;slot.innerHTML='';return;}
     slot.hidden=false;
     if(!slot.firstElementChild)slot.innerHTML=sectionHTML();
@@ -113,8 +116,12 @@ function paintCall(){
     else{tx.className='cs-tx dim';tx.textContent=C.muted?'The microphone is off.':'Just talk. Say “stop” to stop, “end call” to hang up.';}
     paintBars(sec);
   });
-  $$('.callbtn').forEach(b=>{b.classList.toggle('on',C.active);b.title=C.active?'End the call':'Start a call: hands-free, Marsmelo keeps listening';});
-  document.documentElement.classList.toggle('oncall',C.active);
+  $$('.callbtn').forEach(b=>{
+    const live=L.mode&&canLive();
+    b.classList.toggle('on',C.active||L.on);b.classList.toggle('live',live&&!C.active&&!L.on);
+    b.title=L.on?'End the live call':C.active?'End the call':live?'Start a live call: talk and Marsmelo watches your screen':'Start a call: hands-free, Marsmelo keeps listening';
+  });
+  document.documentElement.classList.toggle('oncall',C.active||L.on);
 }
 function paintBars(sec){
   const els=(sec||document).querySelectorAll('.cs-wave i');
@@ -123,8 +130,107 @@ function paintBars(sec){
 function say(m,kind){C.opts.onMessage&&C.opts.onMessage(m,kind);}
 function reset(){C.active=C.minimized=C.muted=false;C.status='Listening';C.queued=0;C.text='';C.last=null;C.state='';C.hist.fill(0);}
 
+
+/* ---------------- Live (voice + screen, real time) ---------------- */
+const L={on:false,muted:false,state:'',speaking:false,who:'',line:'',err:'',hist:new Array(36).fill(0),support:null,mode:false};
+try{L.mode=localStorage.getItem('mm-live-mode')==='1';}catch(e){}
+const canLive=()=>!!(L.support&&L.support.available);
+const LIVE_WORD={connecting:'Connecting…',connected:'Connected',reconnecting:'Reconnecting…'};
+function liveHTML(){
+  return `<div class="callsec livesec" data-s="Listening"><div class="cs-top"><span class="cs-dot"></span><b>Live</b><span class="lv-pill" data-st="connecting">Connecting…</span><span class="cs-status"></span><span class="sp"></span>
+    <button class="cs-b" data-lv="hush" title="Make Marsmelo stop talking">Hush</button><button class="cs-b" data-lv="mute" title="Mute the microphone (the call stays on)">Mute</button><button class="cs-b end" data-lv="end" title="End the live call">End</button></div>
+    <div class="cs-wave">${'<i></i>'.repeat(36)}</div><div class="cs-tx dim"></div></div>`;
+}
+function paintLive(){
+  $$('.livesw').forEach(b=>{
+    b.hidden=!(canLive()||L.on);
+    b.classList.toggle('on',L.mode||L.on);
+    b.setAttribute('aria-pressed',String(L.mode||L.on));
+    b.disabled=L.on||C.active;
+    b.title=L.on?'A live call is on':L.mode?'Live is on: the call button starts a live call. Click to go back to the hands-free call.':'Live: talk and Marsmelo watches your screen and acts, like a phone call'+(L.support&&L.support.label?` (${L.support.label})`:'');
+  });
+  if(!L.on)return;
+  $$('[data-slot=call]').forEach(slot=>{
+    slot.hidden=false;
+    if(slot.dataset.kind!=='live'||!slot.firstElementChild){slot.innerHTML=liveHTML();slot.dataset.kind='live';}
+    const sec=slot.firstElementChild;
+    const st=L.muted?'Muted':L.speaking?'Speaking':'Listening';
+    sec.dataset.s=st;
+    const pill=sec.querySelector('.lv-pill');pill.dataset.st=L.state||'connecting';pill.textContent=LIVE_WORD[L.state]||'Connecting…';
+    sec.querySelector('.cs-status').textContent=L.state==='connected'?st:'';
+    const m=sec.querySelector('[data-lv=mute]');m.textContent=L.muted?'Unmute':'Mute';m.classList.toggle('on',L.muted);
+    sec.querySelector('[data-lv=hush]').hidden=!L.speaking;
+    const tx=sec.querySelector('.cs-tx');
+    if(L.err){tx.className='cs-tx warn';tx.textContent=L.err;}
+    else if(L.line){tx.className='cs-tx';tx.innerHTML=`<em>${L.who==='you'?'You':'Marsmelo'}</em>${esc(L.line)}`;}
+    else{tx.className='cs-tx dim';tx.textContent=L.state!=='connected'?'Getting ready…':L.muted?'The microphone is off.':'Just talk. Marsmelo can see your screen. Say “stop” any time.';}
+    sec.querySelectorAll('.cs-wave i').forEach((el,i)=>{const h=L.hist[i]||0;el.style.height=(3+h*20)+'px';el.style.opacity=(.3+h*.7).toFixed(2);});
+  });
+}
+function liveReset(){L.on=L.muted=L.speaking=false;L.state='';L.who='';L.line='';L.err='';L.hist.fill(0);}
+async function refreshLive(){
+  try{L.support=await invoke('live_support');}catch(e){L.support=null;}
+  paintCall();return L.support;
+}
+let lineTimer=0;
+listen('live',e=>{
+  const p=e.payload||{};
+  switch(p.type){
+    case 'ui':{const was=L.on;L.on=!!p.active;L.muted=!!p.muted;if(!L.on)liveReset();else if(!was){L.state='connecting';L.line='';L.err='';}break;}
+    case 'state':L.state=p.state;if(p.state==='connected')L.err='';break;
+    case 'level':L.hist.shift();L.hist.push(L.muted?0:Math.min(1,(Number(p.rms)||0)*2));paintLive();return;
+    case 'transcript':
+      if(p.who!==L.who){L.who=p.who;L.line='';}
+      L.line=(L.line+p.text).slice(-160);L.err='';
+      clearTimeout(lineTimer);lineTimer=setTimeout(()=>{L.line='';paintLive();},7000);break;
+    case 'speaking':L.speaking=!!p.on;break;
+    case 'muted':L.muted=!!p.on;break;
+    case 'error':
+      L.err=p.message||'The live call had a problem.';
+      if(p.code==='mic_silent')MMPerm.fromError({code:'mic_denied'});
+      say(L.err,'err');break;
+    case 'ended':{const r=p.reason||'';liveReset();if(r&&r!=='ended')say(r,'err');break;}
+    default:return;
+  }
+  paintCall();
+});
+async function startLive(){
+  const s=await refreshLive();
+  if(!s||!s.available){say((s&&s.reason)||'Add a Gemini or OpenAI key in Settings to use Live.','err');return false;}
+  await refresh(false);
+  if(P.mic==='denied'||P.mic==='restricted'){
+    paintPerm();say('Microphone is off for Marsmelo. Open System Settings → Privacy & Security → Microphone and switch Marsmelo on.','err');return false;
+  }
+  if(!s.screen_recording)say('Screen Recording is off, so Marsmelo can hear you but not see your screen. Switch it on in System Settings → Privacy & Security → Screen Recording.','err');
+  invoke('speak_stop').catch(()=>{});
+  try{await invoke('live_start');return true;}
+  catch(err){
+    let m=typeof err==='string'?err:(err&&err.message)||'Could not start the live call.';
+    if(m.startsWith('[mic]')){m=m.slice(5).trim();MMPerm.fromError({code:'mic_denied'});}
+    say(m,'err');return false;
+  }
+}
+document.addEventListener('click',e=>{
+  const sw=e.target.closest('.livesw');
+  if(sw){
+    if(sw.disabled)return;
+    L.mode=!L.mode;try{localStorage.setItem('mm-live-mode',L.mode?'1':'0');}catch(e2){}
+    if(L.mode)refreshLive().then(s=>{if(s&&!s.available)say(s.reason,'err');});
+    paintCall();return;
+  }
+  const b=e.target.closest('[data-lv]');if(!b)return;
+  switch(b.dataset.lv){
+    case 'mute':invoke('live_mute').catch(()=>{});break;
+    case 'hush':invoke('live_interrupt').catch(()=>{});break;
+    case 'end':invoke('live_stop').catch(()=>{});break;
+  }
+});
+window.addEventListener('focus',()=>{refreshLive();});
+listen('settings',()=>{refreshLive();});
+
 listen('call',async e=>{
   const p=e.payload||{};
+  if(p.live)return;   // echoes of a Live call for the Island
   switch(p.type){
     case 'ui':{
       const was=C.active;C.active=!!p.active;C.minimized=!!p.minimized;C.muted=!!p.muted;
@@ -167,12 +273,19 @@ async function start(){
   invoke('speak_stop').catch(()=>{});
   try{await invoke('call_start');return true;}catch(err){say(typeof err==='string'?err:(err&&err.message)||'Could not start the call.','err');return false;}
 }
-const toggle=()=>C.active?invoke('call_stop').catch(()=>{}):start();
+const toggle=()=>{
+  if(L.on)return invoke('live_stop').catch(()=>{});
+  if(C.active)return invoke('call_stop').catch(()=>{});
+  if(L.mode)return startLive();
+  return start();
+};
 
-window.MMCall={ICON,state:C,start,toggle,paint:paintCall,
+window.MMCall={ICON,state:C,live:L,start,toggle,paint:paintCall,
   /* opts: role 'main'|'bar', send(text)->Promise<bool> (main only), onMessage(text, kind) */
   init(o){C.opts=o||{};MMPerm.setRole(C.opts.role||'main');
     invoke('call_state').then(s=>{if(s&&s.active){C.active=true;C.minimized=!!s.minimized;C.muted=!!s.muted;}paintCall();}).catch(()=>{});
+    invoke('live_state').then(s=>{if(s&&s.active){L.on=true;L.muted=!!s.muted;L.state='connected';}paintCall();}).catch(()=>{});
+    refreshLive();
     refresh(false);paintCall();},
   get chat(){return C.lastChat;}};
 })();

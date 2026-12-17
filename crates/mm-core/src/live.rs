@@ -330,7 +330,7 @@ impl LiveSession {
     }
 
     /// The call is over: save the last words, record what was sent, close the run.
-    pub fn finish(self, reason: &str) {
+    pub fn finish(&self, reason: &str) {
         let (who, text) = {
             let mut t = self.talk.lock().unwrap();
             (t.who, std::mem::take(&mut t.text))

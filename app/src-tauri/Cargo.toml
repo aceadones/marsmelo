@@ -14,6 +14,7 @@ tauri-plugin-global-shortcut = "2.4"
 mm-core = { path = "../../crates/mm-core" }
 mm-mcp = { path = "../../crates/mm-mcp" }
 mm-models = { path = "../../crates/mm-models" }
+mm-live = { path = "../../crates/mm-live" }
 mm-update = { path = "../../crates/mm-update" }
 mm-remote = { path = "../../crates/mm-remote" }
 mm-telegram = { path = "../../crates/mm-telegram" }
