@@ -154,7 +154,7 @@ fn start(adapter: Box<dyn Adapter>, opts: Options, same_frames: bool) -> Rig {
         model: None,
         voice: None,
     };
-    let parts = SessionParts { adapter, cfg, opts, mic, frames: Arc::new(FakeFrames { n: AtomicUsize::new(0), same: same_frames }), host: host.clone(), sink: sink.clone(), events: events_tx, commands };
+    let parts = SessionParts { adapter, cfg, opts, mic, frames: Arc::new(FakeFrames { n: AtomicUsize::new(0), same: same_frames }), host: host.clone(), sink: sink.clone(), events: events_tx, commands, stats: Arc::new(Stats::default()) };
     Rig { mic: mic_tx, cmd: cmd_tx, events, sink, host, done: tokio::spawn(run(parts)) }
 }
 
@@ -303,6 +303,7 @@ async fn a_withdrawn_tool_call_gets_no_answer() {
         sink: Arc::new(FakeSink::default()),
         events: events_tx,
         commands,
+        stats: Arc::new(Stats::default()),
     };
     let done = tokio::spawn(run(parts));
     let mut c = gemini_ready(&server).await;

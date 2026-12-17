@@ -125,6 +125,21 @@ pub enum LiveEvent {
     Ended { reason: String },
 }
 
+/// What a session has sent so far (for the privacy log).
+#[derive(Debug, Default)]
+pub struct Stats {
+    pub audio_bytes: std::sync::atomic::AtomicU64,
+    pub frame_bytes: std::sync::atomic::AtomicU64,
+    pub frames: std::sync::atomic::AtomicU64,
+}
+
+impl Stats {
+    pub fn totals(&self) -> (u64, u64, u64) {
+        use std::sync::atomic::Ordering::Relaxed;
+        (self.audio_bytes.load(Relaxed), self.frame_bytes.load(Relaxed), self.frames.load(Relaxed))
+    }
+}
+
 /// What the app can tell a running session.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Command {

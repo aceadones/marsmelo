@@ -26,6 +26,10 @@ impl Shot {
     pub fn to_screen(&self, px: f64, py: f64) -> (f64, f64) {
         (self.x + px * self.w / self.px_w.max(1) as f64, self.y + py * self.h / self.px_h.max(1) as f64)
     }
+    /// The JPEG itself (not base64).
+    pub fn jpeg_bytes(&self) -> Vec<u8> {
+        base64::engine::general_purpose::STANDARD.decode(&self.jpeg_b64).unwrap_or_default()
+    }
     pub fn data_url(&self) -> String {
         format!("data:image/jpeg;base64,{}", self.jpeg_b64)
     }

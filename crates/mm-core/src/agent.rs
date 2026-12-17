@@ -72,6 +72,10 @@ impl Inbox {
     pub fn stopped(&self) -> bool {
         self.stopped.load(Ordering::SeqCst)
     }
+    /// Read and clear the stop flag (Live voice keeps one run slot for a whole call, so a Stop must wear off).
+    pub(crate) fn take_stop(&self) -> bool {
+        self.stopped.swap(false, Ordering::SeqCst)
+    }
     /// Wait for the countdown; true = go ahead.
     pub(crate) async fn countdown(&self, id: u32, secs: u32, needs_ok: bool) -> bool {
         self.awaiting.lock().unwrap().insert(id); // normally already registered before the prompt
@@ -176,6 +180,8 @@ pub struct Agent {
     calls: Mutex<Vec<(String, Value)>>,
     /// A screen read ahead by the early start, used for the first look.
     first_view: Mutex<Option<View>>,
+    /// Live voice: the screen list the model last saw, so element ids in its calls resolve against it.
+    live_view: Mutex<Option<View>>,
 }
 
 /// Replace every full screen list in the history with a short note.
@@ -189,6 +195,11 @@ fn omit_old_screens(messages: &mut [Message]) {
             }
         }
     }
+}
+
+/// Does a tool change what is on screen (so the model needs the new list after it)?
+fn changes_screen(tool: &str) -> bool {
+    !matches!(tool, "say" | "remember" | "watch" | "set_title" | "set_mode_intent" | "clear_drawings" | "look") && !draw::is_draw_tool(tool)
 }
 
 fn speed(s: &str) -> MouseSpeed {
@@ -239,6 +250,7 @@ impl Agent {
             intent: Mutex::new(None),
             calls: Mutex::new(vec![]),
             first_view: Mutex::new(None),
+            live_view: Mutex::new(None),
         }
     }
 
@@ -1011,6 +1023,59 @@ impl Agent {
         }
         let _ = started;
         finish(RunStatus::GaveUp, format!("I stopped after {} rounds without finishing.", self.settings.max_rounds), steps, usage)
+    }
+
+    // ------------------------------------------------------------ live voice
+
+    /// Live voice: read the screen and remember it as the list the model is acting on.
+    pub async fn live_look(&self) -> Result<View> {
+        let v = self.look().await?;
+        *self.live_view.lock().unwrap() = Some(v.clone());
+        Ok(v)
+    }
+
+    /// Live voice: run one tool call the model made, through exactly the gates a normal run has
+    /// (rules, Local only, countdown for risky steps, takeover pause, practice, Show mode, Away).
+    /// Returns (worked, text for the model). Screen-changing tools answer with the new screen.
+    pub async fn live_tool(&self, name: &str, args: Value) -> (bool, String) {
+        if name == "look" {
+            return match self.live_look().await {
+                Ok(v) => (true, v.text),
+                Err(e) => (false, format!("Could not read the screen: {e:#}")),
+            };
+        }
+        let before = self.live_view.lock().unwrap().clone();
+        let before = match before {
+            Some(v) => v,
+            None => match self.live_look().await {
+                Ok(v) => v,
+                Err(e) => return (false, format!("Could not read the screen: {e:#}")),
+            },
+        };
+        let call = ToolCall { id: format!("live_{}", self.next_step_no_hint()), name: name.to_string(), arguments: args };
+        let r = self.execute(&call, &before).await;
+        if r.ok && self.pauses_after(name) {
+            tokio::time::sleep(Duration::from_millis(self.settings.action_speed.step_pause_ms())).await;
+        }
+        let mut text = r.text;
+        if self.inbox.stopped() || !changes_screen(name) {
+            return (r.ok, text);
+        }
+        match self.live_look().await {
+            Ok(now) => {
+                let update = if self.settings.screen_diff { screen_update(Some(&before), &now) } else { ScreenUpdate::Full };
+                match update {
+                    ScreenUpdate::Full => text.push_str(&format!("\n\nScreen now:\n{}", now.text)),
+                    ScreenUpdate::Diff(d) => text.push_str(&format!("\n\nScreen changes (same window, ids unchanged):\n{d}")),
+                }
+            }
+            Err(e) => text.push_str(&format!("\n\n(Could not read the screen after this: {e:#})")),
+        }
+        (r.ok, text)
+    }
+
+    fn next_step_no_hint(&self) -> u32 {
+        *self.step_no.lock().unwrap() + 1
     }
 
     /// Use this screen for the first look instead of reading it again.

@@ -14,6 +14,7 @@ mm-ax = { version = "0.1.0", path = "../mm-ax" }
 mm-capture = { version = "0.1.0", path = "../mm-capture" }
 mm-input = { version = "0.1.0", path = "../mm-input" }
 mm-bridge = { version = "0.1.0", path = "../mm-bridge" }
+mm-live = { version = "0.1.0", path = "../mm-live", default-features = false }
 mm-instant = { version = "0.1.0", path = "../mm-instant" }
 mm-mcp = { version = "0.1.0", path = "../mm-mcp" }
 mm-models = { version = "0.1.0", path = "../mm-models" }

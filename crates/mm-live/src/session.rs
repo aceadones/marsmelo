@@ -11,6 +11,7 @@ use futures_util::{SinkExt, StreamExt};
 use serde_json::Value;
 use std::collections::{HashSet, VecDeque};
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::{Error as WsError, Message, client::IntoClientRequest};
@@ -52,6 +53,7 @@ pub struct SessionParts {
     pub sink: Arc<dyn AudioSink>,
     pub events: mpsc::UnboundedSender<LiveEvent>,
     pub commands: mpsc::UnboundedReceiver<Command>,
+    pub stats: Arc<Stats>,
 }
 
 type Ws = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
@@ -284,6 +286,9 @@ async fn once(p: &mut SessionParts, mut ws: Ws, resume: &mut Option<String>, mut
                     return Outcome::End(message);
                 };
                 let rms = rms_i16(&chunk);
+                if !*muted {
+                    p.stats.audio_bytes.fetch_add(chunk.len() as u64, Ordering::Relaxed);
+                }
                 level_peak = level_peak.max(rms);
                 if last_level.elapsed() >= Duration::from_millis(100) {
                     let _ = p.events.send(LiveEvent::Level { rms: if *muted { 0.0 } else { level_peak } });
@@ -359,6 +364,8 @@ async fn once(p: &mut SessionParts, mut ws: Ws, resume: &mut Option<String>, mut
                     // A screen that did not change is not sent again.
                     if h != last_hash {
                         last_hash = h;
+                        p.stats.frames.fetch_add(1, Ordering::Relaxed);
+                        p.stats.frame_bytes.fetch_add(jpeg.len() as u64, Ordering::Relaxed);
                         out!(p.adapter.frame(&jpeg));
                     }
                 }
