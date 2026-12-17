@@ -308,12 +308,12 @@ fn shell_open(target: &str, show: windows::Win32::UI::WindowsAndMessaging::SHOW_
 
 /// Open or switch to an app by name ("Spotify", "calculator", "File Explorer").
 pub fn open_app(name: &str) -> Result<()> {
-    shell_open(&crate::launch::resolve(name), SW_SHOWNORMAL)
+    shell_open(&mm_sys::launch::resolve(name), SW_SHOWNORMAL)
 }
 
 /// Launch an app without taking focus (it starts minimised).
 pub fn open_app_quietly(name: &str) -> Result<()> {
-    shell_open(&crate::launch::resolve(name), SW_SHOWMINNOACTIVE)
+    shell_open(&mm_sys::launch::resolve(name), SW_SHOWMINNOACTIVE)
 }
 
 /// Hand a link (already checked) to the default handler.

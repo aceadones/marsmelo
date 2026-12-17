@@ -49,8 +49,17 @@ pub fn parse(text: &str, ctx: &Ctx) -> Option<Instant> {
 }
 
 fn from_cmd(cmd: &table::Cmd, ctx: &Ctx) -> Option<Instant> {
-    let actions: Vec<Action> = cmd
-        .steps
+    from_cmd_on(cmd, ctx, cfg!(windows))
+}
+
+/// `from_cmd` for a chosen system (so Windows behaviour is tested on a Mac too).
+fn from_cmd_on(cmd: &table::Cmd, ctx: &Ctx, windows: bool) -> Option<Instant> {
+    let steps: &[table::Step] = match windows.then(|| table::windows_steps(cmd.id)).flatten() {
+        Some(Some(steps)) => steps,
+        Some(None) => return None,
+        None => cmd.steps,
+    };
+    let actions: Vec<Action> = steps
         .iter()
         .map(|s| match s {
             table::Step::Key(k) => Some(Action::key(k)),
@@ -186,5 +195,65 @@ fn lower_first(s: &str) -> String {
     match (c.next(), c.next()) {
         (Some(a), Some(b)) if a.is_uppercase() && b.is_lowercase() => a.to_lowercase().collect::<String>() + &s[a.len_utf8()..],
         _ => s.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod windows_tests {
+    use super::*;
+    use crate::apps::sample_apps;
+
+    fn cmd(id: &str) -> &'static table::Cmd {
+        table::COMMANDS.iter().find(|c| c.id == id).expect("command exists")
+    }
+
+    #[test]
+    fn windows_swaps_the_shortcuts_that_differ() {
+        let apps = sample_apps();
+        let ctx = Ctx { apps: &apps, last: None };
+        let key = |id: &str, windows: bool| match &from_cmd_on(cmd(id), &ctx, windows).unwrap().actions[0] {
+            Action::Key { combo } => combo.clone(),
+            other => panic!("not a key: {other:?}"),
+        };
+        assert_eq!(key("quit_front", false), "cmd+q");
+        assert_eq!(key("quit_front", true), "alt+f4");
+        assert_eq!(key("switch_app", true), "alt+tab");
+        assert_eq!(key("lock_screen", true), "win+l");
+        // Shortcuts that carry over (cmd becomes ctrl in the input layer) stay as written.
+        assert_eq!(key("copy", true), "cmd+c");
+        assert_eq!(key("new_tab", true), "cmd+t");
+    }
+
+    #[test]
+    fn mac_only_commands_go_to_the_model_on_windows() {
+        let apps = sample_apps();
+        let ctx = Ctx { apps: &apps, last: None };
+        assert!(from_cmd_on(cmd("toggle_dock"), &ctx, true).is_none());
+        assert!(from_cmd_on(cmd("toggle_dock"), &ctx, false).is_some());
+        assert!(from_cmd_on(cmd("hide_others"), &ctx, true).is_none());
+    }
+
+    #[test]
+    fn every_override_names_a_real_command() {
+        for id in [
+            "minimize", "minimize_all", "fullscreen", "next_window", "prev_window", "show_desktop", "mission_control", "switch_app", "hide_app",
+            "quit_front", "force_quit", "emoji", "spotlight", "next_tab", "prev_tab", "back", "forward", "stop_loading", "find_next", "find_prev",
+            "dev_tools", "scroll_top", "scroll_bottom", "paste_plain", "redo", "screenshot", "screenshot_area", "screenshot_tools",
+            "screenshot_clipboard", "lock_screen", "empty_trash", "finder_downloads", "finder_documents", "finder_applications", "finder_home",
+            "finder_window", "close_all_windows", "app_expose", "hide_others", "toggle_dock", "app_settings",
+        ] {
+            assert!(table::COMMANDS.iter().any(|c| c.id == id), "{id} is not in the table");
+            assert!(table::windows_steps(id).is_some(), "{id} has no Windows override");
+        }
+        assert!(table::windows_steps("copy").is_none());
+    }
+
+    #[test]
+    fn windows_folder_commands_open_shell_paths() {
+        let apps = sample_apps();
+        let ctx = Ctx { apps: &apps, last: None };
+        let i = from_cmd_on(cmd("finder_downloads"), &ctx, true).unwrap();
+        assert_eq!(i.actions.len(), 1);
+        assert!(matches!(&i.actions[0], Action::OpenApp { name, .. } if name == "shell:Downloads"));
     }
 }

@@ -18,6 +18,10 @@ shortcuts: run!{name,input?} | list"
 
 /// The prompt section that teaches the model to use bridges.
 pub fn prompt_section() -> String {
+    // The bridges drive Mac apps through AppleScript: nothing to offer on Windows.
+    if cfg!(windows) {
+        return String::new();
+    }
     format!(
         "\nApp bridges: call `bridge{{app, action, args}}` for these ready-made actions. PREFER a bridge over clicking \
 whenever one exists for what you need: it is faster and exact. If a bridge returns an error, or the code \

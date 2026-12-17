@@ -12,7 +12,6 @@ pub mod system;
 mod mac;
 #[cfg(windows)]
 mod win;
-mod launch;
 mod winkeys;
 
 #[cfg(target_os = "macos")]

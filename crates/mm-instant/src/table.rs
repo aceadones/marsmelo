@@ -88,6 +88,54 @@ impl Cmd {
 
 use Step::{App, Key, Media as M, Scroll, Sys, Volume};
 
+/// What a command does on Windows when its Mac shortcut would not work there. Most shortcuts
+/// carry over because the input layer turns "cmd" into Ctrl; this lists the rest.
+/// `None`: use the table's steps. `Some(None)`: there is no Windows equivalent, so the
+/// request goes to the model. `Some(Some(steps))`: do these instead.
+pub fn windows_steps(id: &str) -> Option<Option<&'static [Step]>> {
+    use Step::{App, Key, Sys};
+    Some(Some(match id {
+        "minimize" => &[Key("win+down")],
+        "minimize_all" => &[Key("win+m")],
+        "fullscreen" => &[Key("f11")],
+        "next_window" => &[Key("alt+esc")],
+        "prev_window" => &[Key("alt+shift+esc")],
+        "show_desktop" => &[Key("win+d")],
+        "mission_control" => &[Key("win+tab")],
+        "switch_app" => &[Key("alt+tab")],
+        "hide_app" => &[Key("win+down")],
+        "quit_front" => &[Key("alt+f4")],
+        "force_quit" => &[Key("ctrl+shift+esc")],
+        "emoji" => &[Key("win+.")],
+        "spotlight" => &[Key("win+s")],
+        "next_tab" => &[Key("ctrl+tab")],
+        "prev_tab" => &[Key("ctrl+shift+tab")],
+        "back" => &[Key("alt+left")],
+        "forward" => &[Key("alt+right")],
+        "stop_loading" => &[Key("esc")],
+        "find_next" => &[Key("f3")],
+        "find_prev" => &[Key("shift+f3")],
+        "dev_tools" => &[Key("f12")],
+        "scroll_top" => &[Key("ctrl+home")],
+        "scroll_bottom" => &[Key("ctrl+end")],
+        "paste_plain" => &[Key("ctrl+shift+v")],
+        "redo" => &[Key("ctrl+y")],
+        "screenshot" | "screenshot_area" | "screenshot_tools" | "screenshot_clipboard" => &[Key("win+shift+s")],
+        "lock_screen" => &[Key("win+l")],
+        "empty_trash" => &[Sys("empty_recycle_bin")],
+        "finder_downloads" => &[App("shell:Downloads")],
+        "finder_documents" => &[App("shell:Personal")],
+        "finder_applications" => &[App("shell:AppsFolder")],
+        "finder_home" => &[App("shell:Profile")],
+        "finder_window" => &[App("explorer.exe")],
+        // No Windows counterpart.
+        "close_all_windows" | "app_expose" | "hide_others" | "toggle_dock" | "app_settings" => return Some(None),
+        _ => return None,
+    }))
+}
+
+
+
 const W: &str = "Windows";
 const B: &str = "Browser";
 const P: &str = "Page";

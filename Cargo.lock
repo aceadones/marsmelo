@@ -2747,6 +2747,7 @@ dependencies = [
 name = "mm-instant"
 version = "0.1.0"
 dependencies = [
+ "mm-sys",
  "plist",
  "serde",
  "serde_json",

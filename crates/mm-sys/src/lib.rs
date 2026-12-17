@@ -4,6 +4,7 @@
 //!
 //! * [`secrets`]: keys and tokens in the system store (Keychain on a Mac, Credential
 //!   Manager on Windows).
+//! * [`launch`]: "open Spotify" to something the Windows shell opens (built-in apps, then the Start menu).
 //! * [`startmenu`]: the Windows Start menu as an app list (plain file reading, tested everywhere).
 //! * [`display`]: Windows only. Marsmelo's coordinates are "points" on every OS; on Windows a
 //!   point is a physical pixel divided by the display scale, so one unit means the same
@@ -12,6 +13,7 @@
 //! * [`proc`]: Windows only. Which processes and windows exist, by name and id (the Mac has
 //!   `lsappinfo` and NSWorkspace for this).
 
+pub mod launch;
 pub mod secrets;
 pub mod startmenu;
 

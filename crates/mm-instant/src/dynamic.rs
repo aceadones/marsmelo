@@ -445,7 +445,7 @@ fn app_verb(toks: &[Tok], verbs: &[&[&str]], ctx: &Ctx) -> Option<(String, Optio
 
 pub fn quit_app(toks: &[Tok], ctx: &Ctx) -> Option<Instant> {
     let (name, bundle) = app_verb(toks, &[&["quit"], &["exit"], &["close", "out"]], ctx)?;
-    if name == "Finder" {
+    if name == "Finder" || name == "File Explorer" {
         return None;
     }
     let mut i = inst("quit_app", format!("Quitting {name}"), vec![Action::QuitApp { name: name.clone(), bundle }]);

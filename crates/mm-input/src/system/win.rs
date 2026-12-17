@@ -91,8 +91,19 @@ pub fn running_apps() -> Vec<RunningApp> {
 }
 
 /// Process ids whose program is called `target` ("spotify", "Spotify.exe").
+/// Falls back to windows whose title holds the name ("Google Chrome" is not "chrome.exe").
 fn pids_named(target: &str) -> Vec<u32> {
-    proc::processes().into_iter().filter(|(_, exe)| proc::name_matches(target, exe)).map(|(p, _)| p).collect()
+    let by_exe: Vec<u32> = proc::processes().into_iter().filter(|(_, exe)| proc::name_matches(target, exe)).map(|(p, _)| p).collect();
+    if !by_exe.is_empty() {
+        return by_exe;
+    }
+    let q = target.trim().to_lowercase();
+    if q.len() < 3 {
+        return vec![];
+    }
+    let mut v: Vec<u32> = proc::top_windows().into_iter().filter(|w| w.title.to_lowercase().contains(&q)).map(|w| w.pid).collect();
+    v.dedup();
+    v
 }
 
 /// Ask an app to close its windows, like Alt+F4 / Cmd+Q: it may still ask to save.
@@ -144,7 +155,7 @@ pub fn open_url_in(app: &str, url: &str) -> Result<()> {
         bail!("only http(s) links can be opened");
     }
     mm_sys::com::ensure();
-    let exe = browser_exe(app).map(String::from).unwrap_or_else(|| crate::launch::resolve(app));
+    let exe = browser_exe(app).map(String::from).unwrap_or_else(|| mm_sys::launch::resolve(app));
     let (f, u): (Vec<u16>, Vec<u16>) = (exe.encode_utf16().chain([0]).collect(), url.encode_utf16().chain([0]).collect());
     let r = unsafe { ShellExecuteW(None, w!("open"), PCWSTR(f.as_ptr()), PCWSTR(u.as_ptr()), PCWSTR::null(), SW_SHOWNORMAL) };
     if (r.0 as isize) > 32 { Ok(()) } else { Err(anyhow!("could not open {url} in {app}")) }
