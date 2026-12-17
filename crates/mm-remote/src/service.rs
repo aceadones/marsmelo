@@ -2,7 +2,7 @@
 //! the optional embedded relay, the link to it, and the pairing QR code.
 
 use crate::pairing::PairingStore;
-use crate::{LocalRelay, RemoteLink, serve_local};
+use crate::{LocalRelay, RemoteLink, serve_lan, serve_local};
 use mm_core::agent::Emit;
 use mm_core::{Runtime, Settings};
 use serde::Serialize;
@@ -22,6 +22,8 @@ pub struct RemoteStatus {
     pub error: Option<String>,
     /// The phone is told to open a plain-http address that is not this Mac itself.
     pub insecure_http: bool,
+    /// The relay only listens on this Mac, so a phone cannot open the link (no QR code is shown).
+    pub local_only: bool,
 }
 
 // The pairing link carries the secret: keep it (and the QR code) out of logs and test output.
@@ -36,6 +38,7 @@ impl std::fmt::Debug for RemoteStatus {
             .field("note", &self.note)
             .field("error", &self.error)
             .field("insecure_http", &self.insecure_http)
+            .field("local_only", &self.local_only)
             .finish()
     }
 }
@@ -44,8 +47,10 @@ impl std::fmt::Debug for RemoteStatus {
 struct Inner {
     link: Option<RemoteLink>,
     local: Option<LocalRelay>,
-    /// What the running pieces were started with.
-    running_with: Option<(String, bool)>,
+    /// What the running pieces were started with: relay address, embedded, LAN opt-in.
+    running_with: Option<(String, bool, bool)>,
+    /// The Wi-Fi address the embedded relay listens on (LAN opt-in only).
+    bound_lan: Option<String>,
     note: Option<String>,
     /// Set when the embedded relay could not start: we then connect to nothing.
     error: Option<String>,
@@ -63,6 +68,12 @@ pub struct RemoteService {
 }
 
 const DEFAULT_PORT: u16 = 8787;
+
+/// The LAN opt-in only means something for the default address (this Mac's own): a tunnel or
+/// other https address is reached by the tunnel program on this Mac, which needs loopback.
+fn lan_wanted(s: &Settings) -> bool {
+    s.relay_embedded && s.relay_lan && is_loopback(&s.relay_url.trim().to_ascii_lowercase())
+}
 
 /// Plain http/ws to an address that is not this Mac itself: anyone on the path can alter the phone page.
 pub fn is_insecure_http(url: &str) -> bool {
@@ -100,6 +111,11 @@ pub fn phone_facing_url(relay_url: &str, lan_ip: Option<&str>) -> String {
         }
         _ => u,
     }
+}
+
+/// The LAN opt-in listens on one address; if the Wi-Fi address changed since, it has to move.
+pub fn lan_address_changed(bound: Option<&str>, now: Option<&str>) -> bool {
+    bound.is_some() && bound != now
 }
 
 /// This Mac's address on the local network (no packets are sent).
@@ -160,7 +176,8 @@ impl RemoteService {
     /// If the embedded relay failed to start (port taken), try again.
     async fn retry_failed(&self, s: &Settings) {
         let mut g = self.inner.lock().await;
-        if g.error.is_some() && g.running_with.is_some() && s.remote_enabled {
+        let moved = g.local.is_some() && lan_address_changed(g.bound_lan.as_deref(), lan_ip().as_deref());
+        if (g.error.is_some() || moved) && g.running_with.is_some() && s.remote_enabled {
             g.running_with = None;
             self.apply_locked(&mut g, s).await;
         }
@@ -173,7 +190,7 @@ impl RemoteService {
     }
 
     async fn apply_locked(&self, g: &mut Inner, s: &Settings) {
-        let want = s.remote_enabled.then(|| (s.relay_url.clone(), s.relay_embedded));
+        let want = s.remote_enabled.then(|| (s.relay_url.clone(), s.relay_embedded, lan_wanted(s)));
         if g.running_with == want {
             return;
         }
@@ -182,8 +199,9 @@ impl RemoteService {
         g.note = None;
         g.error = None;
         g.pairing = None;
+        g.bound_lan = None;
         g.running_with = want.clone();
-        let Some((relay_url, embedded)) = want else { return };
+        let Some((relay_url, embedded, lan)) = want else { return };
 
         let pairing = match self.store.load_or_create() {
             Ok(p) => {
@@ -197,12 +215,27 @@ impl RemoteService {
         };
         let mac_url = if embedded {
             let port = if is_loopback(&relay_url) { url_port(&relay_url).unwrap_or(DEFAULT_PORT) } else { DEFAULT_PORT };
-            match serve_local(port).await {
-                Ok(l) => {
+            // This Mac only, unless the person opted in to the LAN: then ONE interface, never 0.0.0.0.
+            let started = if lan {
+                match lan_ip().and_then(|ip| ip.parse::<std::net::IpAddr>().ok()) {
+                    Some(ip) => serve_lan(ip, port).await.map(|l| (l, ip.to_string())),
+                    None => {
+                        g.error = Some("No Wi-Fi address found, so phones on your Wi-Fi cannot connect. Join a network, or turn off \"Let phones on my Wi-Fi connect\".".into());
+                        return;
+                    }
+                }
+            } else {
+                serve_local(port).await.map(|l| (l, "127.0.0.1".to_string()))
+            };
+            match started {
+                Ok((l, host)) => {
                     let bound = l.addr.port();
                     g.local = Some(l);
-                    // The Mac always talks to its own relay directly, even when phones come in through a tunnel.
-                    format!("http://127.0.0.1:{bound}")
+                    if lan {
+                        g.bound_lan = Some(host.clone());
+                    }
+                    // The Mac talks to its own relay directly, even when phones come in through a tunnel.
+                    format!("http://{host}:{bound}")
                 }
                 Err(e) => {
                     // Fail closed: never connect to whatever else may be listening there.
@@ -235,11 +268,14 @@ impl RemoteService {
         if let Some(p) = &g.pairing
             && g.error.is_none()
         {
-            let lan = if s.relay_embedded { lan_ip() } else { None };
+            // Only the LAN opt-in puts this Mac's Wi-Fi address into the link.
+            let lan = if lan_wanted(s) { lan_ip() } else { None };
             let phone_url = phone_facing_url(&s.relay_url, lan.as_deref());
             st.insecure_http = is_insecure_http(&phone_url);
+            st.local_only = s.relay_embedded && is_loopback(&phone_url);
             let link = p.link(&phone_url);
-            st.qr_svg = qr_svg(&link);
+            // A code that points at 127.0.0.1 is useless on a phone: show none, the link still works on this Mac.
+            st.qr_svg = if st.local_only { None } else { qr_svg(&link) };
             st.pairing_link = Some(link);
         }
         st
@@ -306,7 +342,8 @@ mod tests {
         assert!(st.connected, "{st:?}");
         let first = st.pairing_link.clone().unwrap();
         assert!(first.contains("/#r=") && first.contains("&k="));
-        assert!(st.qr_svg.unwrap().contains("<svg"));
+        // Default: the relay is on this Mac only, so the link is for this Mac and there is no QR for a phone.
+        assert!(st.local_only && st.qr_svg.is_none() && first.starts_with("http://127.0.0.1:"), "{st:?}");
 
         // A new pairing changes the link and reconnects.
         svc.reset_pairing(&s).await.unwrap();
@@ -344,7 +381,7 @@ mod tests {
     async fn a_taken_port_fails_closed() {
         use crate::MemoryStore;
         // Something else owns the port (and would happily answer as a "relay").
-        let squatter = std::net::TcpListener::bind("0.0.0.0:0").unwrap();
+        let squatter = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = squatter.local_addr().unwrap().port();
         let rt = Runtime::open_in_memory().unwrap();
         let svc = RemoteService::new(rt.clone(), Arc::new(|_| {}), Arc::new(MemoryStore::default()));
@@ -385,6 +422,98 @@ mod tests {
         let _ = svc.status(&on).await;
         assert!(svc.inner.lock().await.link.is_none());
         worker.abort();
+    }
+
+    async fn wait_connected(svc: &RemoteService, s: &Settings) -> RemoteStatus {
+        let mut st = svc.status(s).await;
+        for _ in 0..60 {
+            if st.connected || st.error.is_some() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            st = svc.status(s).await;
+        }
+        st
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn by_default_the_relay_listens_on_loopback_only() {
+        use crate::MemoryStore;
+        let rt = Runtime::open_in_memory().unwrap();
+        let svc = RemoteService::new(rt.clone(), Arc::new(|_| {}), Arc::new(MemoryStore::default()));
+        let mut s = rt.settings();
+        assert!(!s.relay_lan, "LAN is opt-in");
+        s.remote_enabled = true;
+        s.relay_url = "http://127.0.0.1:0".into();
+        svc.apply(&s).await;
+        let st = wait_connected(&svc, &s).await;
+        assert!(st.connected && st.local_only && !st.insecure_http, "{st:?}");
+        let addr = svc.inner.lock().await.local.as_ref().unwrap().addr;
+        assert!(addr.ip().is_loopback(), "bound to {addr}");
+        // Not reachable through the Mac's Wi-Fi address (when this machine has one).
+        if let Some(ip) = lan_ip() {
+            let wifi = std::net::SocketAddr::new(ip.parse().unwrap(), addr.port());
+            assert!(
+                tokio::time::timeout(std::time::Duration::from_secs(2), tokio::net::TcpStream::connect(wifi)).await.is_ok_and(|r| r.is_err()),
+                "the relay answered on {wifi}"
+            );
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_lan_opt_in_uses_one_interface_and_shows_the_qr() {
+        use crate::MemoryStore;
+        let rt = Runtime::open_in_memory().unwrap();
+        let svc = RemoteService::new(rt.clone(), Arc::new(|_| {}), Arc::new(MemoryStore::default()));
+        let mut s = rt.settings();
+        s.remote_enabled = true;
+        s.relay_lan = true;
+        s.relay_url = "http://127.0.0.1:0".into();
+        svc.apply(&s).await;
+        let st = wait_connected(&svc, &s).await;
+        match lan_ip() {
+            Some(ip) => {
+                assert!(st.connected && !st.local_only && st.insecure_http && st.qr_svg.is_some(), "{st:?}");
+                assert!(st.pairing_link.unwrap().starts_with(&format!("http://{ip}:")));
+                let addr = svc.inner.lock().await.local.as_ref().unwrap().addr;
+                assert_eq!(addr.ip().to_string(), ip, "one interface, not 0.0.0.0");
+                assert!(!addr.ip().is_unspecified());
+            }
+            None => assert!(st.error.as_deref().unwrap_or("").contains("No Wi-Fi address"), "{st:?}"),
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn lan_opt_in_is_ignored_for_a_tunnel_address() {
+        use crate::MemoryStore;
+        let rt = Runtime::open_in_memory().unwrap();
+        let svc = RemoteService::new(rt.clone(), Arc::new(|_| {}), Arc::new(MemoryStore::default()));
+        let mut s = rt.settings();
+        s.remote_enabled = true;
+        s.relay_lan = true;
+        s.relay_url = "https://x.trycloudflare.com".into();
+        assert!(!lan_wanted(&s));
+        // (Not started here: it would try to bind 8787. The decision is what matters.)
+        s.relay_url = "http://localhost:9000".into();
+        assert!(lan_wanted(&s));
+        s.relay_embedded = false;
+        assert!(!lan_wanted(&s));
+        let _ = svc;
+    }
+
+    #[test]
+    fn the_wifi_address_moving_restarts_the_lan_relay() {
+        assert!(!lan_address_changed(None, Some("192.168.1.2")), "loopback relay never moves");
+        assert!(!lan_address_changed(Some("192.168.1.2"), Some("192.168.1.2")));
+        assert!(lan_address_changed(Some("192.168.1.2"), Some("10.0.0.7")));
+        assert!(lan_address_changed(Some("192.168.1.2"), None));
+    }
+
+    #[tokio::test]
+    async fn serve_lan_refuses_a_wildcard_address() {
+        assert!(crate::serve_lan("0.0.0.0".parse().unwrap(), 0).await.is_err());
+        assert!(crate::serve_lan("::".parse().unwrap(), 0).await.is_err());
+        assert!(crate::serve_local(0).await.unwrap().addr.ip().is_loopback());
     }
 
     #[test]

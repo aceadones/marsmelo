@@ -44,7 +44,10 @@ Everything inside the encrypted frames is JSON. Key and frame format are unchang
 2. Scan the QR code with the phone camera (or tap **Copy link** and send it to yourself).
 3. The page opens paired. On Android Chrome use the menu, **Add to Home screen** (this needs an https address, see below).
 
-By default Marsmelo runs the relay itself on port 8787 and the QR code points at your Mac's Wi-Fi address, so it works when the phone and Mac are on the same network. Plain `http` on a home network works, but a browser only allows installing the page as an app over `https`.
+By default Marsmelo runs the relay itself on port 8787, **on this Mac only (127.0.0.1)**. Nothing else on your network can reach it, so no QR code is shown until you choose how the phone gets in:
+
+- **https tunnel (recommended):** paste a Cloudflare Tunnel or `tailscale serve` https address as the Relay (see below).
+- **Same Wi-Fi, plain http (opt-in):** Settings, Phone, switch on **Let phones on my Wi-Fi connect**. The relay then listens on your Mac's Wi-Fi address only (never on every interface), the QR code points at it, and Settings shows a plain-http warning. Anyone on that network can then reach the relay and can change the phone page while it loads, which holds your pairing secret, so use it only on a network you trust. A browser also only allows installing the page as an app over `https`. If your Wi-Fi address changes, the relay moves to the new one within 15 seconds. Phone links made before this change stop working until you switch this on or use a tunnel.
 
 **Prefer https.** With plain http, anyone on the network path can change the phone page while it loads, and that page holds your pairing secret. Marsmelo therefore shows a warning in Settings, Phone whenever the address phones open is `http` and not this Mac itself, and the phone page shows the same warning. Use a Cloudflare Tunnel or `tailscale serve` (below) to get https. If the embedded relay cannot take its port (something else is using it), the phone link stays off and Settings says so; Marsmelo never connects to a service it did not start. It retries every 15 seconds.
 

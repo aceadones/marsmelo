@@ -26,10 +26,20 @@ impl Drop for LocalRelay {
     }
 }
 
-/// Run the relay inside the Mac app, on every interface so phones on the same
-/// Wi-Fi can reach it (port 0 picks a free port). Traffic is end-to-end encrypted.
+/// Run the relay inside the Mac app, on this Mac only (127.0.0.1; port 0 picks a free port).
+/// Phones reach it through a tunnel (https) or after the person opts in to the LAN with [`serve_lan`].
 pub async fn serve_local(port: u16) -> std::io::Result<LocalRelay> {
-    serve_on(([0, 0, 0, 0], port).into()).await
+    serve_on(([127, 0, 0, 1], port).into()).await
+}
+
+/// Run the relay on ONE chosen network interface (the Mac's Wi-Fi address) so phones on that
+/// network can reach it over plain http. Never `0.0.0.0`: other interfaces (VPN, a hotspot) stay closed.
+/// Only for an explicit opt-in. Traffic is end-to-end encrypted, but the phone page itself is not.
+pub async fn serve_lan(ip: std::net::IpAddr, port: u16) -> std::io::Result<LocalRelay> {
+    if ip.is_unspecified() || ip.is_multicast() {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "the relay must be given one real interface address"));
+    }
+    serve_on(SocketAddr::new(ip, port)).await
 }
 
 pub async fn serve_on(addr: SocketAddr) -> std::io::Result<LocalRelay> {
