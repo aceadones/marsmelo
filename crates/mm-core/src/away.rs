@@ -20,17 +20,23 @@ pub enum Decision {
 
 /// Only routines on a schedule are filtered: a task the person starts, or one from their
 /// phone, has someone at the other end.
+///
+/// A routine that reaches a step needing a person never goes ahead on a countdown: nobody is
+/// there to cancel it. The step is skipped and saved as a question, Away mode or not. Away mode
+/// also queues the routine's own questions and skips drawings.
 pub fn decide(away: bool, origin: RunOrigin, tool: &str, risky: Option<&str>, args: &Value) -> Decision {
-    if !away || origin != RunOrigin::Scheduled {
+    if origin != RunOrigin::Scheduled {
         return Decision::Run;
     }
-    if crate::draw::is_draw_tool(tool) {
-        return Decision::Skip { reason: "Drawing on screen needs someone watching".into() };
-    }
-    if tool == "ask_user" {
-        let q = args["question"].as_str().unwrap_or("").trim();
-        let q = if q.is_empty() { "The routine needs your input".to_string() } else { q.to_string() };
-        return Decision::Queue { question: q, reason: "Needs your answer".into() };
+    if away {
+        if crate::draw::is_draw_tool(tool) {
+            return Decision::Skip { reason: "Drawing on screen needs someone watching".into() };
+        }
+        if tool == "ask_user" {
+            let q = args["question"].as_str().unwrap_or("").trim();
+            let q = if q.is_empty() { "The routine needs your input".to_string() } else { q.to_string() };
+            return Decision::Queue { question: q, reason: "Needs your answer".into() };
+        }
     }
     if let Some(r) = risky {
         return Decision::Queue { question: format!("May I go ahead? {r}"), reason: "Needs your OK".into() };
@@ -70,8 +76,10 @@ mod tests {
     const SCHED: RunOrigin = RunOrigin::Scheduled;
 
     #[test]
-    fn off_or_not_scheduled_runs_everything() {
+    fn not_scheduled_runs_everything_and_a_routine_only_queues_what_needs_a_person() {
         assert_eq!(decide(false, SCHED, "ask_user", None, &json!({"question": "x"})), Decision::Run);
+        // Away off: a routine still never auto-proceeds on a risky step.
+        assert!(matches!(decide(false, SCHED, "press", Some("This will send: \"Send\""), &json!({})), Decision::Queue { .. }));
         assert_eq!(decide(true, RunOrigin::Local, "ask_user", None, &json!({"question": "x"})), Decision::Run);
         assert_eq!(decide(true, RunOrigin::Phone, "press", Some("Send"), &json!({})), Decision::Run);
     }

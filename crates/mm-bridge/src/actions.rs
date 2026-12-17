@@ -457,7 +457,28 @@ pub fn normalize_path(p: &str) -> R<String> {
     Ok(if trimmed.is_empty() { "/".into() } else { trimmed.to_string() })
 }
 
-/// Folders that must never be moved to the Trash from a bridge call.
+/// Top-level folders of a home folder that are never trashed (nor anything inside them for the
+/// private ones below).
+const HOME_TOP: &[&str] = &["Library", "Desktop", "Documents", "Downloads", "Pictures", "Movies", "Music", "Applications", "Public", "Sites"];
+/// Folders in a home folder that hold keys, tokens and settings: nothing inside them is trashed either.
+const HOME_PRIVATE: &[&str] = &["Library", ".ssh", ".gnupg", ".aws", ".config", ".kube", ".docker", ".Trash", ".local"];
+/// System folders: nothing inside them is trashed, however deep.
+const SYSTEM_DIRS: &[&str] = &["System", "bin", "sbin", "usr", "etc", "var", "private", "Library", "cores", "dev", "opt"];
+
+/// What is left of a path inside a home folder ("Documents/x" for "/Users/me/Documents/x").
+fn rest_in_home<'a>(path: &'a str, comps: &[&'a str]) -> Option<Vec<&'a str>> {
+    if comps.first() == Some(&"Users") && comps.len() >= 3 {
+        return Some(comps[2..].to_vec());
+    }
+    let h = std::env::var("HOME").ok()?;
+    let h = h.trim_end_matches('/');
+    let rest = path.strip_prefix(&format!("{h}/"))?;
+    Some(rest.split('/').filter(|c| !c.is_empty()).collect())
+}
+
+/// Folders and files that must never be moved to the Trash from a bridge call: the system,
+/// the top of every home folder, and everything in the places that hold keys, tokens and
+/// settings (`~/Library` including Keychains, `~/.ssh`, `~/.aws`...).
 fn protected_for_trash(path: &str) -> bool {
     let comps: Vec<&str> = path.split('/').filter(|c| !c.is_empty()).collect();
     if comps.len() < 2 {
@@ -466,22 +487,48 @@ fn protected_for_trash(path: &str) -> bool {
     if comps[0] == "Users" && comps.len() < 3 {
         return true;
     }
-    if matches!(comps[0], "System" | "bin" | "sbin" | "usr" | "etc" | "var" | "private" | "Library" | "Applications" | "Volumes" | "cores") && comps.len() < 3 {
+    if SYSTEM_DIRS.contains(&comps[0]) {
         return true;
     }
-    if let Ok(h) = std::env::var("HOME") {
-        let h = h.trim_end_matches('/');
-        if path == h {
+    if matches!(comps[0], "Applications" | "Volumes") && comps.len() < 3 {
+        return true;
+    }
+    if let Ok(h) = std::env::var("HOME")
+        && path == h.trim_end_matches('/')
+    {
+        return true;
+    }
+    if let Some(rest) = rest_in_home(path, &comps) {
+        let top = rest.first().copied().unwrap_or("");
+        if rest.len() == 1 && HOME_TOP.contains(&top) {
             return true;
         }
-        if let Some(rest) = path.strip_prefix(&format!("{h}/")) {
-            let top = rest.split('/').next().unwrap_or("");
-            if !rest.contains('/') && ["Library", "Desktop", "Documents", "Downloads", "Pictures", "Movies", "Music", "Applications", ".ssh"].contains(&top) {
-                return true;
-            }
+        // A hidden folder in the home folder is a program's settings, not a person's file.
+        if HOME_PRIVATE.contains(&top) || (top.starts_with('.') && rest.len() <= 2) {
+            return true;
         }
     }
     false
+}
+
+/// File types that are safe to open: documents, pictures, audio, video. Everything else
+/// (apps, scripts, installers, shortcuts, unknown types) can run code, so opening it is confirmed.
+const OPEN_SAFE_EXT: &[&str] = &[
+    "txt", "md", "rtf", "pdf", "doc", "docx", "pages", "xls", "xlsx", "numbers", "ppt", "pptx", "key", "csv", "odt", "ods", "epub", "png", "jpg", "jpeg", "gif", "heic", "webp", "tiff", "bmp", "svg", "mp3",
+    "m4a", "wav", "aiff", "flac", "mp4", "mov", "m4v", "mkv", "avi", "webm", "json", "log", "ics", "vcf",
+];
+
+/// Does opening this path need a confirmation? Folders are fine; documents and media are fine;
+/// apps, scripts, installers and anything with an unknown type are not.
+fn open_needs_confirm(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or("");
+    let ext = name.rsplit_once('.').map(|(_, e)| e.to_lowercase());
+    match ext {
+        Some(e) if OPEN_SAFE_EXT.contains(&e.as_str()) => false,
+        Some(e) if e == "app" => true,
+        // No usable extension: a plain folder is safe to open, an executable file is not.
+        Some(_) | None => !std::fs::metadata(path).map(|m| m.is_dir()).unwrap_or(false) || name.ends_with(".app"),
+    }
 }
 
 fn finder(action: &str, a: &Value, opts: Opts) -> R<Draft> {
@@ -491,7 +538,12 @@ fn finder(action: &str, a: &Value, opts: Opts) -> R<Draft> {
         "open" | "open_path" => {
             let p = path()?;
             let s = format!("tell application \"Finder\"\n    open (POSIX file {} as alias){act}\nend tell", asq(&p)?);
-            Ok(Draft::new("finder", "open", format!("Open {}", clip(&p, 50)), "Opening a file", osa(s)).ui())
+            let mut d = Draft::new("finder", "open", format!("Open {}", clip(&p, 50)), "Opening a file", osa(s)).ui();
+            // Opening an app, script, installer or unknown file type can run code.
+            if open_needs_confirm(&p) {
+                d = d.confirm(format!("This will open: {}", clip(&p, 80)));
+            }
+            Ok(d)
         }
         "reveal" | "show" => {
             let p = path()?;
@@ -585,7 +637,8 @@ fn browser(b: Browser, action: &str, a: &Value, opts: Opts) -> R<Draft> {
             let s = format!(
                 "tell application \"{n}\"\n    set out to \"\"\n    set wi to 0\n    repeat with w in windows\n        set wi to wi + 1\n        set ti to 0\n        repeat with tb in tabs of w\n            set ti to ti + 1\n            set out to out & wi & \".\" & ti & tab & ({title}) & tab & (URL of tb) & linefeed\n        end repeat\n    end repeat\n    return out\nend tell"
             );
-            Ok(Draft::new(k, "list_tabs", format!("List the open tabs in {n}"), "Listing tabs", osa(s)))
+            // Every open tab's title and address goes to the model.
+            Ok(Draft::new(k, "list_tabs", format!("List the open tabs in {n}"), "Listing tabs", osa(s)).confirm(format!("This will share: the titles and addresses of all open tabs in {n}")))
         }
         "run_js" | "run_javascript" | "javascript" | "js" => {
             let code = req_str(a, "script").or_else(|_| req_str(a, "js")).or_else(|_| req_str(a, "code"))?;
@@ -598,7 +651,7 @@ fn browser(b: Browser, action: &str, a: &Value, opts: Opts) -> R<Draft> {
                     js_string(n)?
                 )
             };
-            Ok(Draft::new(k, "run_js", format!("Run JavaScript in the front tab of {n}: {}", clip(&code, 40)), "Running a script", Invocation::Jxa(s)).confirm(format!("This will run: JavaScript in {n}")))
+            Ok(Draft::new(k, "run_js", format!("Run JavaScript in the front tab of {n}: {}", clip(&code, 40)), "Running a script", Invocation::Jxa(s)).confirm(format!("This will run JavaScript in {n}: {}", clip(&code, 300))))
         }
         _ => unknown(n, action),
     }
@@ -606,15 +659,14 @@ fn browser(b: Browser, action: &str, a: &Value, opts: Opts) -> R<Draft> {
 
 // ---------- System Events ----------
 
-const MENU_RISKY: &[&str] = &[
-    "send", "delete", "remove", "erase", "trash", "empty", "quit", "log out", "sign out", "shut down", "restart", "format", "uninstall", "purchase", "buy", "pay", "post", "publish", "submit",
-];
+/// Menu words that need a pause: the shared risky words, plus the ones only menus have.
+const MENU_EXTRA: &[&str] = &["quit", "shut down", "restart", "log out", "sign out", "empty trash", "move to trash"];
 
 fn menu_is_risky(path: &[String]) -> bool {
     path.iter().any(|p| {
         let words: Vec<String> = p.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(String::from).collect();
         let l = format!(" {} ", words.join(" "));
-        MENU_RISKY.iter().any(|w| l.contains(&format!(" {w} ")))
+        crate::RISKY_WORDS.iter().chain(MENU_EXTRA).any(|w| l.contains(&format!(" {w} ")))
     })
 }
 

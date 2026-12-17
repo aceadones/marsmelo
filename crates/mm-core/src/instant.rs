@@ -140,11 +140,11 @@ impl Runtime {
                         summary = reason;
                         break;
                     }
-                    crate::rules::Verdict::Ask { reason, key } => {
-                        if !ok_keys.contains(&key) {
+                    crate::rules::Verdict::Ask { reason, key, once } => {
+                        if once || !ok_keys.contains(&key) {
                             let secs = settings.confirm_seconds.max(1);
                             let cid = 100 + index;
-                            emit(Event::Confirm { id: cid, reason: format!("{reason}. Allow this?"), seconds: secs, needs_click: settings.always_ask, action: "Going ahead".into() });
+                            emit(Event::Confirm { id: cid, reason: if once { reason } else { format!("{reason}. Allow this?") }, seconds: secs, needs_click: settings.always_ask, action: "Going ahead".into() });
                             let go = inbox.countdown(cid, secs, settings.always_ask).await;
                             emit(Event::ConfirmResolved { id: cid, approved: go });
                             if !go {
@@ -153,7 +153,9 @@ impl Runtime {
                                 summary = "Cancelled.".into();
                                 break;
                             }
-                            ok_keys.insert(key);
+                            if !once {
+                                ok_keys.insert(key);
+                            }
                         }
                     }
                 }

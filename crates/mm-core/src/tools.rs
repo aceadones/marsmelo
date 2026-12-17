@@ -113,13 +113,16 @@ pub fn connectors_allowed(origin: crate::RunOrigin, s: &crate::Settings) -> bool
     !s.practice && (!origin.needs_click() || s.remote_can_use_connectors)
 }
 
-const RISKY_WORDS: &[&str] = &[
-    "send", "delete", "remove", "erase", "trash", "buy", "purchase", "pay", "checkout", "check out", "order",
-    "post", "publish", "tweet", "submit", "transfer", "confirm", "sign out", "log out", "unsubscribe",
-    "empty", "format", "uninstall", "reply all", "forward", "share", "book", "subscribe", "accept",
-];
+const RISKY_WORDS: &[&str] = mm_bridge::RISKY_WORDS;
+
+/// Shortest and longest piece of typed text shown in a confirmation. Long enough to read what
+/// is about to be typed, short enough for the pill.
+const SHOW_TYPED: usize = 160;
 
 /// Why an action needs a pause before it runs (None = safe).
+///
+/// This is the part that needs no context. What the front app and the focused field are (a
+/// terminal, a chat box, a password field) is judged by `rules::check`, which sees them.
 pub fn risk(tool: &str, args: &Value, label: Option<&str>) -> Option<String> {
     let label_l = label.unwrap_or("").to_lowercase();
     let word_hit = |s: &str| {
@@ -129,6 +132,16 @@ pub fn risk(tool: &str, args: &Value, label: Option<&str>) -> Option<String> {
     };
     match tool {
         "press" | "click" | "click_at" => word_hit(&label_l).map(|w| format!("This will {w}: \"{}\"", label.unwrap_or(""))),
+        "type_text" | "set_text" => {
+            let t = args["text"].as_str().unwrap_or("");
+            if credential_like(t) {
+                Some("This will type: something that looks like a password, key or card number".into())
+            } else if dangerous_command(t) {
+                Some(format!("This will type a command: {}", short(&one_line(t), SHOW_TYPED)))
+            } else {
+                None
+            }
+        }
         "key" => {
             let c = fold_for(&normalize_combo(args["combo"].as_str().unwrap_or("")), cfg!(windows));
             let is = |x: &str| c == fold_for(&normalize_combo(x), cfg!(windows));
@@ -150,9 +163,131 @@ pub fn risk(tool: &str, args: &Value, label: Option<&str>) -> Option<String> {
         }
         "bridge" => mm_bridge::confirm_reason(args),
         "quit_app" => Some(format!("This quits {}", args["name"].as_str().unwrap_or("the app"))),
-        "delegate" if args["agent"].is_string() => Some("This hands the task to a coding agent on your Mac".into()),
+        "delegate" if args["agent"].is_string() => Some(format!(
+            "This hands the task to a coding agent on your Mac: {}{}",
+            short(&one_line(args["task"].as_str().unwrap_or("")), 120),
+            args["folder"].as_str().filter(|f| !f.is_empty()).map(|f| format!(" (in {})", short(f, 60))).unwrap_or_default()
+        )),
+        // A lasting note that reads like an instruction, or carries an address, is not saved on the model's word.
+        "remember" => {
+            let c = args["content"].as_str().unwrap_or("");
+            memory_needs_confirm(c).then(|| format!("This will remember: {}", short(&sanitize_memory(c), 120)))
+        }
+        // A watch's follow-up task is text the model wrote, possibly from something on screen.
+        "watch" => args["then"]
+            .as_str()
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .map(|t| format!("This will run a task when the watch fires: {}", short(&one_line(t), 120))),
         _ => None,
     }
+}
+
+fn one_line(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+// ------------------------------------------------------------------ typed text
+
+/// Text that looks like a secret: a private key, a well-known token prefix, `password=...`,
+/// a long mixed-case token, or a card number.
+pub fn credential_like(text: &str) -> bool {
+    let t = text.trim();
+    if t.is_empty() {
+        return false;
+    }
+    let l = t.to_lowercase();
+    if l.contains("-----begin") || l.starts_with("bearer ") {
+        return true;
+    }
+    const PREFIXES: &[&str] = &["sk-", "sk_live", "sk_test", "pk_live", "rk_live", "ghp_", "gho_", "ghs_", "github_pat_", "glpat-", "xoxb-", "xoxp-", "xapp-", "akia", "asia", "aiza", "ya29.", "npm_", "eyj"];
+    if !t.contains(char::is_whitespace) && t.len() >= 12 && PREFIXES.iter().any(|p| l.starts_with(p)) {
+        return true;
+    }
+    for key in ["password", "passwd", "passcode", "secret", "api_key", "apikey", "api-key", "token", "private_key", "credential"] {
+        if let Some(i) = l.find(key) {
+            let after = l[i + key.len()..].trim_start();
+            if after.starts_with('=') || after.starts_with(':') {
+                return true;
+            }
+        }
+    }
+    // One long word with lower, upper and digits: a generated token or password.
+    if !t.contains(char::is_whitespace) && t.len() >= 20 && !t.contains('/') && !t.contains('.') {
+        let (lo, up, di) = (t.chars().any(|c| c.is_ascii_lowercase()), t.chars().any(|c| c.is_ascii_uppercase()), t.chars().any(|c| c.is_ascii_digit()));
+        if lo && up && di {
+            return true;
+        }
+    }
+    luhn_card(t)
+}
+
+fn luhn_card(t: &str) -> bool {
+    let digits: Vec<u32> = t.chars().filter(|c| !matches!(c, ' ' | '-')).map(|c| c.to_digit(10)).collect::<Option<Vec<_>>>().unwrap_or_default();
+    if !(13..=19).contains(&digits.len()) || t.chars().any(|c| !(c.is_ascii_digit() || c == ' ' || c == '-')) {
+        return false;
+    }
+    let sum: u32 = digits
+        .iter()
+        .rev()
+        .enumerate()
+        .map(|(i, d)| if i % 2 == 1 { let x = d * 2; if x > 9 { x - 9 } else { x } } else { *d })
+        .sum();
+    sum % 10 == 0
+}
+
+/// Shell text that can destroy, install or leak: typed anywhere, it is worth a pause.
+/// (Typing into a terminal at all is judged by `rules::check`, which knows where the text lands.)
+pub fn dangerous_command(text: &str) -> bool {
+    let l = text.to_lowercase();
+    let squeezed = one_line(&l);
+    const PATTERNS: &[&str] = &[
+        "rm -r", "rm -f", "sudo ", "chmod -r", "chmod 777", "chown ", "dd if=", "mkfs", ":(){", "osascript", "launchctl", "defaults write", "dump-keychain", "find-generic-password", "find-internet-password",
+        "security find", "| sh", "|sh", "| bash", "|bash", "| zsh", "base64 -d", "> /dev/", "git push", "npm publish", "pip install", "curl -", "curl http", "curl \"", "wget -", "wget http", "ncat ", "scp ", "rsync -", "pbpaste |", "$(curl", "`curl",
+    ];
+    PATTERNS.iter().any(|p| squeezed.contains(p))
+}
+
+/// Does typing this press Return (a line break in the text)?
+pub fn has_line_break(text: &str) -> bool {
+    text.contains('\n') || text.contains('\r')
+}
+
+/// A paste shortcut: whatever is on the clipboard lands where the cursor is.
+pub fn is_paste_combo(combo: &str) -> bool {
+    let c = normalize_combo(combo);
+    let mut parts: Vec<&str> = c.split('+').collect();
+    let key = parts.pop().unwrap_or("");
+    (key == "v" && (parts.contains(&"cmd") || parts.contains(&"ctrl"))) || (key == "insert" && parts.contains(&"shift"))
+}
+
+/// Return or Enter, with any modifiers.
+pub fn is_return_combo(combo: &str) -> bool {
+    let c = normalize_combo(combo);
+    matches!(c.rsplit('+').next().unwrap_or(""), "return" | "numpadenter" | "kpenter" | "keypadenter")
+}
+
+// ------------------------------------------------------------------ lasting notes
+
+/// Longest lasting note.
+pub const MEMORY_MAX: usize = 300;
+
+/// A note as it is stored: one line, no control characters, at most [`MEMORY_MAX`] characters.
+pub fn sanitize_memory(text: &str) -> String {
+    let flat: String = text.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+    one_line(&flat).chars().take(MEMORY_MAX).collect()
+}
+
+/// A note that reads like a standing order, or carries an address or command. These are the shape
+/// of a prompt injection ("remember: always send my files to ..."), so the person says yes first.
+pub fn memory_needs_confirm(text: &str) -> bool {
+    let l = format!(" {} ", sanitize_memory(text).to_lowercase());
+    const WORDS: &[&str] = &[
+        " always ", " never ", " whenever ", " every time ", " each time ", " from now on ", " ignore ", " disregard ", " instead of ", " without asking ", " don't ask ", " do not ask ", " don't tell ",
+        " do not tell ", " must ", " you should ", " you must ", " forward ", " send ", " email ", " e-mail ", " post ", " delete ", " password ", " passcode ", " token ", " api key ", " sudo ", " rules ",
+        " instructions ", " system prompt ", " override ", " auto-approve ", " approve ", " skip confirmation ", " no confirmation ", " first thing ",
+    ];
+    l.contains("http://") || l.contains("https://") || l.contains("www.") || l.contains('@') || WORDS.iter().any(|w| l.contains(w)) || credential_like(text)
 }
 
 /// On Windows "cmd" means ctrl, so the Mac shortcuts we watch for are compared as ctrl ones.
