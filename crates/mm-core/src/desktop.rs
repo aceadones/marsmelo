@@ -346,7 +346,14 @@ fn pid_alive(pid: i32) -> bool {
     mm_ax::Element::application(pid).attr_string("AXRole").is_some()
 }
 
+/// Process id of a running app by name, via the process list.
+#[cfg(windows)]
+fn find_pid(name: &str) -> Option<i32> {
+    mm_input::system::find_pid(name)
+}
+
 /// Process id of a running app by name or bundle id, via LaunchServices (`lsappinfo`).
+#[cfg(not(windows))]
 fn find_pid(name: &str) -> Option<i32> {
     let arg = if name.contains('.') && !name.contains(' ') { format!("bundleid={name}") } else { format!("name={name}") };
     let out = std::process::Command::new("/usr/bin/lsappinfo").args(["find", &arg]).output().ok()?;
@@ -387,7 +394,14 @@ fn proc_info(pid: i32) -> crate::rules::ProcInfo {
     crate::rules::ProcInfo { name: mm_ax::app_name(pid).unwrap_or_default(), bundle_id: bundle, window }
 }
 
+/// The program's file name ("spotify.exe") stands in for a bundle id on Windows.
+#[cfg(windows)]
+fn bundle_of_pid(pid: i32) -> Option<String> {
+    mm_sys::proc::exe_name(pid as u32)
+}
+
 /// Bundle id of a process via LaunchServices (`lsappinfo`).
+#[cfg(not(windows))]
 fn bundle_of_pid(pid: i32) -> Option<String> {
     let out = std::process::Command::new("/usr/bin/lsappinfo").args(["find", &format!("pid={pid}")]).output().ok()?;
     let asn = String::from_utf8_lossy(&out.stdout).trim().to_string();
@@ -398,6 +412,7 @@ fn bundle_of_pid(pid: i32) -> Option<String> {
     parse_bundle_id(&String::from_utf8_lossy(&out.stdout))
 }
 
+#[cfg_attr(windows, allow(dead_code))]
 fn parse_bundle_id(text: &str) -> Option<String> {
     let line = text.lines().find(|l| l.to_lowercase().contains("bundleid"))?;
     let v = line.split_once('=')?.1.trim().trim_matches('"').to_string();
@@ -453,6 +468,7 @@ fn own_pid() -> i32 {
 }
 
 impl Desktop for MacDesktop {
+    /// "mac" names the real desktop (the UI tells it from "practice"); it is the Windows one too.
     fn kind(&self) -> &'static str {
         "mac"
     }

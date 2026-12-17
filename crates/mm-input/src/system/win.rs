@@ -10,7 +10,7 @@ use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
 use windows::Win32::Media::Audio::{IMMDeviceEnumerator, MMDeviceEnumerator, eMultimedia, eRender};
 use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance};
-use windows::Win32::UI::Shell::ShellExecuteW;
+use windows::Win32::UI::Shell::{SHERB_NOCONFIRMATION, SHERB_NOPROGRESSUI, SHERB_NOSOUND, SHEmptyRecycleBinW, ShellExecuteW};
 use windows::Win32::UI::WindowsAndMessaging::{
     IsZoomed, PostMessageW, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOWNORMAL, ShowWindow, WM_CLOSE,
 };
@@ -70,6 +70,12 @@ fn endpoint() -> Result<IAudioEndpointVolume> {
 pub fn set_volume(level: u8) -> Result<()> {
     let v = endpoint()?;
     unsafe { v.SetMasterVolumeLevelScalar(level.min(100) as f32 / 100.0, std::ptr::null()) }.map_err(|e| anyhow!("could not set the volume: {e}"))
+}
+
+/// Empty the Recycle Bin without Windows asking again (the command already waited for a confirm).
+pub fn empty_recycle_bin() -> Result<()> {
+    unsafe { SHEmptyRecycleBinW(None, PCWSTR::null(), SHERB_NOCONFIRMATION | SHERB_NOPROGRESSUI | SHERB_NOSOUND) }
+        .map_err(|e| anyhow!("could not empty the Recycle Bin: {e}"))
 }
 
 pub fn set_muted(muted: bool) -> Result<()> {

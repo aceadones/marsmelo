@@ -19,6 +19,7 @@ pub mod locate;
 pub mod looping;
 pub mod mcp_server;
 pub mod pill;
+pub mod platform;
 pub mod privacy;
 pub mod prompt;
 pub mod rules;
@@ -215,7 +216,8 @@ impl Default for Settings {
             locator_model: mm_models::picks::LOCATOR.into(),
             fast_mode: true,
             mouse_speed: "normal".into(),
-            mode: Mode::Background,
+            // Background mode leans on macOS accessibility actions; Windows is more reliable with real input.
+            mode: if cfg!(windows) { Mode::Visual } else { Mode::Background },
             confirm_seconds: 3,
             always_ask: false,
             takeover: true,
@@ -224,11 +226,11 @@ impl Default for Settings {
             max_rounds: 12,
             custom_instructions: String::new(),
             delegate_writes: false,
-            hotkey: "Alt+Space".into(),
+            hotkey: if cfg!(windows) { "Ctrl+Alt+Space" } else { "Alt+Space" }.into(),
             voice_locale: String::new(),
             voice_auto_send: true,
-            push_to_talk_hotkey: "Alt+Shift+Space".into(),
-            call_hotkey: "Alt+Shift+C".into(),
+            push_to_talk_hotkey: if cfg!(windows) { "Ctrl+Alt+Shift+Space" } else { "Alt+Shift+Space" }.into(),
+            call_hotkey: if cfg!(windows) { "Ctrl+Alt+Shift+C" } else { "Alt+Shift+C" }.into(),
             call_speak_replies: true,
             theme: "system".into(),
             onboarded: false,
@@ -866,8 +868,9 @@ mod tests {
 
     #[test]
     fn background_is_the_default_mode() {
-        assert_eq!(Settings::default().mode, Mode::Background);
-        assert_eq!(Settings::from_json("{}").unwrap().mode, Mode::Background);
+        let home = if cfg!(windows) { Mode::Visual } else { Mode::Background };
+        assert_eq!(Settings::default().mode, home);
+        assert_eq!(Settings::from_json("{}").unwrap().mode, home);
     }
 
     #[test]

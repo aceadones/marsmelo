@@ -55,6 +55,8 @@ const SAFE_KEYS: &[&str] = &[
     "cmd+t", "cmd+shift+t", "ctrl+tab", "ctrl+shift+tab", "cmd+shift+]", "cmd+shift+[", "cmd+l", "cmd+r", "cmd+[", "cmd+]",
     "cmd+n", "cmd+1", "cmd+2", "cmd+3", "cmd+4", "cmd+5", "cmd+6", "cmd+7", "cmd+8", "cmd+9", "cmd+0", "cmd+=", "cmd+-",
     "cmd+f", "cmd+tab", "cmd+h", "cmd+m", "cmd+`",
+    // Windows
+    "alt+tab", "win+tab", "win+d", "win+down", "win+m",
 ];
 
 fn action_safe(a: &Action) -> bool {
@@ -62,8 +64,9 @@ fn action_safe(a: &Action) -> bool {
         Action::OpenApp { .. } | Action::HideApp { .. } | Action::Scroll { .. } | Action::Media { .. } | Action::SetVolume { .. } | Action::OpenUrl { .. } => true,
         Action::System { op } => matches!(op.as_str(), "mute" | "unmute" | "zoom_window"),
         Action::Key { combo } => {
-            let c = tools::normalize_combo(combo);
-            SAFE_KEYS.iter().any(|k| tools::normalize_combo(k) == c)
+            let fold = |s: &str| tools::fold_for(&tools::normalize_combo(s), cfg!(windows));
+            let c = fold(combo);
+            SAFE_KEYS.iter().any(|k| fold(k) == c)
         }
         Action::Type { .. } | Action::QuitApp { .. } => false,
     }

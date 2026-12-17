@@ -1,6 +1,7 @@
-//! Talking back, on this Mac only. Uses macOS's own speech engine through the
-//! `say` tool that ships with every Mac: on-device voices, no network, and
-//! stopping is just ending the process.
+//! Talking back, on this computer only. On a Mac it uses macOS's own speech engine through the
+//! `say` tool that ships with every Mac; on Windows it uses the built-in SAPI voices through a
+//! small PowerShell call. Either way: on-device voices, no network, and stopping is just ending
+//! the process.
 
 use serde::{Deserialize, Serialize};
 use std::process::{Child, Command, Stdio};
@@ -84,6 +85,54 @@ pub fn parse_voices(out: &str) -> Vec<Voice> {
         .collect()
 }
 
+/// `SpeechSynthesizer.Rate` runs from -10 to 10 with 0 normal; our rate is a multiplier.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn sapi_rate(rate: f32) -> i32 {
+    let r = rate.clamp(0.5, 2.0);
+    if r >= 1.0 { ((r - 1.0) * 10.0).round() as i32 } else { ((r - 1.0) * 20.0).round() as i32 }
+}
+
+/// Parse the PowerShell voice list: one "Name<TAB>en-US" per line, shown as "Name", "en_US".
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn parse_sapi_voices(out: &str) -> Vec<Voice> {
+    out.lines()
+        .filter_map(|l| {
+            let (name, culture) = l.trim().split_once('\t')?;
+            let (name, culture) = (name.trim(), culture.trim());
+            (!name.is_empty()).then(|| Voice { name: name.to_string(), locale: culture.replace('-', "_") })
+        })
+        .collect()
+}
+
+/// The PowerShell that speaks. The text, voice and rate arrive in environment variables, never
+/// inside the script, so nothing the model wrote can be read as a command.
+#[cfg_attr(not(windows), allow(dead_code))]
+const SAPI_SPEAK: &str = "Add-Type -AssemblyName System.Speech; \
+$s = New-Object System.Speech.Synthesis.SpeechSynthesizer; \
+$s.Rate = [int]$env:MARSMELO_SAY_RATE; \
+if ($env:MARSMELO_SAY_VOICE) { try { $s.SelectVoice($env:MARSMELO_SAY_VOICE) } catch {} }; \
+$s.Speak($env:MARSMELO_SAY_TEXT)";
+
+#[cfg_attr(not(windows), allow(dead_code))]
+const SAPI_VOICES: &str = "Add-Type -AssemblyName System.Speech; \
+$s = New-Object System.Speech.Synthesis.SpeechSynthesizer; \
+$s.GetInstalledVoices() | ForEach-Object { $_.VoiceInfo.Name + \"`t\" + $_.VoiceInfo.Culture.Name }";
+
+#[cfg(windows)]
+fn powershell(script: &str) -> Command {
+    use std::os::windows::process::CommandExt;
+    let mut c = Command::new("powershell.exe");
+    c.args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script]);
+    c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    c
+}
+
+#[cfg(windows)]
+pub fn voices() -> Vec<Voice> {
+    powershell(SAPI_VOICES).output().map(|o| parse_sapi_voices(&String::from_utf8_lossy(&o.stdout))).unwrap_or_default()
+}
+
+#[cfg(not(windows))]
 pub fn voices() -> Vec<Voice> {
     Command::new("say")
         .args(["-v", "?"])
@@ -105,14 +154,28 @@ impl Speaker {
         if text.is_empty() {
             return;
         }
+        #[cfg(windows)]
+        let mut cmd = {
+            let mut c = powershell(SAPI_SPEAK);
+            let v = voice.trim();
+            let v = if v.chars().all(|c| c.is_alphanumeric() || " ()-_.'".contains(c)) { v } else { "" };
+            c.env("MARSMELO_SAY_TEXT", text).env("MARSMELO_SAY_VOICE", v).env("MARSMELO_SAY_RATE", sapi_rate(rate).to_string());
+            c
+        };
+        #[cfg(not(windows))]
         let mut cmd = Command::new("say");
+        #[cfg(not(windows))]
         cmd.arg("-r").arg(words_per_minute(rate).to_string());
-        let v = voice.trim();
-        if !v.is_empty() && v.chars().all(|c| c.is_alphanumeric() || " ()-_.'".contains(c)) {
-            cmd.arg("-v").arg(v);
+        #[cfg(not(windows))]
+        {
+            let v = voice.trim();
+            if !v.is_empty() && v.chars().all(|c| c.is_alphanumeric() || " ()-_.'".contains(c)) {
+                cmd.arg("-v").arg(v);
+            }
+            // "--" so text starting with a dash is never read as an option.
+            cmd.arg("--").arg(text);
         }
-        // "--" so text starting with a dash is never read as an option.
-        cmd.arg("--").arg(text).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
         if let Ok(child) = cmd.spawn()
             && let Ok(mut g) = self.cur.lock()
         {
@@ -186,6 +249,19 @@ mod tests {
         assert_eq!(words_per_minute(1.0), 175);
         assert_eq!(words_per_minute(0.1), 88);
         assert_eq!(words_per_minute(9.0), 350);
+    }
+
+    #[test]
+    fn sapi_rate_and_voices() {
+        assert_eq!(sapi_rate(1.0), 0);
+        assert_eq!(sapi_rate(2.0), 10);
+        assert_eq!(sapi_rate(0.5), -10);
+        assert_eq!(sapi_rate(9.0), 10);
+        let v = parse_sapi_voices("Microsoft David Desktop\ten-US\nMicrosoft Zira Desktop\ten-US\nnoise\n");
+        assert_eq!(v.len(), 2);
+        assert_eq!(v[0], Voice { name: "Microsoft David Desktop".into(), locale: "en_US".into() });
+        // The text never appears in the script itself.
+        assert!(!SAPI_SPEAK.contains("hello") && SAPI_SPEAK.contains("MARSMELO_SAY_TEXT"));
     }
 
     #[test]

@@ -1,8 +1,9 @@
 //! Reading the address of the front browser tab, for website rules.
 //!
 //! First through Accessibility (the address bar), which needs no extra permission.
-//! If that finds nothing, Safari and the Chromium browsers can be asked with AppleScript
-//! (this needs the Automation permission, and macOS asks the first time).
+//! If that finds nothing on a Mac, Safari and the Chromium browsers can be asked with AppleScript
+//! (this needs the Automation permission, and macOS asks the first time). Windows has no
+//! second way, so a browser that hides its address bar from UI Automation is read as "unknown".
 
 use mm_ax::Element;
 use std::collections::VecDeque;
@@ -22,6 +23,15 @@ const BROWSERS: &[&str] = &[
     "com.operasoftware.opera",
     "com.vivaldi.vivaldi",
     "org.chromium.chromium",
+    // Windows: the program's file name stands in for the bundle id.
+    "chrome.exe",
+    "msedge.exe",
+    "firefox.exe",
+    "brave.exe",
+    "opera.exe",
+    "vivaldi.exe",
+    "chromium.exe",
+    "arc.exe",
 ];
 
 pub fn is_browser(bundle: &str) -> bool {
@@ -65,6 +75,9 @@ pub fn address_bar_value(pid: i32) -> Option<String> {
 
 /// Ask the browser itself. Only for apps we know the script for; never launches anything.
 pub fn applescript_url(app_name: &str, bundle: &str) -> Option<String> {
+    if cfg!(windows) {
+        return None;
+    }
     let script = match bundle.to_lowercase().as_str() {
         "com.apple.safari" | "com.apple.safaritechnologypreview" => {
             format!("tell application \"{app_name}\" to get URL of front document")

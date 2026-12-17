@@ -132,10 +132,25 @@ const DEFAULT_APPS: &[(&str, &str)] = &[
     ("com.googlecode.iterm2", "iTerm"),
 ];
 
+/// The same idea on Windows. The key is the program's file name, which stands in for a bundle id.
+const DEFAULT_APPS_WINDOWS: &[(&str, &str)] = &[
+    ("1password.exe", "1Password"),
+    ("bitwarden.exe", "Bitwarden"),
+    ("keepass.exe", "KeePass"),
+    ("keepassxc.exe", "KeePassXC"),
+    ("lastpass.exe", "LastPass"),
+    ("windowsterminal.exe", "Windows Terminal"),
+    ("powershell.exe", "PowerShell"),
+    ("cmd.exe", "Command Prompt"),
+    ("regedit.exe", "Registry Editor"),
+    ("mmc.exe", "Management Console"),
+];
+
 /// The rules a fresh install starts with: all `ask`.
 pub fn defaults() -> Vec<(String, String, String, String)> {
     let site = DEFAULT_SITES.iter().map(|(k, l)| (k.to_string(), "site".to_string(), "ask".to_string(), l.to_string()));
-    let app = DEFAULT_APPS.iter().map(|(k, l)| (k.to_string(), "app".to_string(), "ask".to_string(), l.to_string()));
+    let apps = if cfg!(windows) { DEFAULT_APPS_WINDOWS } else { DEFAULT_APPS };
+    let app = apps.iter().map(|(k, l)| (k.to_string(), "app".to_string(), "ask".to_string(), l.to_string()));
     app.chain(site).collect()
 }
 
@@ -267,6 +282,12 @@ const PROTECTED_BUNDLES: &[&str] = &[
     "com.apple.coreservices.uiagent",
     "com.apple.universalaccessauthwarn",
     "com.apple.localauthentication.uiagent",
+    // Windows: the UAC consent prompt, credential dialogs and the lock screen.
+    "consent.exe",
+    "credentialuibroker.exe",
+    "logonui.exe",
+    "winlogon.exe",
+    "lockapp.exe",
 ];
 const PERMISSION_PHRASES: &[&str] = &[
     "wants to access",
@@ -278,9 +299,11 @@ const PERMISSION_PHRASES: &[&str] = &[
     "wants to record",
     "is trying to modify",
     "wants to make changes",
+    "user account control",
+    "windows security",
 ];
 
-/// A macOS permission or authorization prompt, by owning process and window title.
+/// A macOS or Windows permission or authorization prompt, by owning process and window title.
 pub fn system_dialog(p: &ProcInfo) -> bool {
     let name = p.name.to_lowercase();
     if PROTECTED_PROCESSES.iter().any(|x| name == *x) {

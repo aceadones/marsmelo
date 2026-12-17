@@ -47,10 +47,25 @@ pub fn dispatch(
 /// Shortcuts that act on the whole Mac, not on one app. They would also leave
 /// the target app, so Background mode refuses them.
 pub fn check_shortcut(combo: &str) -> Result<()> {
+    check_shortcut_for(combo, cfg!(windows))
+}
+
+/// `check_shortcut` for a chosen system (so the Windows list is tested on a Mac too).
+fn check_shortcut_for(combo: &str, windows: bool) -> Result<()> {
     let norm = normalize_combo(combo);
     let (mods, key) = split_combo(&norm);
     let has = |m: &str| mods.iter().any(|x| x == m);
-    let global = match key.as_str() {
+    let global = if windows {
+        match key.as_str() {
+            _ if has("win") || has("meta") || has("super") => Some("the Windows key shortcuts"),
+            "tab" if has("alt") => Some("the app switcher"),
+            "f4" if has("alt") => Some("closing the whole app"),
+            "esc" if has("ctrl") && has("shift") => Some("Task Manager"),
+            "delete" | "del" if has("ctrl") && has("alt") => Some("the security screen"),
+            _ => None,
+        }
+    } else {
+        match key.as_str() {
         "space" if has("cmd") || has("ctrl") => Some("Spotlight / input switching"),
         "tab" if has("cmd") => Some("the app switcher"),
         "q" if has("cmd") => Some("quitting an app"),
@@ -66,6 +81,7 @@ pub fn check_shortcut(combo: &str) -> Result<()> {
             Some("a system function key")
         }
         _ => None,
+        }
     };
     if let Some(what) = global {
         bail!(
@@ -273,6 +289,17 @@ mod tests {
         for c in ["cmd+space", "Cmd+Tab", "cmd+shift+tab", "ctrl+left", "ctrl+up", "ctrl+right", "cmd+q", "command+Q", "cmd+alt+esc", "ctrl+2", "cmd+shift+4", "ctrl+cmd+q"] {
             let e = check_shortcut(c).unwrap_err().to_string();
             assert!(e.contains("Background mode"), "{c}: {e}");
+        }
+    }
+
+    #[test]
+    fn windows_global_shortcuts_are_refused_in_background() {
+        for c in ["win+d", "alt+tab", "alt+f4", "ctrl+shift+esc", "ctrl+alt+delete", "win+l"] {
+            let e = check_shortcut_for(c, true).unwrap_err().to_string();
+            assert!(e.contains("Background mode"), "{c}: {e}");
+        }
+        for c in ["ctrl+c", "ctrl+t", "ctrl+shift+n", "return", "alt+left", "cmd+a"] {
+            check_shortcut_for(c, true).unwrap_or_else(|e| panic!("{c}: {e}"));
         }
     }
 

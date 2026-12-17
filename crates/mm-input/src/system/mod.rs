@@ -15,7 +15,7 @@ use win as platform;
 
 pub use platform::{hide_app, media_key, open_url_in, quit_app, running_apps, set_muted, set_volume};
 #[cfg(windows)]
-pub use win::{find_pid, toggle_zoom};
+pub use win::{empty_recycle_bin, find_pid, toggle_zoom};
 
 /// A key on the top row of a keyboard that is not a normal key.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
