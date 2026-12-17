@@ -199,7 +199,7 @@ async fn handle(rt: Arc<Runtime>, emit: Emit, conn: UnixStream) -> std::io::Resu
     let mut r = BufReader::new(r);
     let mut line = String::new();
     // A request is one line; bound it so a stray client cannot make us buffer for ever.
-    if r.by_ref().take(256 * 1024).read_line(&mut line).await? == 0 {
+    if (&mut r).take(256 * 1024).read_line(&mut line).await? == 0 {
         return Ok(());
     }
     let reply = match serde_json::from_str::<Request>(line.trim()) {
