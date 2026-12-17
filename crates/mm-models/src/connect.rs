@@ -74,22 +74,49 @@ fn cand(kind: ProviderKind, base: &str) -> Candidate {
     }
 }
 
-/// Which provider a base URL belongs to.
+/// The host of a URL: lowercase, no scheme, userinfo, port or trailing dot. `None` when there is none.
+/// Look-alike tricks (`localhost.evil.com`, `https://openrouter.ai@evil.com`) give the real host.
+pub fn host_of_url(url: &str) -> Option<String> {
+    let u = url.trim();
+    let rest = u.split_once("://").map(|(_, r)| r).unwrap_or(u);
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host_port = authority.rsplit_once('@').map(|(_, h)| h).unwrap_or(authority);
+    let host = if let Some(h) = host_port.strip_prefix('[') {
+        h.split(']').next().unwrap_or("")
+    } else {
+        host_port.split(':').next().unwrap_or("")
+    };
+    let host = host.trim_end_matches('.').to_lowercase();
+    (!host.is_empty()).then_some(host)
+}
+
+/// `host` is `domain` itself or one of its subdomains (so `openrouter.ai.evil.com` is not `openrouter.ai`).
+pub fn host_in_domain(host: &str, domain: &str) -> bool {
+    host == domain || host.strip_suffix(domain).is_some_and(|p| p.ends_with('.'))
+}
+
+/// Does the URL say `http://` (no encryption)? A URL with no scheme counts as https.
+fn is_plain_http(url: &str) -> bool {
+    url.trim().to_lowercase().starts_with("http://")
+}
+
+/// Which provider a base URL belongs to. Decided from the real host, never from a substring.
 pub fn kind_for_url(url: &str) -> ProviderKind {
-    let u = url.to_lowercase();
-    if u.contains("openrouter.ai") {
+    let Some(host) = host_of_url(url) else { return ProviderKind::Custom };
+    let port = url.trim().split_once("://").map(|(_, r)| r).unwrap_or(url.trim()).split(['/', '?', '#']).next().unwrap_or("").rsplit_once(':').map(|(_, p)| p.to_string());
+    if host_in_domain(&host, "openrouter.ai") {
         ProviderKind::OpenRouter
-    } else if u.contains("deepseek.com") {
+    } else if host_in_domain(&host, "deepseek.com") {
         ProviderKind::DeepSeek
-    } else if u.contains("api.openai.com") {
+    } else if host == "api.openai.com" {
         ProviderKind::OpenAi
-    } else if u.contains("generativelanguage.googleapis.com") {
+    } else if host == "generativelanguage.googleapis.com" {
         ProviderKind::Gemini
-    } else if u.contains("api.anthropic.com") {
+    } else if host == "api.anthropic.com" {
         ProviderKind::Anthropic
-    } else if u.contains(":11434") {
+    } else if crate::local::is_local_url(url) && port.as_deref() == Some("11434") {
         ProviderKind::Ollama
-    } else if u.contains(":1234") {
+    } else if crate::local::is_local_url(url) && port.as_deref() == Some("1234") {
         ProviderKind::LmStudio
     } else {
         ProviderKind::Custom
@@ -120,7 +147,13 @@ pub fn detect_provider(key: &str, hint_base_url: Option<&str>) -> Vec<Candidate>
             return vec![anthropic_candidate()];
         }
         let mut c = cand(kind, &h);
-        c.needs_key = !(kind.is_local() || h.contains("localhost") || h.contains("127.0.0.1") || h.contains("[::1]"));
+        let local = crate::local::is_local_url(&h);
+        c.needs_key = !(kind.is_local() || local);
+        // A key must never travel in the clear: plain http is only for a server on this Mac.
+        if is_plain_http(&h) && !local {
+            c.supported = false;
+            c.note = Some("That address starts with http://, so a key sent to it could be read on the way. Use an https:// address, or a server running on this Mac.".into());
+        }
         return vec![c];
     }
     if key.is_empty() {
@@ -212,10 +245,20 @@ pub struct ModelEntry {
     pub free: bool,
 }
 
+/// A redirect may only stay on the same host: a key is never forwarded somewhere else.
+pub fn same_host_redirects() -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(|attempt| {
+        let from = attempt.previous().last().and_then(|u| u.host_str().map(str::to_lowercase));
+        let to = attempt.url().host_str().map(str::to_lowercase);
+        if attempt.previous().len() < 3 && from.is_some() && from == to { attempt.follow() } else { attempt.stop() }
+    })
+}
+
 fn http() -> reqwest::Client {
     reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(4))
         .timeout(Duration::from_secs(10))
+        .redirect(same_host_redirects())
         .build()
         .expect("http client")
 }
@@ -682,6 +725,46 @@ mod tests {
         assert_eq!((custom[0].kind, custom[0].base_url.as_str()), (ProviderKind::Custom, "https://my.host/v1"));
         let local = detect_provider("", Some("http://localhost:9999/v1"));
         assert!(!local[0].needs_key);
+    }
+
+    #[test]
+    fn look_alike_hosts_are_not_the_real_thing() {
+        assert_eq!(host_of_url("https://openrouter.ai@evil.com/api/v1").as_deref(), Some("evil.com"));
+        assert_eq!(host_of_url("HTTPS://API.Example.COM.:8443/v1?x=1").as_deref(), Some("api.example.com"));
+        assert_eq!(host_of_url("[::1]:11434").as_deref(), Some("::1"));
+        assert_eq!(host_of_url("   "), None);
+        assert!(host_in_domain("openrouter.ai", "openrouter.ai") && host_in_domain("api.openrouter.ai", "openrouter.ai"));
+        assert!(!host_in_domain("openrouter.ai.evil.com", "openrouter.ai") && !host_in_domain("notopenrouter.ai", "openrouter.ai"));
+        for bad in ["https://openrouter.ai.evil.com/api/v1", "https://evil.com/openrouter.ai", "https://api.deepseek.com.evil.io", "https://evil.com/?u=api.openai.com", "https://api.openai.com.evil.com/v1"] {
+            assert_eq!(kind_for_url(bad), ProviderKind::Custom, "{bad}");
+        }
+        assert_eq!(kind_for_url("https://openrouter.ai/api/v1"), ProviderKind::OpenRouter);
+        assert_eq!(kind_for_url("https://api.deepseek.com"), ProviderKind::DeepSeek);
+        assert_eq!(kind_for_url("http://localhost:11434/v1"), ProviderKind::Ollama);
+        assert_eq!(kind_for_url("http://127.0.0.1:1234/v1"), ProviderKind::LmStudio);
+        // The Ollama port on someone else's machine is not Ollama on this Mac.
+        assert_eq!(kind_for_url("http://evil.com:11434/v1"), ProviderKind::Custom);
+        assert_eq!(kind_for_url("http://localhost.evil.com:11434/v1"), ProviderKind::Custom);
+    }
+
+    #[test]
+    fn a_look_alike_of_localhost_still_needs_a_key() {
+        for url in ["https://localhost.evil.com/v1", "https://evil.com/localhost", "https://127.0.0.1.evil.com/v1"] {
+            assert!(detect_provider("tok", Some(url))[0].needs_key, "{url}");
+        }
+        assert!(!detect_provider("", Some("http://localhost:8080/v1"))[0].needs_key);
+        assert!(!detect_provider("", Some("http://127.0.0.1:8080/v1"))[0].needs_key);
+        assert!(!detect_provider("", Some("http://[::1]:8080/v1"))[0].needs_key);
+    }
+
+    #[test]
+    fn a_key_is_not_offered_to_plain_http_off_this_mac() {
+        let c = &detect_provider("tok", Some("http://api.example.com/v1"))[0];
+        assert!(!c.supported && c.note.as_deref().unwrap().contains("https://"));
+        // http on this Mac is fine, and so is https anywhere.
+        assert!(detect_provider("", Some("http://localhost:8080/v1"))[0].supported);
+        assert!(detect_provider("tok", Some("https://api.example.com/v1"))[0].supported);
+        assert!(detect_provider("tok", Some("api.example.com/v1"))[0].supported);
     }
 
     #[tokio::test]
