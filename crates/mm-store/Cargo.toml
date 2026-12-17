@@ -6,6 +6,7 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+mm-sys = { path = "../mm-sys" }
 anyhow = "1.0.105"
 chrono = { version = "0.4.46", features = ["serde"] }
 rusqlite = { version = "0.44.0", features = ["bundled"] }
