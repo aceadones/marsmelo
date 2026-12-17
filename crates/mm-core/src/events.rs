@@ -53,6 +53,12 @@ pub enum Event {
     /// How fast the run started: ms from the first heard word (or the run start) to its first action.
     /// `early` is set when the early-start path fired.
     Timing { run_id: i64, time_to_first_action_ms: u64, early: bool },
+    /// A watch started: Marsmelo re-reads `app` on this Mac until the rule (`says "Done"`) is met.
+    WatchStarted { id: u32, app: String, rule: String },
+    /// The rule was met. `line` is the one matched line of text (120 characters at most).
+    WatchFired { id: u32, app: String, line: String },
+    /// A watch ended: reason is fired, stopped or timeout.
+    WatchStopped { id: u32, reason: String },
     Finished { run_id: i64, status: RunStatus, summary: String, steps: u32, cost_usd: f64, ms: u64 },
 }
 

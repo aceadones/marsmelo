@@ -327,7 +327,7 @@ pub struct Subject {
 }
 
 /// Tools that read or change nothing on screen.
-const PASSIVE: &[&str] = &["say", "remember", "done", "ask_user", "wait", "repeat"];
+const PASSIVE: &[&str] = &["say", "remember", "done", "ask_user", "wait", "repeat", "watch"];
 /// Tools that type or press keys into whatever has focus.
 const KEYBOARD: &[&str] = &["type_text", "key"];
 /// Tools whose app is named in their arguments.

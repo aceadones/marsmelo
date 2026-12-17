@@ -28,6 +28,7 @@ pub mod timeline;
 pub mod tools;
 pub mod webctx;
 pub mod undo;
+pub mod watch;
 
 use agent::{Agent, Emit, Inbox};
 use anyhow::{Result, anyhow, bail};
@@ -347,6 +348,7 @@ pub struct Runtime {
     /// When the last run ended (or the app opened): memory tidying waits for quiet.
     last_activity: Mutex<std::time::Instant>,
     early: Mutex<early::EarlyState>,
+    watches: Mutex<watch::WatchSet>,
 }
 
 /// ~/Library/Application Support/Marsmelo
@@ -377,6 +379,7 @@ impl Runtime {
             events: tokio::sync::broadcast::channel(512).0,
             last_activity: Mutex::new(std::time::Instant::now()),
             early: Default::default(),
+            watches: Default::default(),
         }))
     }
 
@@ -394,6 +397,7 @@ impl Runtime {
             events: tokio::sync::broadcast::channel(512).0,
             last_activity: Mutex::new(std::time::Instant::now()),
             early: Default::default(),
+            watches: Default::default(),
         }))
     }
 
@@ -617,6 +621,12 @@ impl Runtime {
         // "faster" / "slow down" / "speed fast": the speed dial, no model.
         if let Some(cmd) = island::parse_speed_command(task) {
             return self.run_speed_command(reservation, cmd, task, chat_id, emit).await;
+        }
+        // "tell me when Safari says Done", "stop watching": a watch starts, no model.
+        if settings.instant_commands
+            && let Some(phrase) = self.plan_watch(task).await
+        {
+            return self.run_watch_command(reservation, phrase, origin, task, chat_id, emit).await;
         }
         // The first action of this run is timed (from the first spoken word when it began as speech).
         let emit = self.timing_for_task(task, emit);

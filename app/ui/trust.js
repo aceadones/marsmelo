@@ -62,6 +62,7 @@ async function pPrivacy(){
   const ep=r.endpoint||{};
   const where=ep.offline?'Nothing leaves this Mac: you are using the offline demo.':ep.local?`Requests go to ${esc(ep.provider)} on this Mac.`:`Requests go to ${esc(ep.provider)} (${esc(ep.host)}).`;
   return `<div class="page"><h1>Privacy</h1><p class="sub">Exactly what Marsmelo sends to a model, per task. Only the kind and size are kept here, never the content.</p>
+  <div class="card pad tr-lock">${ic('eye')}<div><b>Watch reads on this Mac only</b><small>Watching an app for “tell me when it’s done” never calls a model and never sends a screenshot. It reads the window text through Accessibility, keeps it in memory, and shows only the one line that matched.</small></div></div>
   <h2>Where it goes</h2><div class="card rows">
     ${row('Local only','Only allow models running on this Mac (Ollama, LM Studio). Anything else is blocked with a clear message, and delegating to cloud agents is off.',sw('local_only',!!s.local_only))}
     ${row('Current model',where,'')}
@@ -92,7 +93,7 @@ function register(id,title,icon,fn,after,beforeId){
   X.PAGES.splice(at<0?X.PAGES.length:at,0,[id,title,icon]);
 }
 register('apps','Apps','hand',pApps,()=>{},'bots');
-register('privacy','Privacy','eye',pPrivacy,()=>{},'bots');
+register('privacy','Privacy','shield',pPrivacy,()=>{},'bots');
 X.renderNav();
 
 /* ---------- events ---------- */

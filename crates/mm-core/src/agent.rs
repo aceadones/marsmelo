@@ -389,6 +389,22 @@ impl Agent {
         if r.ok { StepResult::ok(r.text) } else { StepResult::fail(r.text) }
     }
 
+    /// Start a watch (or, in practice mode, only say what would be watched). Reading is on this
+    /// Mac only; nothing here calls a model.
+    async fn watch(&self, args: &Value) -> StepResult {
+        let req = match crate::watch::request_from_args(args) {
+            Ok(r) => r,
+            Err(e) => return StepResult::fail(e.to_string()),
+        };
+        if self.settings.practice {
+            return StepResult::ok(format!("Practice mode: would watch {}. Nothing was started.", req.summary()));
+        }
+        match self.rt.start_watch(req, self.origin).await {
+            Ok(i) => StepResult::ok(format!("Watching {} until it {}. Marsmelo will tell the person when it happens; you do not need to wait or poll.", i.app, i.rule)),
+            Err(e) => StepResult::fail(e.to_string()),
+        }
+    }
+
     async fn bridge(&self, args: &Value) -> StepResult {
         let a = args.clone();
         let practice = self.settings.practice;
@@ -602,7 +618,7 @@ impl Agent {
             Ok(r) => {
                 let st = if r.ok { StepStatus::Ok } else { StepStatus::Failed };
                 self.emit(step(st, if r.ok { None } else { Some(r.text.clone()) }));
-                if r.ok && !matches!(call.name.as_str(), "say" | "remember" | "done" | "ask_user" | "wait" | "repeat" | "set_mode_intent") && !draw::is_draw_tool(&call.name) {
+                if r.ok && !matches!(call.name.as_str(), "say" | "remember" | "done" | "ask_user" | "wait" | "repeat" | "watch" | "set_mode_intent") && !draw::is_draw_tool(&call.name) {
                     self.recipe.lock().unwrap().push(r.recipe.clone().unwrap_or_else(|| text.clone()));
                     self.calls.lock().unwrap().push((call.name.clone(), call.arguments.clone()));
                 }
@@ -762,6 +778,7 @@ impl Agent {
             }
             "bridge" => self.bridge(args).await,
             "repeat" => self.repeat(args),
+            "watch" => self.watch(args).await,
             "done" => StepResult { finished: Some((RunStatus::Done, s("summary"))), ..StepResult::ok("done") },
             _ if self.settings.practice && (call.name == "delegate" || call.name.starts_with("mcp_")) => {
                 StepResult::fail("tool not available in practice mode")
@@ -1306,6 +1323,27 @@ mod tests {
             _ => None,
         });
         assert_eq!(label.as_deref(), Some("Create a note \"Groceries\" in Notes"));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn watch_tool_in_practice_mode_starts_nothing_and_bad_arguments_fail() {
+        let (evs, rt, _d) = run_script(
+            vec![call("watch", json!({"app": "Safari", "until": "contains", "text": "Done"})), call("watch", json!({"until": "reaches"}))],
+            &["watch", "done"],
+            true,
+        )
+        .await;
+        let steps: Vec<(String, StepStatus)> = evs
+            .iter()
+            .filter_map(|e| match e {
+                Event::Step { tool, label, status, .. } if tool == "watch" => Some((label.clone(), *status)),
+                _ => None,
+            })
+            .collect();
+        assert!(steps.iter().any(|(l, s)| l == "Watch Safari until it says \"Done\"" && *s == StepStatus::Ok), "{steps:?}");
+        assert!(steps.iter().any(|(_, s)| *s == StepStatus::Failed), "{steps:?}");
+        assert!(rt.watch_list().is_empty());
+        assert!(!evs.iter().any(|e| matches!(e, Event::WatchStarted { .. })));
     }
 
     #[tokio::test(flavor = "multi_thread")]

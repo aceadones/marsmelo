@@ -3,7 +3,7 @@
 
 use crate::MARSMELO_EVENT_TAG;
 use anyhow::{Result, anyhow, bail};
-use objc2_app_kit::{NSEvent, NSEventModifierFlags, NSEventType, NSWorkspace};
+use objc2_app_kit::{NSApplicationActivationPolicy, NSEvent, NSEventModifierFlags, NSEventType, NSWorkspace};
 use objc2_foundation::NSPoint;
 use std::ffi::c_void;
 
@@ -128,6 +128,33 @@ fn running(target: &str) -> Vec<objc2::rc::Retained<objc2_app_kit::NSRunningAppl
                 || a.localizedName().is_some_and(|n| n.to_string().to_lowercase() == want)
         })
         .collect()
+}
+
+/// An app with a Dock icon that is running now.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct RunningApp {
+    pub name: String,
+    pub bundle_id: Option<String>,
+    pub pid: i32,
+}
+
+/// Regular (Dock) apps that are running, without this process. Names only, no windows.
+pub fn running_apps() -> Vec<RunningApp> {
+    let me = std::process::id() as i32;
+    let mut out: Vec<RunningApp> = NSWorkspace::sharedWorkspace()
+        .runningApplications()
+        .iter()
+        .filter(|a| a.activationPolicy() == NSApplicationActivationPolicy::Regular && a.processIdentifier() != me)
+        .filter_map(|a| {
+            Some(RunningApp {
+                name: a.localizedName()?.to_string(),
+                bundle_id: a.bundleIdentifier().map(|b| b.to_string()),
+                pid: a.processIdentifier(),
+            })
+        })
+        .collect();
+    out.sort_by_key(|a| a.name.to_lowercase());
+    out
 }
 
 /// Ask an app (bundle id or name) to quit, like Cmd+Q: it may still ask to save.

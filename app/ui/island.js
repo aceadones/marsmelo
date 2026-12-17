@@ -9,8 +9,8 @@ const reduce=matchMedia('(prefers-reduced-motion: reduce)').matches;
 const SPEEDS={deliberate:'Deliberate',balanced:'Balanced',fast:'Fast'};
 
 const S={run:false,brain:'',task:'',title:'',working:false,progress:null,paused:false,ask:'',confirm:null,left:0,fin:null,
-  call:{active:false,status:'Listening',muted:false,queued:0},ptt:false,speed:'balanced',notice:null,queued:0,thinkAt:0};
-let finT=0,noticeT=0,cdT=0,hideT=0,shown=false,shownKey='',lvl=0,lvlRaf=0;
+  call:{active:false,status:'Listening',muted:false,queued:0},ptt:false,watches:[],watchFire:null,speed:'balanced',notice:null,queued:0,thinkAt:0};
+let watchT=0,finT=0,noticeT=0,cdT=0,hideT=0,shown=false,shownKey='',lvl=0,lvlRaf=0;
 
 /* Same rule as the Rust fallback: the first three words of the request. */
 function fallback(task){
@@ -42,6 +42,7 @@ function derive(){
     if(bad)return {s:'error',w:'Could not finish',t:clip(f.summary,60)};
     return {s:'done',w:'Done',t:taskTitle()};
   }
+  if(S.watchFire){const f=S.watchFire;return {s:'done',w:'Heads up',t:`${f.app}: ${clip(f.line,46)}`};}
   if(S.call.active){
     const st=S.call.status;
     if(S.call.muted||st==='Muted')return {s:'paused',w:'Muted',t:'On a call',chip:true,call:true};
@@ -49,6 +50,8 @@ function derive(){
     return {s:'listening',w:'Listening',t:st==='Hearing you'?'Hearing you':'On a call',chip:true,call:true};
   }
   if(S.ptt)return {s:'listening',w:'Listening',t:''};
+  /* Watch mode: a quiet reminder that Marsmelo is keeping an eye on something. */
+  if(S.watches.length){const w=S.watches[0],n=S.watches.length;return {s:'watching',w:n>1?`Watching ${n}`:'Watching',t:`${w.app}: ${clip(w.rule,40)}${n>1?` +${n-1}`:''}`};}
   return null;
 }
 
@@ -137,6 +140,13 @@ listen('mm',e=>{
     case 'confirm':startCountdown(p);return;
     case 'confirm_resolved':endCountdown();break;
     case 'ignored':showNotice();return;
+    case 'watch_started':S.watches=S.watches.filter(w=>w.id!==p.id).concat([{id:p.id,app:p.app,rule:p.rule}]);break;
+    case 'watch_fired':
+      S.watches=S.watches.filter(w=>w.id!==p.id);
+      S.watchFire={app:p.app,line:p.line};clearTimeout(watchT);
+      watchT=setTimeout(()=>{S.watchFire=null;paint();},KEEP?1e7:6000);
+      break;
+    case 'watch_stopped':S.watches=S.watches.filter(w=>w.id!==p.id);break;
     case 'finished':finish(p);return;
     default:return;
   }
@@ -163,6 +173,7 @@ listen('pill-listen',e=>{S.ptt=!!e.payload;paint();});
 listen('island',e=>{const p=e.payload||{};if(p.type==='queued'){S.queued=p.count||0;paint();}});
 listen('settings',e=>{const s=e.payload;if(s&&s.action_speed){S.speed=s.action_speed;paint();}});
 invoke('app_state').then(s=>{if(s&&s.settings&&s.settings.action_speed){S.speed=s.settings.action_speed;paint();}}).catch(()=>{});
+invoke('watch_list').then(l=>{if(Array.isArray(l)&&l.length){S.watches=l.map(w=>({id:w.id,app:w.app,rule:w.rule}));paint();}}).catch(()=>{});
 invoke('bar_glass').then(on=>document.documentElement.classList.toggle('nv',!!on)).catch(()=>{});
 
 /* ---- buttons ---- */

@@ -39,6 +39,8 @@ pub fn builtin_tools(can_delegate: bool) -> Vec<ToolSpec> {
              obj(json!({"app": {"type": "string", "enum": ["mail", "notes", "calendar", "reminders", "music", "spotify", "finder", "safari", "chrome", "brave", "system_events", "shortcuts"]}, "action": {"type": "string"}, "args": {"type": "object"}}), &["app", "action"])),
         spec("repeat", "Do the same steps several times. Start: repeat{times or until, body_note}. After finishing each pass call repeat{next:true}; the end check runs then. repeat{stop:true} ends early. At most 200 passes and 15 minutes.",
              obj(json!({"times": {"type": "integer", "minimum": 1, "maximum": 200}, "until": {"type": "string"}, "body_note": {"type": "string"}, "next": {"type": "boolean"}, "stop": {"type": "boolean"}}), &[])),
+        spec("watch", "Tell the person when something on screen happens, without you polling: Marsmelo re-reads that app's window every 2 seconds on this Mac (no model calls) and speaks up once. until: changes | settles (stopped changing) | contains (needs text) | reaches (needs number). Optional then: a task to run afterwards. Start it, then carry on or call done.",
+             obj(json!({"app": {"type": "string", "description": "App name; empty means the app in front"}, "until": {"type": "string", "enum": ["changes", "settles", "contains", "reaches"]}, "text": {"type": "string"}, "number": {"type": "number"}, "quiet_seconds": {"type": "integer", "minimum": 2, "maximum": 3600}, "then": {"type": "string"}}), &["until"])),
         spec("say", "Show a short message to the person on screen (a tip, an answer, progress).",
              obj(json!({"text": {"type": "string"}}), &["text"])),
         spec("remember", "Save a lasting fact: kind \"user\" for facts about the person (name, preferences, who people are), \"note\" for how an app or workflow works.",
@@ -172,6 +174,10 @@ pub fn describe(tool: &str, args: &Value, label: Option<&str>) -> String {
         "ask_user" => format!("Ask: {}", s("question")),
         "bridge" => mm_bridge::describe(args),
         "repeat" => crate::looping::describe(args),
+        "watch" => match crate::watch::request_from_args(args) {
+            Ok(r) => format!("Watch {}", short(&r.summary(), 60)),
+            Err(_) => "Watch".into(),
+        },
         "done" => "Done".into(),
         "draw_circle" => format!("Circle {}", target_l()),
         "draw_arrow" => format!("Point an arrow at {}", target_l()),
@@ -239,5 +245,14 @@ mod tests {
         assert!(pill_label("bridge", &compose, None).chars().count() <= 28);
         assert!(builtin_tools(false).iter().any(|t| t.name == "bridge"));
         assert!(builtin_tools(false).iter().any(|t| t.name == "repeat"));
+    }
+
+    #[test]
+    fn watch_tool_is_offered_harmless_and_described() {
+        assert!(builtin_tools(false).iter().any(|t| t.name == "watch"));
+        assert!(risk("watch", &json!({"until": "contains", "text": "Send"}), None).is_none());
+        let d = describe("watch", &json!({"app": "Safari", "until": "contains", "text": "Done"}), None);
+        assert_eq!(d, "Watch Safari until it says \"Done\"");
+        assert!(pill_label("watch", &json!({}), None).chars().count() <= 28);
     }
 }

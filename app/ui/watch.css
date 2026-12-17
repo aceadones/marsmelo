@@ -1,0 +1,14 @@
+/* Watch page extras (grayscale app window). */
+.wt-item{align-items:center}
+.wt-dot{width:8px;height:8px;border-radius:50%;background:var(--text-2);flex:none;margin-right:2px;animation:wt-pulse 2.4s ease-in-out infinite}
+.wt-dot.hid{background:var(--text-3);animation:none}
+.wt-rule{color:var(--text-2);font-weight:400;margin-left:6px}
+.wt-ctl{display:flex;gap:8px;align-items:center;min-width:240px}
+.wt-ctl .input,.wt-ctl select{flex:1}
+.wt-quiet{display:flex;gap:10px;align-items:center;color:var(--text-2)}
+.wt-quiet .input{width:84px;flex:none}
+.wt-none{color:var(--text-3)}
+.wt-opt{font-weight:400;color:var(--text-3);font-size:12px;margin-left:6px}
+.row.col .input{margin-top:8px}
+@keyframes wt-pulse{0%,100%{opacity:1}50%{opacity:.35}}
+@media (prefers-reduced-motion:reduce){.wt-dot{animation:none}}

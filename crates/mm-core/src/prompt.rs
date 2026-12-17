@@ -47,6 +47,7 @@ Start your first reply with set_title: 2 to 4 words naming the task (\"Email to 
     }
     s.push_str(&mm_bridge::prompt_section());
     s.push_str("\nLoops: for repeated work call repeat{times or until, body_note}, do one pass, then repeat{next:true} (that is the end check). Max 200 passes, 15 minutes.\n");
+    s.push_str("\nWatching: to tell the person when something on screen is done, call watch{app, until: changes|settles|contains|reaches, text or number, then}. Marsmelo re-reads that window on this Mac every 2 seconds with no model calls, so never poll yourself.\n");
     s.push_str(&format!("\nNow: {now}.\n"));
     if p.practice {
         s.push_str("You are in practice mode: the screen is a pretend Mail window.\n");

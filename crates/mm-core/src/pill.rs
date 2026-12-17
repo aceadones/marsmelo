@@ -75,6 +75,7 @@ pub fn pill_label(tool: &str, args: &Value, target: Option<&str>) -> String {
         "delegate" => with_target("Handing to", Some(&s("agent"))),
         "bridge" => clip(&mm_bridge::pill(args)),
         "repeat" => "Repeating".into(),
+        "watch" => "Setting up a watch".into(),
         other => clip(&format!("Using {}", other.replace('_', " "))),
     }
 }

@@ -584,3 +584,120 @@ pub fn element_at(x: f64, y: f64) -> Option<(String, Option<String>)> {
 
 #[allow(dead_code)]
 fn _assert_types(_: CFStringRef) {}
+
+// ---------------------------------------------------------------- reading text (Watch)
+
+/// What a read of one app window found.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WindowRead {
+    /// The visible text, one line per element, in reading order.
+    Text { window: Option<String>, text: String },
+    /// There is no window to read (the app has none open, or it is hidden).
+    NoWindow,
+    /// The matching window is minimised to the Dock.
+    Minimised,
+}
+
+const READ_ROLES: &[&str] = &[
+    "AXStaticText", "AXTextField", "AXTextArea", "AXHeading", "AXLink", "AXButton", "AXCheckBox",
+    "AXRadioButton", "AXCell", "AXMenuItem", "AXProgressIndicator", "AXLevelIndicator", "AXSlider",
+    "AXValueIndicator", "AXBusyIndicator", "AXDisclosureTriangle", "AXPopUpButton", "AXTab",
+];
+const READ_MAX_CHARS: usize = 40_000;
+
+/// Percentage a progress element shows, from its raw value and range (0..1 or 0..100 or any min..max).
+pub fn progress_percent(value: f64, min: f64, max: f64) -> f64 {
+    let span = max - min;
+    if span.abs() < f64::EPSILON { return value; }
+    ((value - min) / span * 100.0 * 10.0).round() / 10.0
+}
+
+/// Read the visible text of one window of app `pid`, for Watch. The window is the first whose
+/// title contains `title` (case-insensitive) when given, else the main or focused one.
+/// Password fields are skipped. Nothing is kept: the caller owns the returned string.
+pub fn window_text(pid: i32, title: Option<&str>) -> Result<WindowRead> {
+    if !is_trusted(false) {
+        bail!("Accessibility permission is off for Marsmelo");
+    }
+    let app = Element::application(pid);
+    wake_web_tree(&app);
+    let windows = app.attr_elements("AXWindows");
+    let want = title.map(|t| t.to_lowercase()).filter(|t| !t.is_empty());
+    let pick = |w: &Element| -> bool {
+        match &want {
+            Some(t) => w.attr_string("AXTitle").is_some_and(|x| x.to_lowercase().contains(t)),
+            None => true,
+        }
+    };
+    let window = if want.is_some() {
+        windows.iter().find(|w| pick(w)).cloned()
+    } else {
+        app.attr_element("AXMainWindow")
+            .or_else(|| app.attr_element("AXFocusedWindow"))
+            .filter(|w| w.attr_bool("AXMinimized") != Some(true))
+            .or_else(|| windows.iter().find(|w| w.attr_bool("AXMinimized") != Some(true)).cloned())
+            .or_else(|| windows.first().cloned())
+    };
+    let Some(window) = window else { return Ok(WindowRead::NoWindow) };
+    if window.attr_bool("AXMinimized") == Some(true) {
+        return Ok(WindowRead::Minimised);
+    }
+    let name = window.attr_string("AXTitle");
+    let mut lines: Vec<String> = Vec::new();
+    let mut total = 0usize;
+    let mut queue: VecDeque<(Element, u16)> = VecDeque::from([(window, 0u16)]);
+    let mut visited = 0usize;
+    while let Some((el, depth)) = queue.pop_front() {
+        visited += 1;
+        if visited > 5000 || total > READ_MAX_CHARS {
+            break;
+        }
+        let role = el.attr_string("AXRole").unwrap_or_default();
+        if role == "AXSecureTextField" {
+            continue;
+        }
+        if READ_ROLES.contains(&role.as_str()) {
+            let line = if role == "AXProgressIndicator" || role == "AXLevelIndicator" || role == "AXSlider" {
+                let label = el.attr_string("AXTitle").or_else(|| el.attr_string("AXDescription")).unwrap_or_default();
+                let val = el.attr("AXValue").and_then(|v| v.downcast::<CFNumber>()).and_then(|n| n.to_f64());
+                match val {
+                    Some(v) => {
+                        let max = el.attr("AXMaxValue").and_then(|v| v.downcast::<CFNumber>()).and_then(|n| n.to_f64()).unwrap_or(if v <= 1.0 { 1.0 } else { 100.0 });
+                        let min = el.attr("AXMinValue").and_then(|v| v.downcast::<CFNumber>()).and_then(|n| n.to_f64()).unwrap_or(0.0);
+                        let p = progress_percent(v, min, max);
+                        Some(format!("{label} {p}%").trim().to_string())
+                    }
+                    None => (!label.is_empty()).then_some(label),
+                }
+            } else {
+                el.attr_string("AXValue").or_else(|| el.attr_string("AXTitle")).or_else(|| el.attr_string("AXDescription"))
+            };
+            if let Some(l) = line {
+                let l = l.replace('\n', " ").trim().to_string();
+                if !l.is_empty() && lines.last() != Some(&l) {
+                    total += l.len() + 1;
+                    lines.push(l);
+                }
+            }
+        }
+        if depth < 40 {
+            for child in el.attr_elements("AXChildren") {
+                queue.push_back((child, depth + 1));
+            }
+        }
+    }
+    Ok(WindowRead::Text { window: name, text: lines.join("\n") })
+}
+
+#[cfg(test)]
+mod read_tests {
+    use super::progress_percent;
+
+    #[test]
+    fn progress_is_a_percentage_of_its_range() {
+        assert_eq!(progress_percent(0.37, 0.0, 1.0), 37.0);
+        assert_eq!(progress_percent(50.0, 0.0, 100.0), 50.0);
+        assert_eq!(progress_percent(5.0, 0.0, 10.0), 50.0);
+        assert_eq!(progress_percent(7.0, 7.0, 7.0), 7.0);
+    }
+}

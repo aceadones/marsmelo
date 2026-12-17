@@ -49,6 +49,7 @@ body{display:inline-block;padding:36px;min-width:0;white-space:nowrap}
 .cap[data-s=working] .orb{animation-duration:1.15s}
 .cap[data-s=working] .orb::after{animation-duration:1.1s}
 .cap[data-s=ask] .orb,.cap[data-s=wait] .orb{animation-duration:1.2s}
+.cap[data-s=watching] .orb{animation-duration:3.4s}
 .cap[data-s=paused] .orb{animation:none;filter:saturate(.25) brightness(1.04)}
 .cap[data-s=error] .orb{animation:none;background:radial-gradient(circle at 35% 30%,#fff,#ff9d92 45%,#d2453d)}
 .cap[data-s=done] .orb{animation:none;transform:scale(.0);opacity:0}

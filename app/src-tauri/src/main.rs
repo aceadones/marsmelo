@@ -24,6 +24,7 @@ mod island;
 mod trust;
 mod timeline;
 mod updates;
+mod watch;
 
 struct AppState {
     rt: Arc<Runtime>,
@@ -685,6 +686,12 @@ fn emitter(app: &AppHandle, scheduled: bool) -> mm_core::agent::Emit {
             Event::Budget { message, .. } => {
                 let _ = app.notification().builder().title("Marsmelo budget").body(message.clone()).show();
             }
+            // A watch you asked for speaks up even with the window in front. The line is the one matched line.
+            Event::WatchFired { app: name, line, .. } => {
+                if app.state::<AppState>().rt.settings().notify {
+                    let _ = app.notification().builder().title(format!("{name}: watch")).body(short(line, 120)).show();
+                }
+            }
             Event::Queued { question, .. } => notify(&app, true, format!("Away: saved a question for you: {}", short(question, 80))),
             Event::Confirm { needs_click: true, .. } => notify(&app, scheduled, "Needs you".into()),
             Event::Finished { status, summary, .. } => notify(
@@ -735,6 +742,12 @@ fn talk_and_pill(app: &AppHandle, e: &Event) {
         }
         Event::ConfirmResolved { .. } => hide_pill_ctl(app),
         Event::AskUser { question } => speak(question),
+        Event::WatchFired { app: name, line, .. } => {
+            use mm_core::speech::SpeakReplies;
+            if matches!(cfg.speak_replies, SpeakReplies::Always) || (cfg.speak_replies == SpeakReplies::WhenAsked && st.by_voice.load(Ordering::SeqCst)) {
+                st.speaker.speak(&format!("{name}: {}", one_sentence(line)), &cfg.speech_voice, cfg.speech_rate);
+            }
+        }
         Event::Finished { status, summary, .. } => {
             hide_pill_ctl(app);
             use mm_core::events::RunStatus::*;
@@ -1485,6 +1498,8 @@ fn main() {
             tauri::async_runtime::spawn(async move { telegram.apply() });
 
             // Connectors and the schedule ticker.
+            // Watches run in the background; their events go through the same emitter as a run's.
+            rt.set_watch_emit(emitter(&handle, false));
             let rt2 = rt.clone();
             let h2 = handle.clone();
             tauri::async_runtime::spawn(async move {
@@ -1620,6 +1635,10 @@ fn main() {
             trust::reset_memory,
             trust::budget_status,
             trust::budget_continue,
+            watch::watch_start,
+            watch::watch_stop,
+            watch::watch_list,
+            watch::watch_apps,
             updates::update_status,
             updates::update_skip,
             updates::update_launched,

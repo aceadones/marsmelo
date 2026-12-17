@@ -338,6 +338,13 @@ const H={
   reset_memory:()=>3,
   budget_status:()=>{const cap=db.settings.daily_cap_usd||0,spent=window.__mockSpent!=null?window.__mockSpent:(/budget=over/.test(location.search)?cap*1.05:cap*0.62);const pct=cap?spent/cap*100:0;const lvl=pct>=100?100:pct>=80?80:pct>=50?50:0;return {cap_usd:cap,spent_usd:spent,percent:pct,level:lvl,paused:!!cap&&lvl>=100&&!window.__mockCont,continued:!!cap&&lvl>=100&&!!window.__mockCont};},
   budget_continue:()=>{window.__mockCont=true;return H.budget_status();},
+  // ---- watch (G8) ---- ?watch=1 starts with two watches; ?watch=full starts with three
+  watch_list:()=>{window.__watches=window.__watches||(/[?&]watch=full/.test(location.search)?[{id:1,app:'Safari',window_title:null,rule:'says "Done"',then_task:null,state:'watching',running_secs:130},{id:2,app:'Terminal',window_title:null,rule:'stops changing for 10 s',then_task:'Open Mail and draft a note to Sam',state:'hidden',running_secs:900},{id:3,app:'Transmit',window_title:null,rule:'reaches 100',then_task:null,state:'watching',running_secs:20}]:/[?&]watch=1/.test(location.search)?[{id:1,app:'Safari',window_title:null,rule:'says "Done"',then_task:null,state:'watching',running_secs:130},{id:2,app:'Terminal',window_title:null,rule:'stops changing for 10 s',then_task:'Open Mail and draft a note to Sam',state:'hidden',running_secs:900}]:[]);return window.__watches;},
+  watch_apps:()=>['Calendar','Figma','Finder','Mail','Notes','Safari','Slack','Spotify','Terminal','Transmit'],
+  watch_start:({app,condition,thenTask})=>{const l=H.watch_list();if(l.length>=3)throw 'You already have 3 watches running. Stop one first.';
+    const c=condition||{};const rule=c.kind==='contains'?'says "'+c.text+'"':c.kind==='reaches'?'reaches '+c.value:c.kind==='settles'?'stops changing for '+c.quiet_secs+' s':'changes';
+    const w={id:Date.now()%100000,app:app||'Safari',window_title:null,rule,then_task:thenTask||null,state:'watching',running_secs:0};l.push(w);mm({type:'watch_started',id:w.id,app:w.app,rule:w.rule});return w;},
+  watch_stop:({id})=>{const l=H.watch_list();const i=l.findIndex(w=>w.id===id);if(i<0)return false;l.splice(i,1);mm({type:'watch_stopped',id,reason:'stopped'});return true;},
   call_toggle:()=>null,call_mute:()=>{window.__cm=!window.__cm;emit('call',{type:'ui',active:true,minimized:!!window.__cmin,muted:window.__cm});return null;},
   call_minimize:()=>{window.__cmin=true;emit('call',{type:'ui',active:true,minimized:true,muted:!!window.__cm});return null;},
   call_expand:()=>{window.__cmin=false;emit('call',{type:'ui',active:true,minimized:false,muted:!!window.__cm});return null;},
@@ -409,6 +416,9 @@ if(/island\.html/.test(location.pathname)){
       case 'listening':emit('pill-listen',true);break;
       case 'call':emit('call',{type:'ui',active:true,minimized:false,muted:false});emit('call',{type:'status',status:'Listening',queued:0});{let n=0;setInterval(()=>{n++;emit('call',{type:'level',rms:Math.abs(Math.sin(n/2.3))*.7*(.4+Math.random()*.6)+.05});},66);}break;
       case 'queued':run();ttl();stepRun();emit('island',{type:'queued',count:2});break;
+      case 'watching':mm({type:'watch_started',id:1,app:'Safari',rule:'says "Done"'});break;
+      case 'watching2':mm({type:'watch_started',id:1,app:'Safari',rule:'says "Done"'});mm({type:'watch_started',id:2,app:'Terminal',rule:'stops changing for 10 s'});break;
+      case 'watchfired':mm({type:'watch_started',id:1,app:'Safari',rule:'says "Done"'});mm({type:'watch_fired',id:1,app:'Safari',line:'Done'});mm({type:'watch_stopped',id:1,reason:'fired'});break;
     }
   },250);
 }
