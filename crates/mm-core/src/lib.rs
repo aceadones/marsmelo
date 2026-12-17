@@ -430,15 +430,12 @@ impl Runtime {
 
     // ------------------------------------------------------------ secrets
 
-    /// The OpenRouter (or compatible) key: env var first, then the Keychain.
+    /// The OpenRouter (or compatible) key: env var first, then the system secret store (Keychain / Credential Manager).
     pub fn api_key(&self) -> Option<String> {
         if let Some(k) = &self.env_key {
             return Some(k.clone());
         }
-        security_framework::passwords::get_generic_password(KEYCHAIN_SERVICE, KEYCHAIN_OPENROUTER)
-            .ok()
-            .and_then(|b| String::from_utf8(b).ok())
-            .filter(|k| !k.trim().is_empty())
+        mm_sys::secrets::get_string(KEYCHAIN_SERVICE, KEYCHAIN_OPENROUTER).filter(|k| !k.trim().is_empty())
     }
 
     pub fn has_api_key(&self) -> bool {
@@ -447,10 +444,9 @@ impl Runtime {
 
     pub fn set_api_key(&self, key: Option<&str>) -> Result<()> {
         match key.map(str::trim).filter(|k| !k.is_empty()) {
-            Some(k) => security_framework::passwords::set_generic_password(KEYCHAIN_SERVICE, KEYCHAIN_OPENROUTER, k.as_bytes())
-                .map_err(|e| anyhow!("could not save the key in the Keychain: {e}")),
+            Some(k) => mm_sys::secrets::set(KEYCHAIN_SERVICE, KEYCHAIN_OPENROUTER, k.as_bytes()),
             None => {
-                let _ = security_framework::passwords::delete_generic_password(KEYCHAIN_SERVICE, KEYCHAIN_OPENROUTER);
+                mm_sys::secrets::delete(KEYCHAIN_SERVICE, KEYCHAIN_OPENROUTER);
                 Ok(())
             }
         }

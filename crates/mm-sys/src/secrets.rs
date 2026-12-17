@@ -1,0 +1,142 @@
+//! Secrets in the operating system's own store, never in a file of ours.
+//!
+//! A secret is a small blob found by `(service, account)`. macOS keeps it in the login
+//! Keychain; Windows keeps it in Credential Manager as a generic credential named
+//! `service/account`, readable only by the signed-in user.
+
+use anyhow::Result;
+
+/// The saved secret, or None when there is none (or the store refuses to give it).
+pub fn get(service: &str, account: &str) -> Option<Vec<u8>> {
+    imp::get(service, account)
+}
+
+/// Save (or replace) a secret.
+pub fn set(service: &str, account: &str, secret: &[u8]) -> Result<()> {
+    imp::set(service, account, secret)
+}
+
+/// Forget a secret. Not having one is not an error.
+pub fn delete(service: &str, account: &str) {
+    imp::delete(service, account)
+}
+
+/// The secret as text.
+pub fn get_string(service: &str, account: &str) -> Option<String> {
+    get(service, account).and_then(|b| String::from_utf8(b).ok())
+}
+
+/// What the Windows credential target for a secret is called ("Marsmelo/remote-pairing").
+/// Pure, so it is testable on every OS.
+pub fn target_name(service: &str, account: &str) -> String {
+    format!("{service}/{account}")
+}
+
+/// Windows Credential Manager refuses blobs over 2560 bytes (5 * 512).
+pub const WINDOWS_MAX_BLOB: usize = 2560;
+
+#[cfg(target_os = "macos")]
+mod imp {
+    use anyhow::{Result, anyhow};
+
+    pub fn get(service: &str, account: &str) -> Option<Vec<u8>> {
+        security_framework::passwords::get_generic_password(service, account).ok()
+    }
+
+    pub fn set(service: &str, account: &str, secret: &[u8]) -> Result<()> {
+        security_framework::passwords::set_generic_password(service, account, secret)
+            .map_err(|e| anyhow!("could not save it in the Keychain: {e}"))
+    }
+
+    pub fn delete(service: &str, account: &str) {
+        let _ = security_framework::passwords::delete_generic_password(service, account);
+    }
+}
+
+#[cfg(windows)]
+mod imp {
+    use super::{WINDOWS_MAX_BLOB, target_name};
+    use anyhow::{Result, anyhow, bail};
+    use windows::Win32::Security::Credentials::{
+        CRED_FLAGS, CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC, CREDENTIALW, CredDeleteW, CredFree, CredReadW, CredWriteW,
+    };
+    use windows::core::{PCWSTR, PWSTR};
+
+    fn wide(s: &str) -> Vec<u16> {
+        s.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    pub fn get(service: &str, account: &str) -> Option<Vec<u8>> {
+        let target = wide(&target_name(service, account));
+        let mut cred: *mut CREDENTIALW = std::ptr::null_mut();
+        unsafe {
+            CredReadW(PCWSTR(target.as_ptr()), CRED_TYPE_GENERIC, None, &mut cred).ok()?;
+            if cred.is_null() {
+                return None;
+            }
+            let c = &*cred;
+            let bytes = if c.CredentialBlob.is_null() || c.CredentialBlobSize == 0 {
+                Vec::new()
+            } else {
+                std::slice::from_raw_parts(c.CredentialBlob, c.CredentialBlobSize as usize).to_vec()
+            };
+            CredFree(cred as *const _);
+            Some(bytes)
+        }
+    }
+
+    pub fn set(service: &str, account: &str, secret: &[u8]) -> Result<()> {
+        if secret.len() > WINDOWS_MAX_BLOB {
+            bail!("that is too long for Windows Credential Manager ({} bytes, the limit is {WINDOWS_MAX_BLOB})", secret.len());
+        }
+        let mut target = wide(&target_name(service, account));
+        let mut user = wide(account);
+        let mut blob = secret.to_vec();
+        let cred = CREDENTIALW {
+            Flags: CRED_FLAGS(0),
+            Type: CRED_TYPE_GENERIC,
+            TargetName: PWSTR(target.as_mut_ptr()),
+            CredentialBlobSize: blob.len() as u32,
+            CredentialBlob: blob.as_mut_ptr(),
+            Persist: CRED_PERSIST_LOCAL_MACHINE,
+            UserName: PWSTR(user.as_mut_ptr()),
+            ..Default::default()
+        };
+        unsafe { CredWriteW(&cred, 0) }.map_err(|e| anyhow!("could not save it in Windows Credential Manager: {e}"))
+    }
+
+    pub fn delete(service: &str, account: &str) {
+        let target = wide(&target_name(service, account));
+        let _ = unsafe { CredDeleteW(PCWSTR(target.as_ptr()), CRED_TYPE_GENERIC, None) };
+    }
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
+mod imp {
+    use anyhow::{Result, bail};
+
+    pub fn get(_: &str, _: &str) -> Option<Vec<u8>> {
+        None
+    }
+    pub fn set(_: &str, _: &str, _: &[u8]) -> Result<()> {
+        bail!("secret storage is only available on macOS and Windows")
+    }
+    pub fn delete(_: &str, _: &str) {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn target_names_are_stable() {
+        // Windows credentials saved by one build must be found by the next.
+        assert_eq!(target_name("Marsmelo", "remote-pairing"), "Marsmelo/remote-pairing");
+    }
+
+    #[test]
+    fn a_missing_secret_is_none() {
+        assert!(get("Marsmelo-test-nothing-here", "nobody").is_none());
+        delete("Marsmelo-test-nothing-here", "nobody"); // never panics
+    }
+}

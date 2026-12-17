@@ -71,12 +71,9 @@ impl Client {
 const SERVICE: &str = "Marsmelo";
 const ACCOUNT: &str = "telegram-bot-token";
 
-/// The bot token lives only in the macOS Keychain.
+/// The bot token lives only in the system secret store (Keychain on a Mac, Credential Manager on Windows).
 pub fn keychain_token() -> Option<String> {
-    security_framework::passwords::get_generic_password(SERVICE, ACCOUNT)
-        .ok()
-        .and_then(|b| String::from_utf8(b).ok())
-        .filter(|t| !t.trim().is_empty())
+    mm_sys::secrets::get_string(SERVICE, ACCOUNT).filter(|t| !t.trim().is_empty())
 }
 
 pub fn set_keychain_token(token: Option<&str>) -> Result<()> {
@@ -85,10 +82,10 @@ pub fn set_keychain_token(token: Option<&str>) -> Result<()> {
             if !t.contains(':') || t.contains(char::is_whitespace) {
                 bail!("That does not look like a bot token (it looks like 123456:ABC…). Copy it from @BotFather.");
             }
-            security_framework::passwords::set_generic_password(SERVICE, ACCOUNT, t.as_bytes()).map_err(|e| anyhow!("could not save the token in the Keychain: {e}"))
+            mm_sys::secrets::set(SERVICE, ACCOUNT, t.as_bytes())
         }
         None => {
-            let _ = security_framework::passwords::delete_generic_password(SERVICE, ACCOUNT);
+            mm_sys::secrets::delete(SERVICE, ACCOUNT);
             Ok(())
         }
     }
