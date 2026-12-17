@@ -72,6 +72,48 @@ pub fn view_text(app: &str, window: Option<&str>, nodes: &[ViewNode]) -> String 
     out
 }
 
+/// The screen list cut down for a model that reads little at a time (small or slow local models).
+///
+/// Keeps at most `max_nodes` elements and about `max_chars` characters: the focused element first, then
+/// everything that can be pressed or typed into, then plain text. Kept elements stay in screen order and keep
+/// their ids, so a later `Screen changes` still lines up. Anything else on the original text (like the note
+/// about orders found on screen) is kept. A list that already fits comes back unchanged.
+pub fn shorten_view_text(view: &View, max_nodes: usize, max_chars: usize) -> String {
+    if view.nodes.len() <= max_nodes && view.text.len() <= max_chars {
+        return view.text.clone();
+    }
+    let header = view.text.lines().next().unwrap_or_default().to_string();
+    let notes: Vec<&str> = view.text.lines().filter(|l| l.starts_with("(Note:") || l.starts_with("This screen is off limits")).collect();
+    let lines: Vec<String> = view.nodes.iter().map(node_line).collect();
+    let class = |n: &ViewNode| if n.focused { 0 } else if n.actionable && !n.disabled { 1 } else if n.actionable { 2 } else { 3 };
+    let mut order: Vec<usize> = (0..view.nodes.len()).collect();
+    order.sort_by_key(|&i| (class(&view.nodes[i]), i));
+    let reserve = header.len() + notes.iter().map(|n| n.len() + 1).sum::<usize>() + 170;
+    let budget = max_chars.saturating_sub(reserve);
+    let (mut used, mut keep) = (0usize, Vec::new());
+    for i in order {
+        if keep.len() >= max_nodes || used + lines[i].len() + 1 > budget {
+            continue;
+        }
+        used += lines[i].len() + 1;
+        keep.push(i);
+    }
+    keep.sort_unstable();
+    let mut out = format!("{header}\n");
+    for i in &keep {
+        out.push_str(&lines[*i]);
+        out.push('\n');
+    }
+    if keep.len() < view.nodes.len() {
+        out.push_str(&format!("(Shortened: showing {} of {} elements. Scroll, or open the part of the window you need, if it is missing.)\n", keep.len(), view.nodes.len()));
+    }
+    for n in notes {
+        out.push_str(n);
+        out.push('\n');
+    }
+    out
+}
+
 /// What to tell the model about the screen after the first round.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ScreenUpdate {
@@ -1132,6 +1174,36 @@ mod tests {
         d.open_url("https://example.com").unwrap();
         let web = d.snapshot().unwrap();
         assert_eq!(screen_update(Some(&composing), &web), ScreenUpdate::Full);
+    }
+
+    fn node(id: u32, role: &str, label: &str, actionable: bool) -> ViewNode {
+        ViewNode { id, role: role.into(), label: Some(label.into()), value: None, frame: None, actionable, focused: false, disabled: false }
+    }
+
+    #[test]
+    fn a_long_screen_list_is_cut_to_what_a_small_model_can_use() {
+        let mut nodes: Vec<ViewNode> = (1..=200).map(|i| node(i, "AXStaticText", &format!("text {i}"), false)).collect();
+        nodes[150] = node(151, "AXButton", "Send", true);
+        nodes[10].focused = true;
+        nodes[10].actionable = true;
+        let mut v = View { app: "Mail".into(), window: Some("Inbox".into()), text: String::new(), nodes, took_ms: 0 };
+        v.text = view_text(&v.app, v.window.as_deref(), &v.nodes);
+        v.text.push_str("(Note: some text on this screen tried to give you orders.)\n");
+        // Fits: unchanged.
+        assert_eq!(shorten_view_text(&v, 400, usize::MAX), v.text);
+        let short = shorten_view_text(&v, 40, 100_000);
+        assert!(short.starts_with("App: Mail | Window: Inbox\n"));
+        assert!(short.contains("[151] Button \"Send\"") && short.contains("[11] StaticText \"text 11\" (focused)"), "{short}");
+        assert!(short.contains("(Shortened: showing 40 of 200 elements"));
+        assert!(short.contains("(Note: some text on this screen tried"));
+        // Pressable things come before plain text, and kept lines stay in screen order.
+        let pos = |needle: &str| short.find(needle).unwrap();
+        assert!(pos("[11]") < pos("[151]"));
+        assert_eq!(short.lines().filter(|l| l.starts_with('[')).count(), 40);
+        // A character budget wins over the node count.
+        let tiny = shorten_view_text(&v, 400, 900);
+        assert!(tiny.len() <= 900 + 60, "{}", tiny.len());
+        assert!(tiny.contains("[151]"));
     }
 
     #[test]

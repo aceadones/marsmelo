@@ -520,6 +520,23 @@ function instantSection(s,ii){
     ${sug||row('No suggestions yet','When a request goes to the AI but turns out to be one simple action, it shows up here.','')}
     ${sc?`<div class="row col"><b>Your shortcuts</b></div>${sc}`:''}</div>`;
 }
+/* Settings -> Voice: where speech becomes text. The Mac's own dictation, or an OpenAI-compatible speech server. */
+function sttRows(s){
+  const server=s.stt_provider==='server';
+  let h=row('Speech to text','Who turns your voice into text for the mic button and push-to-talk. The Mac’s own dictation runs on this Mac. A speech server (whisper.cpp, faster-whisper, LM Studio, LocalAI) can do it instead.',seg('stt_provider',[['mac','Mac dictation'],['server','Speech server']],server?'server':'mac'));
+  if(!server)return h;
+  h+=row('Server address','Any server with <span class="mono">/v1/audio/transcriptions</span>. Not sent anywhere else.',`<input class="input mono" data-s="stt_base_url" value="${esc(s.stt_base_url||'')}" placeholder="http://127.0.0.1:8080/v1" style="width:260px" spellcheck="false" autocomplete="off">`);
+  h+=row('Model','The model name the server expects.',`<input class="input mono" data-s="stt_model" value="${esc(s.stt_model||'whisper-1')}" placeholder="whisper-1" style="width:260px" spellcheck="false" autocomplete="off">`);
+  h+=row('Check it','Sends one second of silence to the server.',`<div style="display:flex;gap:8px;align-items:center"><span class="dim" id="stt-res"></span><button class="btn sm" data-act="stt-test">Test</button></div>`);
+  h+=`<div class="row col" id="stt-presets"><div class="lbl"><b>Common servers</b><small>Click one to fill in its address. A filled dot means something is listening there.</small></div></div>`;
+  return h;
+}
+const STT_FALLBACK=[['LM Studio','http://127.0.0.1:1234/v1','whisper-1'],['whisper.cpp','http://127.0.0.1:8080/v1','whisper-1'],['faster-whisper (Speaches)','http://127.0.0.1:8000/v1','Systran/faster-whisper-small'],['LocalAI','http://127.0.0.1:8080/v1','whisper-1']];
+async function sttFind(){
+  const box=$('#stt-presets');if(!box)return;
+  const l=await inv('stt_find');const list=l===ERR?STT_FALLBACK.map(([name,base_url,model])=>({name,base_url,model,listening:false})):l;
+  box.insertAdjacentHTML('beforeend',`<div class="stt-list">${list.map(p=>`<button class="btn sm" data-act="stt-preset" data-url="${esc(p.base_url)}" data-model="${esc(p.model)}" title="${esc(p.how||'')}"><span class="dot ${p.listening?'ok':''}"></span> ${esc(p.name)}</button>`).join('')}</div>`);
+}
 async function pSettings(){
   await refreshState();await MMPerm.refresh(false);
   S.rm=await _inv('remote_status').catch(()=>null);
@@ -534,6 +551,7 @@ async function pSettings(){
   const vperm=(k,label,sub)=>{const v=MMPerm.state[k],ok=v==='authorized';return row(label,sub+(v==='restricted'?' This Mac restricts it.':''),`<span class="badge ${ok?'ok':'warn'}">${ok?'Granted':'Needed'}</span>${ok?'':`<button class="btn sm primary" data-act="perm-voice">${v==='notDetermined'||v==='unknown'?'Grant':'Try again'}</button>`}<button class="btn sm" data-act="perm-open" data-pane="${k}">Open Settings</button><button class="btn sm" data-act="perm-voice-check">Check again</button>`);};
   const agents=(st.agents||[]).map(a=>row(a.kind==='codex'?'Codex':'Claude Code',`${esc(a.path)}`,`<span class="badge">${esc(a.version||'')}</span><span class="badge ${a.signed_in?'ok':'warn'}">${a.signed_in?'Signed in':'Not signed in'}</span>`)).join('')||row('No agents found','Install Codex or Claude Code to let Marsmelo delegate coding work to them.','');
   return `<div class="page"><h1>Settings</h1><p class="sub">Changes save automatically.</p>
+  <h2>Local models</h2><div class="card pad cm lm" id="lm"></div>
   <h2>Model</h2><div class="card pad cm" id="cm"></div>
   <h2 class="sub-h">Manual setup</h2><div class="card rows">
     ${row('Provider','Where Marsmelo’s thinking comes from.',seg('provider',[['openrouter','OpenRouter'],['openai-compatible','Custom API'],['demo','Offline demo']],s.provider))}
@@ -585,6 +603,7 @@ async function pSettings(){
     ${row('Call shortcut','Press to start or end a hands-free call. Leave empty to turn it off.',`<input class="input mono" data-s="call_hotkey" value="${esc(s.call_hotkey||'')}" placeholder="Alt+Shift+C" style="width:150px">`)}
     ${row('Talk back during calls','Speak replies while on a call, even if “Speak replies” below is off.',sw('call_speak_replies',s.call_speak_replies!==false))}
     ${row('Send when I stop talking','Start the task as soon as push-to-talk finishes. Off means the words wait in the box for you.',sw('voice_auto_send',s.voice_auto_send!==false))}
+    ${sttRows(s)}
     ${row('Language','Speech language, like en-US or de-DE. Leave empty to use your Mac’s language.',`<input class="input mono" data-s="voice_locale" value="${esc(s.voice_locale||'')}" placeholder="System language" style="width:150px">`)}
     ${row('Push-to-talk shortcut','Hold to talk, let go to finish. Leave empty to turn it off.',`<input class="input mono" data-s="push_to_talk_hotkey" value="${esc(s.push_to_talk_hotkey||'')}" placeholder="Alt+Shift+Space" style="width:150px">`)}
     ${row('Speak replies','Short spoken answers with your Mac’s own voice. Nothing leaves your Mac. Esc or the talk shortcut silences it.',seg('speak_replies',[['off','Off'],['when_asked','When I use voice'],['always','Always']],s.speak_replies||'when_asked'))}
@@ -621,6 +640,8 @@ const cmCtx=()=>({raw:_inv,toast,settings:()=>S.settings,hasKey:()=>!!(S.st&&S.s
   saved:o=>{if(o&&o.settings)S.settings=o.settings;if(S.st&&o)S.st.has_key=!!o.has_key;updateFoot();if(S.page==='settings'){const y=view.scrollTop;renderMain().then(()=>{view.scrollTop=y;});}}});
 AFTER.settings=tok=>{
   const cm=$('#cm');if(cm)MMConnect.mount(cm,cmCtx());
+  const lm=$('#lm');if(lm&&window.MMLocal)MMLocal.mount(lm,cmCtx());
+  if(S.settings.stt_provider==='server')sttFind();
   MMPerm.paint();
   paintPhone(S.rm);
   if(S.hlChannel){S.hlChannel=false;const r=$('[data-seg="update_channel"]');const row=r&&r.closest('.row');
@@ -694,6 +715,9 @@ document.addEventListener('click',async e=>{
       await loadChats();renderNav();renderMain();break;}
     case 'send':doSend();break;
     case 'inst-save':case 'inst-dismiss':case 'inst-delete':{const cmd={'inst-save':'instant_save','inst-dismiss':'instant_dismiss','inst-delete':'instant_delete'}[a];const r=await inv(cmd,{id});if(r!==ERR){toast(a==='inst-save'?'Saved. It now runs instantly.':'Done');const y=view.scrollTop;await renderMain();view.scrollTop=y;}break;}
+    case 'stt-test':{const r=$('#stt-res');if(r)r.textContent='Testing…';const o=await inv('stt_test',{url:S.settings.stt_base_url||'',model:S.settings.stt_model||''});
+      if(r)r.textContent=o===ERR?'':`Works · ${o.ms} ms${o.local?' · on this Mac':' · not on this Mac'}`;if(o!==ERR)toast('Speech server works');break;}
+    case 'stt-preset':{S.settings.stt_base_url=el.dataset.url;S.settings.stt_model=el.dataset.model;queueSave();await flushSave();const y=view.scrollTop;await renderMain();view.scrollTop=y;break;}
     case 'speak-test':inv('speak_test',{voice:S.settings.speech_voice||'',rate:Number(S.settings.speech_rate)||1});break;
     case 'mic':inv('speak_stop');if(V.active)V.toggle();else MMPerm.gate().then(ok=>{if(ok)V.toggle();});break;
     case 'call':MMCall.toggle();break;
@@ -791,9 +815,9 @@ document.addEventListener('input',e=>{
 document.addEventListener('click',e=>{
   const b=e.target.closest('.seg button');if(!b)return;
   const k=b.parentNode.dataset.seg;if(k==='update_channel'){setChannel(b.dataset.v);return;}
-  setSetting(k,b.dataset.v,k==='provider'||k==='theme'?true:false);
+  setSetting(k,b.dataset.v,k==='provider'||k==='theme'||k==='stt_provider'?true:false);
   if(k==='action_speed'){const c={deliberate:5,balanced:3,fast:2}[b.dataset.v];S.settings.confirm_seconds=c;const r=document.querySelector('[data-s=confirm_seconds]'),o=$('#cs-v');if(r)r.value=c;if(o)o.textContent=c+'s';}
-  if(k!=='provider'&&k!=='theme')$$('button',b.parentNode).forEach(x=>x.classList.toggle('on',x===b));
+  if(k!=='provider'&&k!=='theme'&&k!=='stt_provider')$$('button',b.parentNode).forEach(x=>x.classList.toggle('on',x===b));
 });
 document.addEventListener('keydown',e=>{
   const mod=e.metaKey||e.ctrlKey;

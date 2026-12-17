@@ -23,6 +23,7 @@ pub mod privacy;
 pub mod prompt;
 pub mod rules;
 pub mod speech;
+pub mod stt;
 pub mod skills;
 pub mod timeline;
 pub mod tools;
@@ -161,6 +162,13 @@ pub struct Settings {
     /// Start acting while the person is still talking: safe instant steps run as soon as the words
     /// are clear, and the screen is read ahead for longer tasks.
     pub early_start: bool,
+    /// Who turns speech into text for the mic button and push-to-talk: "mac" (the Mac's own on-device
+    /// dictation, the default) or "server" (an OpenAI-compatible `/v1/audio/transcriptions` endpoint).
+    pub stt_provider: String,
+    /// Base address of that endpoint, e.g. `http://127.0.0.1:8080/v1`.
+    pub stt_base_url: String,
+    /// Model name the server should use, e.g. `whisper-1`.
+    pub stt_model: String,
 }
 
 impl Settings {
@@ -171,6 +179,16 @@ impl Settings {
         self.provider_name = provider_name.into();
         self.base_url = base_url.trim_end_matches('/').into();
         self.brain_model = model.into();
+    }
+
+    /// How much to ask of the model in use: cloud models get everything, small models on this Mac get
+    /// a shorter screen list and fewer tools (see [`mm_models::local::profile_for`]).
+    pub fn model_profile(&self, model: &str) -> mm_models::local::Profile {
+        if self.provider == "openai-compatible" {
+            mm_models::local::profile_for(&self.base_url, model)
+        } else {
+            mm_models::local::profile_for(mm_models::OPENROUTER_BASE, model)
+        }
     }
 
     fn endpoint_label(&self) -> &str {
@@ -251,6 +269,9 @@ impl Default for Settings {
             daily_cap_usd: 0.0,
             away: false,
             early_start: true,
+            stt_provider: "mac".into(),
+            stt_base_url: String::new(),
+            stt_model: mm_models::transcribe::DEFAULT_MODEL.into(),
         }
     }
 }
@@ -462,11 +483,16 @@ impl Runtime {
         if s.provider == "demo" {
             return (Arc::new(MockBrain), "offline-demo".into());
         }
+        // Ollama and LM Studio on this Mac need no key, and the saved one (for a cloud service) is never sent to them.
+        if s.provider == "openai-compatible" && privacy::is_local_url(&s.base_url) && mm_models::connect::kind_for_url(&s.base_url).is_local() {
+            return (Arc::new(OpenAiCompat::new(&s.base_url, "", s.endpoint_label())), s.brain_model.clone());
+        }
         match self.api_key() {
             Some(k) if s.provider == "openai-compatible" => {
                 (Arc::new(OpenAiCompat::new(&s.base_url, k, s.endpoint_label())), s.brain_model.clone())
             }
             Some(k) => (Arc::new(OpenAiCompat::openrouter(k)), s.brain_model.clone()),
+            // Another server on this Mac (llama.cpp, LocalAI...) may or may not want a key.
             None if s.provider == "openai-compatible" && privacy::is_local_url(&s.base_url) => {
                 (Arc::new(OpenAiCompat::new(&s.base_url, "", s.endpoint_label())), s.brain_model.clone())
             }
@@ -674,6 +700,7 @@ impl Runtime {
         // Practice mode must not reach anything real: no connectors, no delegation.
         // Remote runs (phone, Telegram) never delegate; connectors only if the person allowed it.
         let can_delegate = !agents.is_empty() && model != "offline-demo" && !settings.practice && !origin.is_remote();
+        let profile = settings.model_profile(&model);
         let mut tool_specs = tools::builtin_tools(can_delegate);
         let connector_names = if !tools::connectors_allowed(origin, &settings) {
             vec![]
@@ -682,6 +709,10 @@ impl Runtime {
             tool_specs.extend(self.connectors.tool_specs().await);
             self.connectors.names().await
         };
+        // A small model on this Mac gets the core tools only: long tool lists make it pick the wrong one.
+        if profile.slim {
+            tool_specs = tools::slim_tools(tool_specs);
+        }
         let front_app = if settings.practice { Some("Mail".to_string()) } else { desktop::front_app_name() };
         let skill_files = skills::list(&skills::skills_dir(&self.data_dir));
         let picked: Vec<skills::SkillFile> = skills::pick(&skill_files, task, front_app.as_deref(), 2).into_iter().cloned().collect();
@@ -696,6 +727,7 @@ impl Runtime {
             can_delegate,
             practice: settings.practice,
             mode: settings.mode,
+            compact: profile.slim,
         });
         let system = format!("{system_base}{}", draw::prompt_note(intent));
 
@@ -961,6 +993,7 @@ mod tests {
                 can_delegate: false,
                 practice,
                 mode,
+                compact: false,
             })
         };
         assert!(note(false, Mode::Background).contains("Mode: Background"));

@@ -9,7 +9,12 @@ use mm_models::{Brain, ChatRequest, Message, OpenAiCompat};
 use serde_json::{Value, json};
 
 pub async fn locate(rt: &Runtime, desktop: &dyn Desktop, description: &str) -> Result<(f64, f64)> {
-    let key = rt.api_key().ok_or_else(|| anyhow!("finding things in screenshots needs an OpenRouter key"))?;
+    // A model running on this Mac can do it too: the screenshot never leaves the Mac.
+    let settings = rt.settings();
+    if settings.provider == "openai-compatible" && crate::privacy::is_local_url(&settings.base_url) {
+        return locate_local(rt, &settings, desktop, description).await;
+    }
+    let key = rt.api_key().ok_or_else(|| anyhow!("finding things in screenshots needs an OpenRouter key, or a vision model running on this Mac (Settings, Local models)"))?;
     let (data_url, rect, (pw, ph)) = desktop.screenshot()?;
     // A screenshot leaves the Mac here: log it, and refuse it when Local only is on.
     rt.guard_request("OpenRouter", "openrouter.ai", &rt.settings().locator_model, data_url.len(), &["text", "screenshot"])?;
@@ -38,7 +43,12 @@ pub async fn locate(rt: &Runtime, desktop: &dyn Desktop, description: &str) -> R
         no_reasoning: true,
     };
     let r = client.chat(req, &|_| {}).await?;
-    let (px, py) = parse_point(&r.text).ok_or_else(|| anyhow!("the grounding model gave no point ({})", r.text.trim()))?;
+    point_on_screen(&r.text, rect, (pw, ph))
+}
+
+/// Read a model's "(x,y)" answer and turn it into a point on the screen.
+fn point_on_screen(reply: &str, rect: mm_ax::Rect, (pw, ph): (u32, u32)) -> Result<(f64, f64)> {
+    let (px, py) = parse_point(reply).ok_or_else(|| anyhow!("the model gave no point ({})", reply.trim()))?;
     // Some models answer in 0..1000 space, others in image pixels.
     let (fx, fy) = if px <= 1.0 && py <= 1.0 {
         (px, py)
@@ -51,6 +61,39 @@ pub async fn locate(rt: &Runtime, desktop: &dyn Desktop, description: &str) -> R
         bail!("point outside the screenshot");
     }
     Ok((rect.x + fx * rect.w, rect.y + fy * rect.h))
+}
+
+/// Find something with the vision model that is already running on this Mac (Ollama, LM Studio...).
+async fn locate_local(rt: &Runtime, settings: &crate::Settings, desktop: &dyn Desktop, description: &str) -> Result<(f64, f64)> {
+    use mm_models::local::{Basis, ServerKind, inspect, pull_for};
+    let model = settings.brain_model.clone();
+    // Ask the server whether this model can see pictures, before sending one.
+    if let Ok(server) = inspect(ServerKind::Other, &settings.base_url).await
+        && let Some(m) = server.models.iter().find(|m| m.id == model)
+        && !m.vision
+        && m.basis == Basis::Server
+    {
+        let pull = pull_for(server.kind, mm_models::local::mac_ram_gb());
+        bail!(
+            "The model \"{model}\" cannot look at pictures, so it cannot find things that are not in the screen list. Pick a vision model in Settings, Local models, for example {} (run: {}).",
+            pull.model,
+            pull.command
+        );
+    }
+    let (data_url, rect, (pw, ph)) = desktop.screenshot()?;
+    let host = crate::rules::host_of(&settings.base_url).unwrap_or_default();
+    rt.guard_request(settings.endpoint_label(), &host, &model, data_url.len(), &["text", "screenshot"])?;
+    let client = OpenAiCompat::new(&settings.base_url, "", settings.endpoint_label());
+    let req = ChatRequest {
+        model,
+        messages: vec![Message::user_with_image(format!("Output only the click point for: {description}. Answer as (x,y) in pixels of this image."), data_url)],
+        tools: vec![],
+        max_tokens: 80,
+        temperature: 0.0,
+        no_reasoning: true,
+    };
+    let r = client.chat(req, &|_| {}).await?;
+    point_on_screen(&r.text, rect, (pw, ph))
 }
 
 /// Accepts {"box":{"x0","y0","x1","y1"}} / {"box":[x0,y0,x1,y1]} / {"x_min",...} / {"left","top","right","bottom"}.
@@ -88,6 +131,16 @@ pub fn parse_point(s: &str) -> Option<(f64, f64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_point_in_any_scale_lands_on_the_screen() {
+        let rect = mm_ax::Rect { x: 100.0, y: 50.0, w: 1000.0, h: 500.0 };
+        // Image pixels (2000 x 1000 screenshot of a 1000 x 500 pt window).
+        assert_eq!(point_on_screen("(1000, 500)", rect, (2000, 1000)).unwrap(), (600.0, 300.0));
+        // A 0..1000 answer for a smaller image.
+        assert_eq!(point_on_screen("(900, 100)", rect, (800, 600)).unwrap(), (1000.0, 100.0));
+        assert!(point_on_screen("no idea", rect, (2000, 1000)).is_err());
+    }
+
     #[test]
     fn boxes_and_points() {
         assert_eq!(parse_box(&json!({"box": {"x0": 0.1, "y0": 0.2, "x1": 0.3, "y1": 0.4}})), Some((0.1, 0.2, 0.3, 0.4)));

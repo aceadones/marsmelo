@@ -13,6 +13,8 @@ pub struct PromptParts<'a> {
     pub can_delegate: bool,
     pub practice: bool,
     pub mode: crate::Mode,
+    /// A small local model: shorter instructions, no ready-made bridge actions, loops or watches.
+    pub compact: bool,
 }
 
 pub fn system_prompt(p: &PromptParts) -> String {
@@ -45,9 +47,13 @@ Start your first reply with set_title: 2 to 4 words naming the task (\"Email to 
     if p.can_delegate {
         s.push_str("10. For coding, research or long multi-file work, use delegate instead of doing it in the UI.\n");
     }
-    s.push_str(&mm_bridge::prompt_section());
-    s.push_str("\nLoops: for repeated work call repeat{times or until, body_note}, do one pass, then repeat{next:true} (that is the end check). Max 200 passes, 15 minutes.\n");
-    s.push_str("\nWatching: to tell the person when something on screen is done, call watch{app, until: changes|settles|contains|reaches, text or number, then}. Marsmelo re-reads that window on this Mac every 2 seconds with no model calls, so never poll yourself.\n");
+    if p.compact {
+        s.push_str("\nOnly the tools you were given exist. If something is not in the screen list, say so with ask_user instead of guessing an id.\n");
+    } else {
+        s.push_str(&mm_bridge::prompt_section());
+        s.push_str("\nLoops: for repeated work call repeat{times or until, body_note}, do one pass, then repeat{next:true} (that is the end check). Max 200 passes, 15 minutes.\n");
+        s.push_str("\nWatching: to tell the person when something on screen is done, call watch{app, until: changes|settles|contains|reaches, text or number, then}. Marsmelo re-reads that window on this Mac every 2 seconds with no model calls, so never poll yourself.\n");
+    }
     s.push_str(&format!("\nNow: {now}.\n"));
     if p.practice {
         s.push_str("You are in practice mode: the screen is a pretend Mail window.\n");
@@ -112,10 +118,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn compact_prompt_is_shorter_and_drops_the_bridge() {
+        let mk = |compact| PromptParts { user_facts: &[], notes: &[], recipes: &[], skills: &[], custom_instructions: "", connector_names: &[], can_delegate: false, practice: false, mode: crate::Mode::Background, compact };
+        let (full, small) = (system_prompt(&mk(false)), system_prompt(&mk(true)));
+        assert!(small.len() + 800 < full.len(), "{} vs {}", small.len(), full.len());
+        assert!(full.contains("Loops:") && !small.contains("Loops:") && !small.contains("watch{"));
+        assert!(small.contains("Only the tools you were given exist") && small.contains("Rules:"));
+    }
+
+    #[test]
     fn picked_skills_appear_under_their_heading() {
         let mut sk = crate::skills::parse("---\nname: mail-flow\ndescription: Send mail\n---\n1. open Mail", "x").unwrap();
         sk.trusted = true;
-        let mut p = PromptParts { user_facts: &[], notes: &[], recipes: &[], skills: &[], custom_instructions: "", connector_names: &[], can_delegate: false, practice: false, mode: crate::Mode::Background };
+        let mut p = PromptParts { user_facts: &[], notes: &[], recipes: &[], skills: &[], custom_instructions: "", connector_names: &[], can_delegate: false, practice: false, mode: crate::Mode::Background, compact: false };
         assert!(!system_prompt(&p).contains("<skill"));
         let list = [sk];
         p.skills = &list;

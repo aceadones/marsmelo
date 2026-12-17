@@ -11,6 +11,8 @@
 //   --request-permissions   trigger the system prompts for microphone and speech recognition
 //                           (so Marsmelo shows in the Privacy lists), then print the same line.
 //                           S is one of notDetermined | denied | restricted | authorized.
+//   --record                speech-server mode: record the mic to a WAV file for the app to send to an
+//                           OpenAI-compatible /v1/audio/transcriptions server (see Record.swift).
 //   --continuous            call mode: listen until told to stop. Events (one JSON per line):
 //        {"type":"state","state":"starting|listening|muted|restarting|unavailable","detail":"..."}
 //        {"type":"partial","text":"...","gen":N}   live transcript of the segment in progress
@@ -440,6 +442,17 @@ Task {
     let locale = parseLocale()
     await ensureMicrophone()
     var backend: Backend?
+    if CommandLine.arguments.contains("--record") {
+        // The recording is transcribed elsewhere: no speech recogniser, no Speech Recognition permission.
+        let rec = RecordBackend()
+        do {
+            try await rec.start()
+            controller.attach(rec)
+        } catch {
+            fail("Could not start listening: \(error.localizedDescription)")
+        }
+        return
+    }
     if #available(macOS 26.0, *), let a = await AnalyzerBackend.make(locale: locale) {
         backend = a
     }

@@ -230,6 +230,60 @@ fn connect_save(st: State<'_, AppState>, app: AppHandle, key: Option<String>, op
     Ok(json!({"settings": s, "has_key": st.rt.has_api_key()}))
 }
 
+// ------------------------------------------------------------------ local models
+
+/// Look for Ollama and LM Studio (and `url`, if given) on this Mac: what runs, what is installed, what each
+/// model can do, and which one to use. Nothing leaves the Mac.
+#[tauri::command]
+async fn local_scan(st: State<'_, AppState>, url: Option<String>) -> R<Value> {
+    let extra: Vec<String> = url.into_iter().filter(|u| !u.trim().is_empty()).collect();
+    let ram = tauri::async_runtime::spawn_blocking(mm_models::local::mac_ram_gb).await.ok().flatten();
+    let scan = mm_models::local::scan(&extra, ram).await;
+    let s = st.rt.settings();
+    let mut v = serde_json::to_value(scan).map_err(err)?;
+    v["current"] = json!({
+        "provider": s.provider, "provider_name": s.provider_name, "base_url": s.base_url, "model": s.brain_model,
+        "local": mm_core::privacy::is_local_url(&s.base_url) && s.provider == "openai-compatible",
+        "local_only": s.local_only,
+    });
+    Ok(v)
+}
+
+/// "Use this": save a local model (no key). `local_only` (when given) also sets the Local only switch.
+#[tauri::command]
+fn local_use(st: State<'_, AppState>, app: AppHandle, label: String, api_url: String, model: String, local_only: Option<bool>) -> R<Value> {
+    if !mm_core::privacy::is_local_url(&api_url) {
+        return Err("That address is not on this Mac.".into());
+    }
+    let mut s = st.rt.settings();
+    s.apply_connection(false, &label, &api_url, &model);
+    if let Some(l) = local_only {
+        s.local_only = l;
+    }
+    st.rt.save_settings(&s).map_err(aerr)?;
+    let _ = app.emit("settings", &s);
+    Ok(json!({"settings": s, "has_key": st.rt.has_api_key()}))
+}
+
+/// The usual speech-to-text servers and whether something listens at their address.
+#[tauri::command]
+async fn stt_find() -> R<Value> {
+    serde_json::to_value(mm_models::transcribe::find_presets().await).map_err(err)
+}
+
+/// Send one second of silence to a speech server: proves the address, the model and the key work.
+#[tauri::command]
+async fn stt_test(st: State<'_, AppState>, url: String, model: Option<String>) -> R<Value> {
+    let mut s = st.rt.settings();
+    s.stt_base_url = url;
+    s.stt_model = model.filter(|m| !m.trim().is_empty()).unwrap_or(s.stt_model);
+    let t = s.transcriber("").map_err(aerr)?;
+    // Same privacy rules as a real recording (Local only refuses a server off this Mac).
+    st.rt.guard_speech(&s, mm_models::transcribe::silence_wav(1).len()).map_err(|e| mm_core::privacy::explain_speech(&e))?;
+    let r = t.test().await.map_err(aerr)?;
+    Ok(json!({"ms": r.ms, "text": r.text, "base_url": t.base_url(), "local": mm_core::privacy::is_local_url(t.base_url())}))
+}
+
 #[tauri::command]
 fn request_permissions() -> Value {
     json!(mm_core::desktop::request_permissions())
@@ -307,10 +361,14 @@ struct VoiceSession {
     child: Child,
     stdin: Option<ChildStdin>,
     target: String,
+    /// The recording goes to a speech server (Settings, Voice): finishing can take a while.
+    server: bool,
 }
 
 /// How long the sidecar gets to produce its final text after "stop".
 const VOICE_STOP_DEADLINE: Duration = Duration::from_secs(4);
+/// Same, when a speech server turns the recording into text (a long recording on a big model takes a while).
+const VOICE_SERVER_DEADLINE: Duration = Duration::from_secs(190);
 
 /// Where the sidecar lives: next to the app binary (bundled, and copied there by
 /// tauri-build in dev), else the source tree's binaries folder.
@@ -360,11 +418,18 @@ fn voice_start_inner(app: &AppHandle, locale: Option<String>, target: &str) -> R
         return Err("Already listening".into());
     }
     let path = sidecar_path()?;
-    let loc = locale
-        .filter(|l| !l.trim().is_empty())
-        .or_else(|| Some(st.rt.settings().voice_locale).filter(|l| !l.trim().is_empty()));
+    let cfg = st.rt.settings();
+    let loc = locale.filter(|l| !l.trim().is_empty()).or_else(|| Some(cfg.voice_locale.clone()).filter(|l| !l.trim().is_empty()));
+    // Speech server chosen in Settings: the helper only records, and Marsmelo sends the file.
+    let server = cfg.stt_uses_server();
+    if server && cfg.stt_base_url.trim().is_empty() {
+        return Err(mm_core::stt::NO_ADDRESS.into());
+    }
     let mut cmd = Command::new(path);
-    if let Some(l) = loc {
+    if server {
+        cmd.arg("--record");
+    }
+    if let Some(l) = loc.as_ref() {
         cmd.arg("--locale").arg(l.trim());
     }
     let mut child = cmd
@@ -376,11 +441,12 @@ fn voice_start_inner(app: &AppHandle, locale: Option<String>, target: &str) -> R
     let stdout = child.stdout.take().ok_or("no sidecar output")?;
     let stdin = child.stdin.take();
     let id = st.voice.next.fetch_add(1, Ordering::SeqCst) + 1;
-    *cur = Some(VoiceSession { id, child, stdin, target: target.to_string() });
+    *cur = Some(VoiceSession { id, child, stdin, target: target.to_string(), server });
     drop(cur);
 
     let app2 = app.clone();
     let target = target.to_string();
+    let loc = loc.unwrap_or_default();
     std::thread::spawn(move || {
         let mut terminal = false;
         // Early start: safe steps begin while the person is still holding the key.
@@ -398,6 +464,12 @@ fn voice_start_inner(app: &AppHandle, locale: Option<String>, target: &str) -> R
         }
         for line in BufReader::new(stdout).lines().map_while(Result::ok) {
             let Ok(mut v) = serde_json::from_str::<Value>(&line) else { continue };
+            // A finished recording goes to the speech server; its text (or its error) replaces the event.
+            if v["type"].as_str() == Some("recorded") {
+                // Tell the window to wait longer than its usual limit.
+                voice_emit(&app2, &target, id, json!({"type": "busy", "ms": 190_000, "text": "Transcribing…"}));
+                v = voice_transcribe(&app2, v["path"].as_str().unwrap_or(""), &loc);
+            }
             if matches!(v["type"].as_str(), Some("final") | Some("error")) {
                 terminal = true;
             }
@@ -436,6 +508,19 @@ fn voice_start_inner(app: &AppHandle, locale: Option<String>, target: &str) -> R
     Ok(id)
 }
 
+/// Send a recording (a WAV file the helper wrote) to the speech server and turn the answer into a
+/// "final" or "error" voice event. The file is deleted afterwards.
+fn voice_transcribe(app: &AppHandle, path: &str, locale: &str) -> Value {
+    let rt = app.state::<AppState>().rt.clone();
+    let wav = std::fs::read(path);
+    let _ = std::fs::remove_file(path);
+    let Ok(wav) = wav else { return json!({"type": "error", "message": "Could not read the recording."}) };
+    match tauri::async_runtime::block_on(rt.transcribe_wav(&wav, locale)) {
+        Ok(text) => json!({"type": "final", "text": text}),
+        Err(e) => json!({"type": "error", "message": mm_core::privacy::explain_speech(&e)}),
+    }
+}
+
 /// Send a command to the running session. `session` (when given) must match, so a
 /// late Stop from an old owner never ends someone else's recording.
 fn voice_send(app: &AppHandle, session: Option<u64>, cmd: &str, take: bool) -> bool {
@@ -446,6 +531,7 @@ fn voice_send(app: &AppHandle, session: Option<u64>, cmd: &str, take: bool) -> b
         return false;
     }
     let id = s.id;
+    let deadline = if s.server { VOICE_SERVER_DEADLINE } else { VOICE_STOP_DEADLINE };
     if let Some(i) = s.stdin.as_mut() {
         let _ = i.write_all(format!("{cmd}\n").as_bytes());
         let _ = i.flush();
@@ -464,7 +550,7 @@ fn voice_send(app: &AppHandle, session: Option<u64>, cmd: &str, take: bool) -> b
         // The sidecar must answer soon; if it stalls, kill it and say so.
         let app2 = app.clone();
         std::thread::spawn(move || {
-            std::thread::sleep(VOICE_STOP_DEADLINE);
+            std::thread::sleep(deadline);
             let st = app2.state::<AppState>();
             let stuck = st.voice.cur.lock().ok().and_then(|mut cur| if cur.as_ref().map(|s| s.id) == Some(id) { cur.take() } else { None });
             if let Some(mut s) = stuck {
@@ -1550,6 +1636,10 @@ fn main() {
             connect_detect,
             connect_speed,
             connect_save,
+            local_scan,
+            local_use,
+            stt_find,
+            stt_test,
             request_permissions,
             reset_permissions,
             open_privacy,
