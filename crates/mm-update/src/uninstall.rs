@@ -10,16 +10,18 @@ pub struct Plan {
 }
 
 fn home() -> PathBuf {
-    std::env::var("HOME").map(PathBuf::from).unwrap_or_else(|_| PathBuf::from("/tmp"))
+    std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")).map(PathBuf::from).unwrap_or_else(|_| PathBuf::from("/tmp"))
 }
 
 /// Find what is installed. `data` is only listed when `purge` is true.
 pub fn plan(data_dir: &Path, purge: bool) -> Plan {
-    let apps = [PathBuf::from("/Applications/Marsmelo.app"), home().join("Applications/Marsmelo.app")]
-        .into_iter()
-        .filter(|p| p.exists())
-        .collect();
-    let cli = home().join(".local/bin/marsmelo");
+    // On Windows the app is removed with the uninstaller (Settings > Apps), not by deleting its folder.
+    let apps = if cfg!(windows) {
+        vec![]
+    } else {
+        [PathBuf::from("/Applications/Marsmelo.app"), home().join("Applications/Marsmelo.app")].into_iter().filter(|p| p.exists()).collect()
+    };
+    let cli = if cfg!(windows) { home().join("AppData/Local/Marsmelo/bin/marsmelo.exe") } else { home().join(".local/bin/marsmelo") };
     Plan {
         apps,
         cli: cli.exists().then_some(cli),

@@ -116,7 +116,7 @@ pub async fn update(args: &[String], rt: &Runtime, data: &Path) -> Result<()> {
     let app = install::default_app_path();
     if !app.exists() {
         bail!(
-            "No Marsmelo.app found at {}. Install it first:\n  curl -fsSL <site>/install.sh | sh",
+            "No Marsmelo found at {}. Install it first:\n  curl -fsSL <site>/install.sh | sh  (Mac)\n  irm <site>/install.ps1 | iex  (Windows)",
             app.display()
         );
     }
@@ -161,7 +161,11 @@ pub async fn update(args: &[String], rt: &Runtime, data: &Path) -> Result<()> {
         Some(Some(why)) => println!("  (The marsmelo command was left as it was: {why})"),
         None => {}
     }
-    println!("  Quit and reopen Marsmelo to use it. Something wrong? `marsmelo update --rollback` goes back.");
+    if cfg!(windows) {
+        println!("  The installer is running and will reopen Marsmelo when it finishes.");
+    } else {
+        println!("  Quit and reopen Marsmelo to use it. Something wrong? `marsmelo update --rollback` goes back.");
+    }
     Ok(())
 }
 
@@ -188,11 +192,20 @@ pub fn uninstall(args: &[String], data: &Path) -> Result<()> {
         println!("Left everything as it was.");
         return Ok(());
     }
-    let _ = std::process::Command::new("/usr/bin/osascript").args(["-e", "tell application \"Marsmelo\" to quit"]).output();
+    if cfg!(windows) {
+        let _ = std::process::Command::new("taskkill").args(["/IM", "marsmelo-app.exe", "/F"]).output();
+    } else {
+        let _ = std::process::Command::new("/usr/bin/osascript").args(["-e", "tell application \"Marsmelo\" to quit"]).output();
+    }
     for line in uninstall::run(&plan)? {
         println!("✓ {line}");
     }
-    println!("Permissions: remove Marsmelo in System Settings > Privacy & Security (Accessibility, Screen Recording, Microphone).");
-    println!("API keys live in the macOS Keychain (Keychain Access, search \"marsmelo\").");
+    if cfg!(windows) {
+        println!("To remove the app itself, use Settings > Apps > Installed apps > Marsmelo.");
+        println!("API keys live in Windows Credential Manager (search \"Marsmelo\" under Windows Credentials).");
+    } else {
+        println!("Permissions: remove Marsmelo in System Settings > Privacy & Security (Accessibility, Screen Recording, Microphone).");
+        println!("API keys live in the macOS Keychain (Keychain Access, search \"marsmelo\").");
+    }
     Ok(())
 }

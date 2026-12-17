@@ -31,7 +31,7 @@ pub mod undo;
 pub mod watch;
 
 use agent::{Agent, Emit, Inbox};
-use anyhow::{Result, anyhow, bail};
+use anyhow::{Result, bail};
 use connectors::Connectors;
 use desktop::{Desktop, MacDesktop, PracticeDesktop};
 use events::{Control, Event, RunStatus};
