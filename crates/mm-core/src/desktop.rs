@@ -306,6 +306,15 @@ pub trait Desktop: Send + Sync {
     fn front_context(&self) -> crate::rules::FrontContext {
         Default::default()
     }
+    /// Can this desktop describe elements and the front app? When it can, the gate treats "could not
+    /// tell" as a reason to stop or ask, never as "fine". Pretend desktops return false.
+    fn can_inspect(&self) -> bool {
+        false
+    }
+    /// The address of the front tab of a named browser (for a `bridge` call that names it).
+    fn browser_url_of(&self, _app_name: &str, _bundle: &str) -> Option<String> {
+        None
+    }
     /// Kind of element `id` on the last screen (secure fields, password roles).
     fn element_info(&self, _id: u32) -> Option<mm_ax::ElementInfo> {
         None
@@ -688,6 +697,7 @@ impl Desktop for MacDesktop {
     }
 
     fn open_url(&self, url: &str) -> Result<()> {
+        crate::rules::open_url_scheme_ok(url).map_err(|e| anyhow!(e))?;
         mm_input::open_url(url)?;
         // The default browser takes it: follow whichever app is in front next.
         *self.target.lock().unwrap() = None;
@@ -720,7 +730,15 @@ impl Desktop for MacDesktop {
             crate::webctx::browser_url(pid, &target_proc.name, b)
         });
         let also_front = focused.filter(|p| Some(*p) != target && *p != own_pid()).map(proc_info);
-        crate::rules::FrontContext { target: target_proc, url, also_front }
+        crate::rules::FrontContext { target: target_proc, url, also_front, bridge_url: None }
+    }
+
+    fn can_inspect(&self) -> bool {
+        true
+    }
+
+    fn browser_url_of(&self, app_name: &str, bundle: &str) -> Option<String> {
+        crate::webctx::applescript_url(app_name, bundle)
     }
 
     fn element_info(&self, id: u32) -> Option<mm_ax::ElementInfo> {
@@ -1010,6 +1028,7 @@ impl Desktop for PracticeDesktop {
             target: crate::rules::ProcInfo { name: name.into(), bundle_id: Some(bundle.into()), window: None },
             url: s.url.clone(),
             also_front: None,
+            bridge_url: None,
         }
     }
 

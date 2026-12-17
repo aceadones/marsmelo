@@ -446,21 +446,21 @@ impl MarsmeloTools {
         };
 
         // The one gate: the rules, password fields, permission dialogs.
-        let mut ask: Option<(String, String)> = None;
+        let mut ask: Option<(String, String, bool)> = None;
         match crate::rules::gate(&d, self.rt.app_rules(), a.tool, &a.args, a.id).await {
             crate::rules::Verdict::Allow => {}
             crate::rules::Verdict::Block { reason, code } => {
                 return failed("blocked", json!({"reason": reason, "code": code, "note": "Do not look for another way around this; tell the person what you need them to do."}));
             }
-            crate::rules::Verdict::Ask { reason, key } => {
-                if !self.sess.gate_ok.lock().unwrap().contains(&key) {
-                    ask = Some((format!("{reason}. Allow this task to work there?"), key));
+            crate::rules::Verdict::Ask { reason, key, once } => {
+                if once || !self.sess.gate_ok.lock().unwrap().contains(&key) {
+                    ask = Some((if once { reason } else { format!("{reason}. Allow this task to work there?") }, key, once));
                 }
             }
         }
         // The risky-word check: send, delete, pay, post, ...
         let risky = tools::risk(a.tool, &a.args, label.as_deref());
-        if let Some(reason) = risky.clone().or_else(|| ask.as_ref().map(|(r, _)| r.clone())) {
+        if let Some(reason) = risky.clone().or_else(|| ask.as_ref().map(|(r, _, _)| r.clone())) {
             let req = ConfirmRequest {
                 id: self.sess.confirm_ids.fetch_add(1, Ordering::SeqCst),
                 action: crate::pill::confirm_action(&reason),
@@ -477,7 +477,7 @@ impl MarsmeloTools {
             *self.sess.waiting.lock().unwrap() = None;
             match decision {
                 Confirmation::Approved => {
-                    if let Some((_, key)) = ask {
+                    if let Some((_, key, false)) = ask {
                         self.sess.gate_ok.lock().unwrap().insert(key);
                     }
                 }

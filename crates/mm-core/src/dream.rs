@@ -191,7 +191,7 @@ impl Runtime {
     pub async fn dream_now(self: &Arc<Self>, emit: Emit) -> Result<DreamLog> {
         // The run slot is held for the whole pass: no task or second tidy can overlap it.
         let _slot = self.try_reserve().map_err(|_| anyhow!("Marsmelo is busy (a task or a tidy is running); try again when it finishes"))?;
-        let (brain, model) = self.brain(&self.settings());
+        let (brain, model) = self.audited_brain(&self.settings(), None);
         if model == "offline-demo" {
             bail!("Tidying needs a model: add a key in Settings");
         }
@@ -216,7 +216,7 @@ impl Runtime {
         if now.checked_sub(last_done.max(last("dream_last_try"))).map(|d| d < every_secs).unwrap_or(true) {
             return Ok(None);
         }
-        let (brain, model) = self.brain(&s);
+        let (brain, model) = self.audited_brain(&s, None);
         if model == "offline-demo" {
             return Ok(None);
         }

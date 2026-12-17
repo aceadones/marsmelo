@@ -140,11 +140,11 @@ impl Runtime {
                         summary = reason;
                         break;
                     }
-                    crate::rules::Verdict::Ask { reason, key } => {
-                        if !ok_keys.contains(&key) {
+                    crate::rules::Verdict::Ask { reason, key, once } => {
+                        if once || !ok_keys.contains(&key) {
                             let secs = settings.confirm_seconds.max(1);
                             let cid = 100 + index;
-                            emit(Event::Confirm { id: cid, reason: format!("{reason}. Allow this?"), seconds: secs, needs_click: settings.always_ask, action: "Going ahead".into() });
+                            emit(Event::Confirm { id: cid, reason: if once { reason } else { format!("{reason}. Allow this?") }, seconds: secs, needs_click: settings.always_ask, action: "Going ahead".into() });
                             let go = inbox.countdown(cid, secs, settings.always_ask).await;
                             emit(Event::ConfirmResolved { id: cid, approved: go });
                             if !go {
@@ -153,7 +153,9 @@ impl Runtime {
                                 summary = "Cancelled.".into();
                                 break;
                             }
-                            ok_keys.insert(key);
+                            if !once {
+                                ok_keys.insert(key);
+                            }
                         }
                     }
                 }
@@ -213,8 +215,8 @@ fn run_action(d: &dyn Desktop, a: &Action) -> Result<()> {
         Action::Type { text } => d.type_text(text),
         Action::Scroll { dx, dy } => d.scroll(*dx, *dy),
         Action::OpenApp { name, bundle } => d.system("open_app", if mac { bundle.as_deref().unwrap_or(name) } else { name }),
-        Action::OpenUrl { url, app: None } => d.system("open_url", url),
-        Action::OpenUrl { url, app: Some(app) } => d.system("open_url_in", &format!("{app}\n{url}")),
+        Action::OpenUrl { url, app: None } => crate::rules::open_url_scheme_ok(url).map_err(|e| anyhow!(e)).and_then(|_| d.system("open_url", url)),
+        Action::OpenUrl { url, app: Some(app) } => crate::rules::open_url_scheme_ok(url).map_err(|e| anyhow!(e)).and_then(|_| d.system("open_url_in", &format!("{app}\n{url}"))),
         Action::QuitApp { name, bundle } => d.system("quit_app", if mac { bundle.as_deref().unwrap_or(name) } else { name }),
         Action::HideApp { name, bundle } => d.system("hide_app", if mac { bundle.as_deref().unwrap_or(name) } else { name }),
         Action::Media { key } => d.system("media", key.name()),
@@ -228,9 +230,10 @@ pub(crate) fn mac_system(op: &str, arg: &str) -> Result<()> {
     use mm_input::system as sys;
     match op {
         "open_app" => mm_input::open_app(arg),
-        "open_url" => mm_input::open_url(arg),
+        "open_url" => crate::rules::open_url_scheme_ok(arg).map_err(|e| anyhow!(e)).and_then(|_| mm_input::open_url(arg)),
         "open_url_in" => {
             let (app, url) = arg.split_once('\n').ok_or_else(|| anyhow!("bad open_url_in"))?;
+            crate::rules::open_url_scheme_ok(url).map_err(|e| anyhow!(e))?;
             sys::open_url_in(app, url)
         }
         "quit_app" => sys::quit_app(arg),

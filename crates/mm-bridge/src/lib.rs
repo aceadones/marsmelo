@@ -20,6 +20,15 @@ pub mod runner;
 use serde_json::Value;
 use std::fmt;
 
+/// Words that make a button, link or menu item need a pause before it is pressed. One list for
+/// the agent's press/click checks and the menu_click bridge, so they cannot drift apart.
+pub const RISKY_WORDS: &[&str] = &[
+    "send", "delete", "remove", "erase", "trash", "buy", "purchase", "pay", "checkout", "check out", "order",
+    "post", "publish", "tweet", "submit", "transfer", "confirm", "sign out", "log out", "unsubscribe",
+    "empty", "format", "uninstall", "reply all", "forward", "share", "book", "subscribe", "accept",
+    "wire", "withdraw", "authorize", "approve", "grant",
+];
+
 pub use catalogue::{catalogue, prompt_section};
 pub use runner::{OsaRunner, Runner};
 
