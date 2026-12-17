@@ -3,7 +3,12 @@ const vm = require('vm'), fs = require('fs'), assert = require('assert');
 const src = fs.readFileSync(process.argv[2], 'utf8');
 const window = { __TAURI__: { core: { invoke: () => Promise.reject('no backend') }, event: { listen: () => {} } } };
 const document = { readyState: 'complete', querySelector: () => null, addEventListener() {}, createElement: () => ({}) };
-vm.runInNewContext(src, { window, document, setTimeout, console });
+// The app loads the shared escape helper (esc.js) before update.js; do the same here.
+const escSrc = fs.readFileSync(require('path').join(__dirname, '../../../app/ui/esc.js'), 'utf8');
+const ctx = vm.createContext({ window, document, setTimeout, console });
+vm.runInContext(escSrc, ctx);
+ctx.MMEsc = window.MMEsc; // in a browser window.MMEsc is a global; here the context is not the window
+vm.runInContext(src, ctx);
 const md = window.MMUpdate.renderMarkdown;
 
 const evil = md('<img src=x onerror=alert(1)>\n<script>alert(2)</script>\n[click](javascript:alert(3))\n**<b onclick=x>hi</b>**');

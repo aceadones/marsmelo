@@ -24,7 +24,7 @@ function toast(msg,err){
    (they show their text), and nothing is ever passed to innerHTML unescaped. */
 function inline(s){
   s=esc(s);
-  s=s.replace(/`([^`]+)`/g,'<code>$1</code>');
+  s=s.replace(/(?:`|&#96;)((?:(?!&#96;|`).)+?)(?:`|&#96;)/g,'<code>$1</code>'); /* esc() turns a backtick into &#96;, so match both */
   s=s.replace(/\*\*([^*]+)\*\*/g,'<b>$1</b>');
   s=s.replace(/\[([^\]]+)\]\((?:[^()]|\([^)]*\))*\)/g,'<span class="md-link">$1</span>');
   s=s.replace(/(^|[\s(])https?:\/\/[^\s<)]+/g,'$1<span class="md-link">link</span>');

@@ -549,26 +549,37 @@ pub fn action_from_call(tool: &str, args: &Value) -> Option<Action> {
 /// Call from ordinary threads (the sidecar reader, the call tick loop), not from inside the async runtime.
 pub struct EarlyDriver {
     rt: Arc<Runtime>,
-    emit: Emit,
     handle: tokio::runtime::Handle,
     clock0: Instant,
     eng: Mutex<EarlyEngine>,
-    /// Early steps run one after the other.
-    chain: Arc<tokio::sync::Mutex<()>>,
+    /// Early steps run one after the other, in the order they were sent: one worker reads this queue.
+    steps: tokio::sync::mpsc::UnboundedSender<(Cmd, String, Instant)>,
     pending: Arc<AtomicUsize>,
     apps: Mutex<Option<Arc<mm_instant::apps::AppIndex>>>,
 }
 
 impl EarlyDriver {
     pub fn new(rt: Arc<Runtime>, emit: Emit, handle: tokio::runtime::Handle) -> Arc<Self> {
+        // A queue and one worker, not one task per step: separate tasks can reach a lock in any
+        // order under load, which ran "scroll" before "open Spotify".
+        let (steps, mut queue) = tokio::sync::mpsc::unbounded_channel::<(Cmd, String, Instant)>();
+        let pending = Arc::new(AtomicUsize::new(0));
+        {
+            let (rt, emit, pending) = (rt.clone(), emit.clone(), pending.clone());
+            handle.spawn(async move {
+                while let Some((instant, text, t0)) = queue.recv().await {
+                    let _ = rt.run_early_step(instant, &text, t0, emit.clone()).await;
+                    pending.fetch_sub(1, Ordering::SeqCst);
+                }
+            });
+        }
         Arc::new(EarlyDriver {
             rt,
-            emit,
             handle,
             clock0: Instant::now(),
             eng: Mutex::new(EarlyEngine::new()),
-            chain: Arc::new(tokio::sync::Mutex::new(())),
-            pending: Arc::new(AtomicUsize::new(0)),
+            steps,
+            pending,
             apps: Mutex::new(None),
         })
     }
@@ -596,13 +607,10 @@ impl EarlyDriver {
         for o in outs {
             match o {
                 EarlyOut::Run { text, instant } => {
-                    let (rt, emit, chain, pending) = (self.rt.clone(), self.emit.clone(), self.chain.clone(), self.pending.clone());
-                    pending.fetch_add(1, Ordering::SeqCst);
-                    self.handle.spawn(async move {
-                        let _g = chain.lock().await;
-                        let _ = rt.run_early_step(instant, &text, t0, emit).await;
-                        pending.fetch_sub(1, Ordering::SeqCst);
-                    });
+                    self.pending.fetch_add(1, Ordering::SeqCst);
+                    if self.steps.send((instant, text, t0)).is_err() {
+                        self.pending.fetch_sub(1, Ordering::SeqCst);
+                    }
                 }
                 EarlyOut::Warm { .. } => {
                     let rt = self.rt.clone();
