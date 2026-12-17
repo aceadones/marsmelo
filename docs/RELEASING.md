@@ -136,3 +136,11 @@ Android refuses updates signed with a different key.
 The workflows have not been run, and no real GitHub release (stable or prerelease) has been read by the updater yet; the
 channel logic is tested against a local mock of the API only. Expect to fix small things on the first tag (runner Xcode
 version vs. the Swift sidecar's macOS 26 APIs, the Intel cross-build, Android build paths).
+
+## Windows
+
+`.github/workflows/release-windows.yml` runs on the same `v*` tag. It builds the NSIS installer,
+an MSI and the `marsmelo.exe` command on `windows-latest`, writes `SHA256SUMS-windows.txt`, waits
+for the release that `release.yml` creates, and uploads its files into it. It checks the tag
+against the version in `app/src-tauri/tauri.conf.json`, like the Mac job. The builds are unsigned;
+see `docs/WINDOWS.md`.
