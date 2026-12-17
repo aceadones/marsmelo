@@ -3,6 +3,7 @@
 use mm_core::budget;
 use mm_core::rules;
 use serde_json::{Value, json};
+#[cfg(not(windows))]
 use std::path::Path;
 use tauri::State;
 
@@ -37,7 +38,23 @@ pub fn rules_reset(st: State<'_, AppState>) -> R<()> {
     rules::reset(&st.rt.store).map_err(aerr)
 }
 
+/// Apps for the rules picker on Windows: the ones running now, by program file name (the same
+/// key the rules check). Windows keeps no tidy list with program names, so this is not every app.
+#[cfg(windows)]
+#[tauri::command]
+pub async fn installed_apps() -> R<Value> {
+    tokio::task::spawn_blocking(|| {
+        let mut found: Vec<(String, String)> = mm_input::system::running_apps().into_iter().map(|a| (a.name, a.bundle_id.unwrap_or_default())).filter(|(_, b)| !b.is_empty()).collect();
+        found.sort_by_key(|(n, _)| n.to_lowercase());
+        found.dedup_by(|a, b| a.1 == b.1);
+        json!(found.into_iter().map(|(name, bundle)| json!({"name": name, "bundle": bundle})).collect::<Vec<_>>())
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
 /// Apps installed on this Mac: (name, bundle id), read from each bundle's Info.plist.
+#[cfg(not(windows))]
 #[tauri::command]
 pub async fn installed_apps() -> R<Value> {
     tokio::task::spawn_blocking(|| {
@@ -62,6 +79,7 @@ pub async fn installed_apps() -> R<Value> {
     .map_err(|e| e.to_string())
 }
 
+#[cfg(not(windows))]
 fn app_info(app: &Path) -> Option<(String, String)> {
     let v = plist::Value::from_file(app.join("Contents/Info.plist")).ok()?;
     let d = v.as_dictionary()?;

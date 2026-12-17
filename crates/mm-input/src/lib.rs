@@ -151,6 +151,14 @@ pub fn open_path(path: &std::path::Path) -> Result<()> {
     platform::open_target(&path.to_string_lossy())
 }
 
+/// Open one of the operating system's own settings pages (`ms-settings:...`, Windows only).
+pub fn open_system_page(uri: &str) -> Result<()> {
+    if !uri.starts_with("ms-settings:") {
+        return Err(anyhow::anyhow!("only Windows settings pages can be opened this way"));
+    }
+    platform::open_target(uri)
+}
+
 pub fn open_url(url: &str) -> Result<()> {
     let ok = url.starts_with("http://") || url.starts_with("https://") || url.starts_with("mailto:");
     if !ok {

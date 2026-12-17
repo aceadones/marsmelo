@@ -254,6 +254,11 @@ fn open_privacy(pane: String) -> R<()> {
             }
         }
     }
+    // Windows has no per-app privacy gate for what Marsmelo does, except the microphone.
+    if cfg!(windows) {
+        let page = if matches!(pane.as_str(), "mic" | "speech") { "ms-settings:privacy-microphone" } else { "ms-settings:privacy" };
+        return mm_input::open_system_page(page).map_err(err);
+    }
     let anchor = match pane.as_str() {
         "screen" => "Privacy_ScreenCapture",
         "mic" => "Privacy_Microphone",
@@ -275,6 +280,9 @@ fn open_privacy(pane: String) -> R<()> {
 /// still says Needed" case that happens after the app is rebuilt or updated.
 #[tauri::command]
 fn reset_permissions() -> R<()> {
+    if cfg!(windows) {
+        return Ok(()); // nothing is remembered per app on Windows
+    }
     for svc in ["Accessibility", "ScreenCapture", "Microphone", "SpeechRecognition"] {
         let _ = std::process::Command::new("tccutil").args(["reset", svc, "app.marsmelo.desktop"]).status();
     }
@@ -283,7 +291,7 @@ fn reset_permissions() -> R<()> {
 
 #[tauri::command]
 fn reveal_data_dir(st: State<'_, AppState>) -> R<()> {
-    std::process::Command::new("open").arg(&st.rt.data_dir).spawn().map_err(err)?;
+    mm_input::open_path(&st.rt.data_dir).map_err(err)?;
     Ok(())
 }
 
@@ -325,6 +333,9 @@ fn sidecar_path() -> R<std::path::PathBuf> {
     let dev = std::path::PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/binaries/marsmelo-listen-aarch64-apple-darwin"));
     if dev.is_file() {
         return Ok(dev);
+    }
+    if cfg!(windows) {
+        return Err("Voice input is not available on Windows yet. Type your task instead.".into());
     }
     Err("Voice input is not installed. Run voice/build.sh and rebuild.".into())
 }
@@ -933,7 +944,7 @@ fn export_skill_file(st: State<'_, AppState>, id: i64) -> R<Value> {
 fn reveal_skills_dir(st: State<'_, AppState>) -> R<()> {
     let d = skills_dir(&st);
     std::fs::create_dir_all(&d).map_err(err)?;
-    std::process::Command::new("open").arg(d).spawn().map_err(err)?;
+    mm_input::open_path(&d).map_err(err)?;
     Ok(())
 }
 
@@ -1303,7 +1314,9 @@ fn build_windows(app: &AppHandle) -> tauri::Result<()> {
         .focusable(false)
         .accept_first_mouse(true)
         .position(0.0, 0.0)
-        .inner_size(w, h)
+        // One pixel short of the screen on Windows, so it is never taken for a full-screen app
+        // (which would hide the taskbar and pause games).
+        .inner_size(w, if cfg!(windows) { h - 1.0 } else { h })
         .visible(false)
         .build()
         .map(|w| {
@@ -1386,11 +1399,27 @@ fn mm_capture_size() -> (f64, f64) {
     mm_core::desktop::main_display_size().unwrap_or((1512.0, 982.0))
 }
 
+/// Windows: switch "Start with Windows" on or off.
+#[cfg(windows)]
+fn toggle_login(app: &AppHandle) {
+    use tauri_plugin_autostart::ManagerExt;
+    let al = app.autolaunch();
+    if al.is_enabled().unwrap_or(false) {
+        let _ = al.disable();
+    } else {
+        let _ = al.enable();
+    }
+}
+
 fn main() {
     let rt = Runtime::open(&std::env::var("MARSMELO_DATA").map(Into::into).unwrap_or_else(|_| default_data_dir()))
         .expect("could not open Marsmelo's data folder");
 
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    // Windows: lets the tray menu start Marsmelo at sign-in (a registry Run entry).
+    #[cfg(windows)]
+    let builder = builder.plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, None));
+    builder
         .plugin(tauri_plugin_notification::init())
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
@@ -1427,7 +1456,7 @@ fn main() {
             build_windows(&handle)?;
             reconcile_shortcuts(&handle, &rt.settings());
 
-            // Menu bar icon.
+            // Menu bar icon (the system tray on Windows).
             let open = MenuItem::with_id(app, "open", "Open Marsmelo", true, None::<&str>)?;
             let bar = MenuItem::with_id(app, "bar", "New task…", true, None::<&str>)?;
             let stop = MenuItem::with_id(app, "stop", "Stop current task", true, None::<&str>)?;
@@ -1439,6 +1468,13 @@ fn main() {
             let away_item = CheckMenuItem::with_id(app, "away", "Away mode", true, rt.settings().away, None::<&str>)?;
             let sep = PredefinedMenuItem::separator(app)?;
             let menu = Menu::with_items(app, &[&open, &bar, &stop, &upd, &sep, &bg_item, &vis_item, &away_item, &sep, &quit])?;
+            #[cfg(windows)]
+            {
+                use tauri_plugin_autostart::ManagerExt;
+                let on = app.autolaunch().is_enabled().unwrap_or(false);
+                let login = CheckMenuItem::with_id(app, "login", "Start with Windows", true, on, None::<&str>)?;
+                menu.insert(&login, 9)?;
+            }
             *app.state::<updates::TrayItem>().0.lock().unwrap() = Some(upd);
             // Keep the checkmarks in step with the mode, whoever changed it.
             {
@@ -1473,6 +1509,8 @@ fn main() {
                         let _ = timeline::set_away(st, app.clone(), on);
                     }
                     "update" => updates::on_tray(app),
+                    #[cfg(windows)]
+                    "login" => toggle_login(app),
                     "quit" => app.exit(0),
                     _ => {}
                 })
@@ -1648,6 +1686,7 @@ fn main() {
         .expect("error while building Marsmelo")
         .run(|app, event| {
             match event {
+                #[cfg(target_os = "macos")]
                 tauri::RunEvent::Reopen { .. } => show_main(app.clone()),
                 tauri::RunEvent::Exit => {
                     voice_kill(app);
