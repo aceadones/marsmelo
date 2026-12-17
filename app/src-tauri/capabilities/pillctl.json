@@ -1,0 +1,14 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "pillctl",
+  "description": "Countdown pill: Cancel and Now.",
+  "windows": [
+    "pillctl"
+  ],
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "allow-control",
+    "allow-speak-stop"
+  ]
+}

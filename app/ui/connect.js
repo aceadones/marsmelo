@@ -2,16 +2,16 @@
    Used by Settings → Model and by the onboarding step. Loaded before app.js; app.js calls MMConnect.mount(). */
 (()=>{
 'use strict';
-const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const esc=MMEsc.esc; /* shared helper: esc.js */
 const errText=e=>typeof e==='string'?e:(e&&e.message)||JSON.stringify(e);
 const nf=n=>{n=Number(n)||0;return n>=1e6?(n/1e6).toFixed(1).replace(/\.0$/,'')+'M':n>=1e3?Math.round(n/1e3)+'k':String(n);};
 /* Same rounding as the Rust side (fmt_usd): enough digits to be useful, no trailing zeros. */
 const usd=x=>{let s=x>=10?x.toFixed(0):x>=0.1?x.toFixed(2):x>=0.01?x.toFixed(3):x.toFixed(4);if(s.includes('.'))s=s.replace(/0+$/,'').replace(/\.$/,'');return s||'0';};
 const CHIPS=[
-  {id:'openrouter',name:'OpenRouter',star:true,sub:'One key, every model',ph:'sk-or-v1-…',hint:null,help:'Get a key at openrouter.ai/keys'},
+  {id:'openrouter',name:'OpenRouter',star:true,sub:'One key, every model',ph:'sk-or-v1-…',hint:'https://openrouter.ai/api/v1',help:'Get a key at openrouter.ai/keys'},
   {id:'deepseek',name:'DeepSeek',sub:'Direct, very cheap',ph:'sk-…',hint:'https://api.deepseek.com',help:'Get a key at platform.deepseek.com'},
   {id:'openai',name:'OpenAI',sub:'GPT mini models',ph:'sk-…',hint:'https://api.openai.com/v1',help:'Get a key at platform.openai.com/api-keys'},
-  {id:'gemini',name:'Gemini',sub:'Flash models',ph:'AIza…',hint:null,help:'Get a key at aistudio.google.com/apikey'},
+  {id:'gemini',name:'Gemini',sub:'Flash models',ph:'AIza…',hint:'https://generativelanguage.googleapis.com/v1beta/openai',help:'Get a key at aistudio.google.com/apikey'},
   {id:'local',name:'Ollama / local',sub:'No key, runs on this Mac',ph:'No key needed',hint:null,help:'Start Ollama or LM Studio first, then press Connect.',nokey:true},
   {id:'custom',name:'Custom',sub:'Any OpenAI-compatible URL',ph:'API key (if it needs one)',hint:null,help:'Paste the server address, for example https://my.host/v1',custom:true},
 ];

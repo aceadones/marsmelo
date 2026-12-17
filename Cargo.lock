@@ -2674,6 +2674,7 @@ dependencies = [
  "mm-mcp",
  "mm-models",
  "mm-remote",
+ "mm-sys",
  "mm-telegram",
  "mm-update",
  "objc2",

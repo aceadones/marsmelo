@@ -59,6 +59,8 @@ pub enum KeyUse {
     Key(String),
     /// A key is saved, but for another host.
     OtherHost { saved: String, wanted: String },
+    /// The address is plain `http://` somewhere other than this Mac: a key would travel in the clear.
+    Insecure { host: String },
 }
 
 impl KeyUse {
@@ -75,8 +77,16 @@ impl KeyUse {
             KeyUse::OtherHost { saved, wanted } => Some(format!(
                 "The saved key belongs to {saved}, not {wanted}. Paste the key for {wanted} to use it there."
             )),
+            KeyUse::Insecure { host } => Some(format!(
+                "The address for {host} starts with http://, so the key was not sent. Use an https:// address."
+            )),
             _ => None,
         }
+    }
+
+    /// True when the key may not be sent (another host, or no encryption).
+    pub fn is_blocked(&self) -> bool {
+        matches!(self, KeyUse::OtherHost { .. } | KeyUse::Insecure { .. })
     }
 }
 
@@ -84,6 +94,9 @@ impl KeyUse {
 pub fn decide(saved_host: Option<&str>, key: Option<String>, url: &str) -> KeyUse {
     let (Some(saved), Some(key)) = (saved_host, key) else { return KeyUse::NoKey };
     let wanted = key_host_for(url).unwrap_or_default();
+    if url.trim().to_ascii_lowercase().starts_with("http://") && !crate::privacy::is_local_url(url) {
+        return KeyUse::Insecure { host: wanted };
+    }
     if !wanted.is_empty() && wanted == saved { KeyUse::Key(key) } else { KeyUse::OtherHost { saved: saved.to_string(), wanted } }
 }
 
@@ -119,8 +132,8 @@ impl Runtime {
 
     /// The key for where the current settings send requests.
     pub fn api_key_for_settings(&self, s: &Settings) -> KeyUse {
-        let host = settings_key_host(s);
-        self.key_use(&host)
+        let target = if s.provider == "openai-compatible" { s.base_url.clone() } else { "openrouter.ai".to_string() };
+        self.key_use(&target)
     }
 
     /// Save (or forget) the key for `base_url`'s host.
@@ -185,6 +198,10 @@ mod tests {
         assert_eq!(decide(Some("api.deepseek.com"), k(), "https://api.deepseek.com"), KeyUse::Key("sk-secret".into()));
         assert_eq!(decide(None, k(), "https://openrouter.ai"), KeyUse::NoKey);
         assert_eq!(decide(Some("openrouter.ai"), None, "https://openrouter.ai"), KeyUse::NoKey);
+        // http off this Mac never carries the key, even to the right host.
+        assert!(matches!(decide(Some("my.host.example"), k(), "http://my.host.example/v1"), KeyUse::Insecure { .. }));
+        assert_eq!(decide(Some("my.host.example"), k(), "https://my.host.example/v1"), KeyUse::Key("sk-secret".into()));
+        assert_eq!(decide(Some("localhost"), k(), "http://localhost:8080/v1"), KeyUse::Key("sk-secret".into()));
         for other in [
             "https://api.openai.com/v1",
             "https://openrouter.ai.evil.com/api/v1",
@@ -218,6 +235,8 @@ mod tests {
         let t = u.explain().unwrap();
         assert!(t.contains("openrouter.ai") && t.contains("evil.example"));
         assert!(KeyUse::NoKey.explain().is_none() && KeyUse::Key("k".into()).explain().is_none());
+        assert!(u.is_blocked() && !KeyUse::NoKey.is_blocked());
+        assert!(KeyUse::Insecure { host: "h".into() }.explain().unwrap().contains("https://"));
         assert_eq!(KeyUse::Key("k".into()).key().as_deref(), Some("k"));
     }
 }

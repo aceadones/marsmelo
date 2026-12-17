@@ -1,7 +1,7 @@
 (()=>{
 const {invoke}=window.__TAURI__.core,{listen}=window.__TAURI__.event;
 const $=s=>document.querySelector(s);
-const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const esc=MMEsc.esc; /* shared helper: esc.js */
 const inp=$('#inp'),go=$('#go'),run=$('#run');
 const I={ok:'<svg class="i" viewBox="0 0 16 16"><path d="m3.5 8.5 3 3 6-7"/></svg>',x:'<svg class="i" viewBox="0 0 16 16"><path d="m4 4 8 8M12 4l-8 8"/></svg>',dash:'<svg class="i" viewBox="0 0 16 16"><path d="M4 8h8"/></svg>'};
 let st=null,lastEsc=0,theme='system',byVoice=false;

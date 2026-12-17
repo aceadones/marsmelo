@@ -31,9 +31,10 @@ pub fn timeline_export(st: State<'_, AppState>, id: i64) -> R<Value> {
     let md = st.rt.store.export_run_markdown(id).map_err(aerr)?;
     let task = st.rt.store.timeline_run(id).map_err(aerr)?.map(|r| r.run.task).unwrap_or_default();
     let dir = st.rt.data_dir.join("exports");
-    std::fs::create_dir_all(&dir).map_err(err)?;
+    mm_sys::fsperm::private_dir(&dir).map_err(aerr)?;
     let path = dir.join(format!("run-{id}-{}.md", slug(&task)));
     std::fs::write(&path, &md).map_err(err)?;
+    let _ = mm_sys::fsperm::private_file(&path);
     Ok(json!({"markdown": md, "path": path.to_string_lossy()}))
 }
 

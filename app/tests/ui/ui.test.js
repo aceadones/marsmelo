@@ -1,0 +1,160 @@
+// Run with:  node --test app/tests/ui
+// Checks the settings/bar pages without a browser: the escape helper, that no page needs an
+// inline script or a local copy of esc(), and that every window's capability file lists
+// exactly the commands that window's scripts call.
+const test = require('node:test');
+const assert = require('node:assert');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const UI = path.join(__dirname, '..', '..', 'ui');
+const CAPS = path.join(__dirname, '..', '..', 'src-tauri', 'capabilities');
+const SRC = path.join(__dirname, '..', '..', 'src-tauri', 'src');
+const read = (dir, f) => fs.readFileSync(path.join(dir, f), 'utf8');
+const { esc, num } = require(path.join(UI, 'esc.js'));
+
+// window label -> page
+const PAGES = { main: 'index.html', bar: 'bar.html', island: 'island.html', callpill: 'callpill.html', pillctl: 'pillctl.html', overlay: 'overlay.html' };
+const scriptsOf = html => [...html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/g)].map(m => ({ attrs: m[1], body: m[2] }));
+
+test('esc turns markup into text', () => {
+  assert.strictEqual(esc('<img src=x onerror=alert(1)>'), '&lt;img src=x onerror=alert(1)&gt;');
+  assert.strictEqual(esc('"><script>x</script>'), '&quot;&gt;&lt;script&gt;x&lt;/script&gt;');
+  assert.strictEqual(esc(`a'b"c&d\`e`), 'a&#39;b&quot;c&amp;d&#96;e');
+  assert.strictEqual(esc('&amp;'), '&amp;amp;'); // escaped once, never "decoded"
+  assert.strictEqual(esc(null), '');
+  assert.strictEqual(esc(undefined), '');
+  assert.strictEqual(esc(0), '0');
+  assert.strictEqual(esc({ toString: () => '<b>' }), '&lt;b&gt;');
+});
+
+test('esc output is safe inside an attribute and an element', () => {
+  for (const evil of ['" onmouseover="alert(1)', "' onfocus='x", '</title><script>', '<svg/onload=alert(1)>', 'javascript:alert(1)">']) {
+    const html = `<div title="${esc(evil)}">${esc(evil)}</div>`;
+    assert.ok(!/<(script|svg|img)/i.test(html), html);
+    assert.strictEqual((html.match(/"/g) || []).length, 2, 'only the two real quotes remain: ' + html);
+  }
+});
+
+test('num never lets text into a style or attribute', () => {
+  assert.strictEqual(num(12.5), '12.5');
+  assert.strictEqual(num('7'), '7');
+  assert.strictEqual(num('1;background:url(x)'), '0');
+  assert.strictEqual(num(NaN), '0');
+  assert.strictEqual(num(Infinity), '0');
+  assert.strictEqual(num(null), '0');
+});
+
+test('no page has an inline script (the content security policy forbids them)', () => {
+  for (const [w, page] of Object.entries(PAGES)) {
+    for (const s of scriptsOf(read(UI, page))) {
+      assert.ok(/\bsrc="[^"]+"/.test(s.attrs) && s.body.trim() === '', `${page} (${w}) has an inline script`);
+    }
+  }
+});
+
+test('no page uses inline event handlers, javascript: links or remote files', () => {
+  for (const page of Object.values(PAGES)) {
+    const html = read(UI, page);
+    assert.ok(!/\son[a-z]+\s*=\s*["']/i.test(html), page + ' has an inline handler');
+    assert.ok(!/javascript:/i.test(html), page + ' has a javascript: link');
+    assert.ok(!/(src|href)\s*=\s*["']\s*(https?:)?\/\//i.test(html), page + ' loads a remote file');
+  }
+});
+
+test('no script evaluates strings or fetches over the network', () => {
+  for (const f of fs.readdirSync(UI).filter(f => f.endsWith('.js') && f !== 'dev-mock.js')) {
+    const js = read(UI, f);
+    assert.ok(!/\beval\s*\(|new Function\s*\(|\bsetTimeout\s*\(\s*['"`]|document\.write/.test(js), f + ' evaluates a string');
+    assert.ok(!/\bfetch\s*\(|XMLHttpRequest|new WebSocket|importScripts/.test(js), f + ' reaches out over the network');
+  }
+});
+
+test('only esc.js defines esc; the others use the shared helper', () => {
+  for (const f of fs.readdirSync(UI).filter(f => f.endsWith('.js') && f !== 'esc.js' && f !== 'dev-mock.js')) {
+    const js = read(UI, f);
+    assert.ok(!/\b(const|let|var|function)\s+esc\b\s*[=(]/.test(js.replace(/const esc=MMEsc\.esc;/g, '')), f + ' has its own esc');
+  }
+});
+
+test('esc.js is loaded before any script that uses it', () => {
+  for (const [w, page] of Object.entries(PAGES)) {
+    const srcs = scriptsOf(read(UI, page)).map(s => (s.attrs.match(/src="([^"]+)"/) || [])[1]);
+    const first = srcs.findIndex(s => s && s !== 'esc.js' && /\bMMEsc\b/.test(read(UI, s)));
+    if (first === -1) continue;
+    const at = srcs.indexOf('esc.js');
+    assert.ok(at !== -1 && at < first, `${page} (${w}): load esc.js before ${srcs[first]}`);
+  }
+});
+
+test('model and file text is escaped where it is written into the page', () => {
+  // Spot checks on the templates that show the most outside text.
+  const app = read(UI, 'app.js');
+  assert.match(app, /esc\(m\.content\)|msgHTML/);
+  const island = read(UI, 'island.js');
+  assert.ok(!/innerHTML\s*=\s*[^;]*\b(label|title|text|msg)\b/.test(island.replace(/esc\([^)]*\)/g, '')), 'island.js writes text with innerHTML');
+});
+
+// ---- capabilities: each window gets exactly the commands it calls ----
+const kebab = c => 'allow-' + c.replace(/_/g, '-');
+const callsOf = js => new Set([...js.matchAll(/\b(?:invoke|inv|_inv|raw|call)\(\s*['"]([a-z_]+)['"]/g)].map(m => m[1]));
+const handlerCommands = () => {
+  const main = read(SRC, 'main.rs');
+  const body = main.slice(main.indexOf('generate_handler![') + 'generate_handler!['.length);
+  return body.slice(0, body.indexOf(']')).split('\n').map(l => l.split('//')[0]).join(' ').split(',').map(c => c.trim().split('::').pop()).filter(Boolean);
+};
+const capOf = w => JSON.parse(read(CAPS, w + '.json'));
+
+test('every window has a capability, and no leftover default capability exists', () => {
+  assert.deepStrictEqual(fs.readdirSync(CAPS).filter(f => f.endsWith('.json')).sort(), Object.keys(PAGES).map(w => w + '.json').sort());
+  assert.deepStrictEqual(capOf('overlay').windows.sort(), ['overlay', 'overlay-*']);
+  for (const w of Object.keys(PAGES)) if (w !== 'overlay') assert.deepStrictEqual(capOf(w).windows, [w]);
+});
+
+test('each window may call exactly the commands its scripts call', () => {
+  const known = new Set(handlerCommands());
+  for (const [w, page] of Object.entries(PAGES)) {
+    const used = new Set();
+    for (const s of scriptsOf(read(UI, page))) {
+      const src = (s.attrs.match(/src="([^"]+)"/) || [])[1];
+      if (!src || src === 'dev-mock.js') continue;
+      for (const c of callsOf(read(UI, src))) used.add(c);
+    }
+    const granted = new Set(capOf(w).permissions.filter(p => p.startsWith('allow-')));
+    for (const c of used) {
+      assert.ok(known.has(c), `${w}: the page calls "${c}" but no such command is registered`);
+      assert.ok(granted.has(kebab(c)), `${w}: calls "${c}" but its capability does not allow it`);
+    }
+    for (const g of granted) {
+      assert.ok([...used].some(c => kebab(c) === g), `${w}: capability grants ${g} but the page never calls it`);
+    }
+  }
+});
+
+test('the small windows cannot reach settings, keys, connectors, rules or updates', () => {
+  const risky = ['save-settings', 'set-api-key', 'save-connector', 'delete-connector', 'rules-set', 'update-apply', 'import-skill-file', 'stt-test', 'connect-save', 'set-telegram-token', 'reveal-data-dir'];
+  for (const w of ['bar', 'island', 'callpill', 'pillctl', 'overlay']) {
+    const granted = capOf(w).permissions;
+    for (const r of risky) assert.ok(!granted.includes('allow-' + r), `${w} may call ${r}`);
+    assert.ok(!granted.some(p => p.startsWith('core:default') || p.includes('shell') || p.includes('fs:') || p.includes('opener')), `${w} has a broad permission`);
+  }
+});
+
+test('capabilities grant only what a page needs from Tauri itself', () => {
+  for (const w of Object.keys(PAGES)) {
+    const p = capOf(w).permissions.filter(p => !p.startsWith('allow-'));
+    for (const x of p) assert.ok(['core:event:allow-listen', 'core:event:allow-unlisten', 'core:window:allow-start-dragging'].includes(x), `${w}: ${x}`);
+  }
+});
+
+test('the CSP forbids remote scripts, eval and outside connections', () => {
+  const conf = JSON.parse(read(path.join(__dirname, '..', '..', 'src-tauri'), 'tauri.conf.json'));
+  const csp = conf.app.security.csp;
+  assert.ok(typeof csp === 'string', 'a CSP is set');
+  const dir = Object.fromEntries(csp.split(';').map(s => s.trim()).filter(Boolean).map(s => [s.split(/\s+/)[0], s.split(/\s+/).slice(1)]));
+  assert.deepStrictEqual(dir['script-src'], ["'self'"]);
+  assert.ok(!csp.includes('unsafe-eval') && !/script-src[^;]*unsafe-inline/.test(csp));
+  assert.ok(!/https?:\/\/(?!ipc\.localhost)|\*/.test(csp), 'no remote origins or wildcards');
+  for (const d of ['object-src', 'base-uri', 'form-action', 'frame-src', 'frame-ancestors']) assert.deepStrictEqual(dir[d], ["'none'"], d);
+  assert.deepStrictEqual(dir['connect-src'], ['ipc:', 'http://ipc.localhost']);
+});

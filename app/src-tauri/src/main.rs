@@ -20,6 +20,7 @@ use call::{call_expand, call_minimize, call_mute, call_pill_reset, call_pill_sav
 
 mod call;
 mod draw;
+mod guard;
 mod island;
 mod live;
 mod trust;
@@ -64,12 +65,13 @@ impl AppState {
 
 type R<T> = Result<T, String>;
 
+/// Errors go to the screen and sometimes to a log: a key an error happened to carry is hidden.
 fn err(e: impl std::fmt::Display) -> String {
-    e.to_string()
+    mm_sys::redact::redact(&e.to_string())
 }
 
 fn aerr(e: anyhow::Error) -> String {
-    format!("{e:#}")
+    mm_sys::redact::redact(&format!("{e:#}"))
 }
 
 // ------------------------------------------------------------------ state
@@ -81,6 +83,8 @@ async fn app_state(st: State<'_, AppState>) -> R<Value> {
     Ok(json!({
         "settings": rt.settings(),
         "has_key": rt.has_api_key(),
+        // Why the saved key is not being used for the current connection (another host, or no https), if so.
+        "key_notice": rt.key_notice(&rt.settings()),
         "permissions": mm_core::desktop::permissions(),
         "running": rt.is_running(),
         "active_chat": rt.active_chat(),
@@ -93,6 +97,10 @@ async fn app_state(st: State<'_, AppState>) -> R<Value> {
 
 #[tauri::command]
 fn save_settings(st: State<'_, AppState>, app: AppHandle, mut settings: Settings) -> R<()> {
+    // Addresses typed in Settings become places requests (and a saved key) go to.
+    guard::check_http_url(&settings.base_url, true)?;
+    guard::check_http_url(&settings.stt_base_url, true)?;
+    guard::check_http_url(&settings.relay_url, true)?;
     let old = st.rt.settings();
     settings.follow_speed_change(&old);
     st.rt.save_settings(&settings).map_err(aerr)?;
@@ -175,13 +183,13 @@ fn set_api_key(st: State<'_, AppState>, key: Option<String>) -> R<bool> {
 
 #[tauri::command]
 async fn test_key(st: State<'_, AppState>) -> R<Value> {
-    let key = st.rt.api_key().ok_or("No key saved yet")?;
+    let key = openrouter_key(&st)?;
     mm_models::OpenAiCompat::openrouter(key).key_info().await.map_err(aerr)
 }
 
 #[tauri::command]
 async fn list_models(st: State<'_, AppState>, filter: Option<String>) -> R<Value> {
-    let key = st.rt.api_key().ok_or("Add an OpenRouter key first")?;
+    let key = openrouter_key(&st)?;
     let mut ms = mm_models::OpenAiCompat::openrouter(key).list_models().await.map_err(aerr)?;
     if let Some(f) = filter.map(|f| f.to_lowercase()).filter(|f| !f.is_empty()) {
         ms.retain(|m| m.id.to_lowercase().contains(&f) || m.name.to_lowercase().contains(&f));
@@ -191,15 +199,40 @@ async fn list_models(st: State<'_, AppState>, filter: Option<String>) -> R<Value
     serde_json::to_value(ms.into_iter().take(200).collect::<Vec<_>>()).map_err(err)
 }
 
-/// The key typed in the field, or else the saved one (empty means "no key", for local servers).
-fn pick_key(st: &AppState, key: Option<String>) -> String {
-    key.map(|k| k.trim().to_string()).filter(|k| !k.is_empty()).or_else(|| st.rt.api_key()).unwrap_or_default()
+/// The saved key, for OpenRouter only: a key saved for another host is never sent there.
+fn openrouter_key(st: &AppState) -> R<String> {
+    match st.rt.key_use("openrouter.ai") {
+        mm_core::keyguard::KeyUse::Key(k) => Ok(k),
+        mm_core::keyguard::KeyUse::NoKey => Err("Add an OpenRouter key first".into()),
+        other => Err(other.explain().unwrap_or_else(|| "The saved key is not for OpenRouter.".into())),
+    }
+}
+
+/// The key to use for `base_url`: the one typed in the field; else (for an address given) the saved one,
+/// but only when it was saved for that very host. An empty result means "no key", which is right for a
+/// server on this Mac. A key saved for another host is never reused: the person is asked to paste it again.
+fn pick_key(st: &AppState, key: Option<String>, base_url: Option<&str>) -> R<String> {
+    if let Some(k) = key.map(|k| k.trim().to_string()).filter(|k| !k.is_empty()) {
+        return Ok(k);
+    }
+    let Some(url) = base_url.map(str::trim).filter(|u| !u.is_empty()) else { return Ok(String::new()) };
+    if mm_core::privacy::is_local_url(url) {
+        return Ok(String::new()); // a cloud key never goes to a server on this Mac
+    }
+    match st.rt.key_use(url) {
+        mm_core::keyguard::KeyUse::Key(k) => Ok(k),
+        mm_core::keyguard::KeyUse::NoKey => Ok(String::new()),
+        other => Err(other.explain().unwrap_or_default()),
+    }
 }
 
 /// "Connect a model": work out the provider, the models this key can use and the best one.
 #[tauri::command]
 async fn connect_detect(st: State<'_, AppState>, key: Option<String>, base_url: Option<String>) -> R<Value> {
-    let key = pick_key(&st, key);
+    if let Some(u) = base_url.as_deref() {
+        guard::check_http_url(u, true)?;
+    }
+    let key = pick_key(&st, key, base_url.as_deref())?;
     let configured = st.rt.settings().brain_model;
     let r = mm_models::connect::connect(&key, base_url.as_deref(), Some(&configured)).await.map_err(|e| e.message)?;
     serde_json::to_value(r).map_err(err)
@@ -209,7 +242,8 @@ async fn connect_detect(st: State<'_, AppState>, key: Option<String>, base_url: 
 #[tauri::command]
 async fn connect_speed(st: State<'_, AppState>, key: Option<String>, base_url: String, models: Vec<String>) -> R<Value> {
     use mm_models::connect as c;
-    let key = pick_key(&st, key);
+    guard::check_http_url(&base_url, false)?;
+    let key = pick_key(&st, key, Some(&base_url))?;
     let kind = c::kind_for_url(&base_url);
     let all = c::list_models_as(kind, &base_url, &key).await.map_err(|e| e.to_string())?;
     let chosen: Vec<_> = models.iter().take(3).filter_map(|id| all.iter().find(|m| &m.id == id).cloned()).collect();
@@ -222,8 +256,15 @@ async fn connect_speed(st: State<'_, AppState>, key: Option<String>, base_url: S
 /// Save a connection: key to the Keychain (when one was typed), provider, base URL and model to Settings.
 #[tauri::command]
 fn connect_save(st: State<'_, AppState>, app: AppHandle, key: Option<String>, openrouter: bool, provider_name: String, base_url: String, model: String) -> R<Value> {
+    guard::check_http_url(&base_url, false)?;
     if let Some(k) = key.as_deref().map(str::trim).filter(|k| !k.is_empty()) {
-        st.rt.set_api_key(Some(k)).map_err(aerr)?;
+        // The key belongs to the host it was just checked against.
+        st.rt.set_api_key_for(Some(k), &base_url).map_err(aerr)?;
+    } else if !mm_core::privacy::is_local_url(&base_url) {
+        // No key typed: the saved one comes along only if it is for this very host.
+        if let mm_core::keyguard::KeyUse::OtherHost { .. } | mm_core::keyguard::KeyUse::Insecure { .. } = st.rt.key_use(&base_url) {
+            return Err(st.rt.key_use(&base_url).explain().unwrap_or_default());
+        }
     }
     let mut s = st.rt.settings();
     s.apply_connection(openrouter, &provider_name, &base_url, &model);
@@ -239,6 +280,12 @@ fn connect_save(st: State<'_, AppState>, app: AppHandle, key: Option<String>, op
 #[tauri::command]
 async fn local_scan(st: State<'_, AppState>, url: Option<String>) -> R<Value> {
     let extra: Vec<String> = url.into_iter().filter(|u| !u.trim().is_empty()).collect();
+    for u in &extra {
+        guard::check_http_url(u, false)?;
+        if !mm_core::privacy::is_local_url(u) {
+            return Err("That address is not on this Mac. This scan only looks at servers running here.".into());
+        }
+    }
     let ram = tauri::async_runtime::spawn_blocking(mm_models::local::mac_ram_gb).await.ok().flatten();
     let scan = mm_models::local::scan(&extra, ram).await;
     let s = st.rt.settings();
@@ -276,6 +323,7 @@ async fn stt_find() -> R<Value> {
 /// Send one second of silence to a speech server: proves the address, the model and the key work.
 #[tauri::command]
 async fn stt_test(st: State<'_, AppState>, url: String, model: Option<String>) -> R<Value> {
+    guard::check_http_url(&url, false)?;
     let mut s = st.rt.settings();
     s.stt_base_url = url;
     s.stt_model = model.filter(|m| !m.trim().is_empty()).unwrap_or(s.stt_model);
@@ -422,6 +470,10 @@ fn voice_emit(app: &AppHandle, target: &str, session: u64, mut v: Value) {
 
 /// Start a session; returns its id. Every "voice" event carries that id.
 fn voice_start_inner(app: &AppHandle, locale: Option<String>, target: &str) -> R<u64> {
+    guard::check_voice_target(target)?;
+    if let Some(l) = locale.as_deref() {
+        guard::check_locale(l)?;
+    }
     let st = app.state::<AppState>();
     if st.call.active() {
         return Err("You are on a call: just talk, or end the call first.".into());
@@ -528,6 +580,10 @@ fn voice_start_inner(app: &AppHandle, locale: Option<String>, target: &str) -> R
 /// "final" or "error" voice event. The file is deleted afterwards.
 fn voice_transcribe(app: &AppHandle, path: &str, locale: &str) -> Value {
     let rt = app.state::<AppState>().rt.clone();
+    // Only a .wav in the temp folder is read (and then deleted), whatever the helper says.
+    if !guard::is_recording_path(path) {
+        return json!({"type": "error", "message": "Could not read the recording."});
+    }
     let wav = std::fs::read(path);
     let _ = std::fs::remove_file(path);
     let Ok(wav) = wav else { return json!({"type": "error", "message": "Could not read the recording."}) };
@@ -1021,7 +1077,8 @@ fn delete_skill_file(st: State<'_, AppState>, name: String) -> R<()> {
 
 #[tauri::command]
 fn import_skill_file(st: State<'_, AppState>, path: String) -> R<Value> {
-    Ok(json!(mm_core::skills::import(&skills_dir(&st), std::path::Path::new(path.trim())).map_err(aerr)?))
+    let path = guard::clean_path(&path)?;
+    Ok(json!(mm_core::skills::import(&skills_dir(&st), &path).map_err(aerr)?))
 }
 
 #[tauri::command]
@@ -1085,19 +1142,22 @@ fn delete_schedule(st: State<'_, AppState>, id: i64) -> R<()> {
 
 #[tauri::command]
 async fn connectors(st: State<'_, AppState>) -> R<Value> {
-    let stored = st.rt.store.list_connectors().map_err(aerr)?;
+    // The screen gets names and no token values.
+    let stored = st.rt.store.list_connectors_redacted().map_err(aerr)?;
     let status = st.rt.connector_status().await;
     Ok(json!({"stored": stored, "status": status, "presets": mm_mcp::presets()}))
 }
 
 #[tauri::command]
 async fn save_connector(st: State<'_, AppState>, connector: Connector) -> R<Value> {
+    // What a connector may start is checked before anything is saved.
+    guard::check_connector(&connector)?;
     let c = st.rt.store.upsert_connector(&connector).map_err(aerr)?;
     if c.enabled {
         st.rt.connectors.restart(&c).await.map_err(aerr)?;
     }
     st.rt.sync_connectors().await;
-    Ok(json!(c))
+    Ok(json!(c.redacted()))
 }
 
 #[tauri::command]
@@ -1173,7 +1233,7 @@ const BAR_KEY: &str = "bar_pos";
 #[tauri::command]
 fn bar_resize(app: AppHandle, height: f64) {
     if let Some(w) = app.get_webview_window("bar") {
-        let _ = w.set_size(tauri::LogicalSize::new(BAR_W, height.clamp(64.0, 760.0)));
+        let _ = w.set_size(tauri::LogicalSize::new(BAR_W, guard::finite(height, 72.0).clamp(64.0, 760.0)));
         // Resizing can shift the origin; it is not the user dragging.
         if let Some(p) = logical_pos(&w) {
             app.state::<AppState>().bar.lock().unwrap().placed = Some(p);
@@ -1503,6 +1563,8 @@ fn toggle_login(app: &AppHandle) {
 }
 
 fn main() {
+    // A crash message never carries a key.
+    mm_sys::redact::install_panic_hook();
     let rt = Runtime::open(&std::env::var("MARSMELO_DATA").map(Into::into).unwrap_or_else(|_| default_data_dir()))
         .expect("could not open Marsmelo's data folder");
 

@@ -518,23 +518,18 @@ impl Runtime {
         if s.provider == "openai-compatible" && privacy::is_local_url(&s.base_url) && mm_models::connect::kind_for_url(&s.base_url).is_local() {
             return (Arc::new(OpenAiCompat::new(&s.base_url, "", s.endpoint_label())), s.brain_model.clone());
         }
+        let compat = s.provider == "openai-compatible";
         match self.api_key_for_settings(s) {
-            keyguard::KeyUse::Key(k) if s.provider == "openai-compatible" => {
-                (Arc::new(OpenAiCompat::new(&s.base_url, k, s.endpoint_label())), s.brain_model.clone())
-            }
+            keyguard::KeyUse::Key(k) if compat => (Arc::new(OpenAiCompat::new(&s.base_url, k, s.endpoint_label())), s.brain_model.clone()),
             keyguard::KeyUse::Key(k) => (Arc::new(OpenAiCompat::openrouter(k)), s.brain_model.clone()),
-            // The saved key belongs to another host: go without one (the server answers 401) rather than hand it over.
-            keyguard::KeyUse::OtherHost { .. } if s.provider == "openai-compatible" => {
-                (Arc::new(OpenAiCompat::new(&s.base_url, "", s.endpoint_label())), s.brain_model.clone())
-            }
-            keyguard::KeyUse::OtherHost { .. } => (Arc::new(MockBrain), "offline-demo".into()),
-            keyguard::KeyUse::NoKey => match () {
             // Another server on this Mac (llama.cpp, LocalAI...) may or may not want a key.
-            _ if s.provider == "openai-compatible" && privacy::is_local_url(&s.base_url) => {
+            keyguard::KeyUse::NoKey if compat && privacy::is_local_url(&s.base_url) => {
                 (Arc::new(OpenAiCompat::new(&s.base_url, "", s.endpoint_label())), s.brain_model.clone())
             }
+            // The saved key belongs to another host, or this address has no encryption: go without a key
+            // (the server answers 401) rather than hand it over.
+            blocked if blocked.is_blocked() && compat => (Arc::new(OpenAiCompat::new(&s.base_url, "", s.endpoint_label())), s.brain_model.clone()),
             _ => (Arc::new(MockBrain), "offline-demo".into()),
-            },
         }
     }
 
