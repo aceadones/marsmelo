@@ -63,7 +63,7 @@ fn host_of(base: &str) -> &str {
     base.split("://").nth(1).unwrap_or(base).split('/').next().unwrap_or(base)
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct Transcriber {
     base: String,
     api_key: String,

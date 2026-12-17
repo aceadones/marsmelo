@@ -26,7 +26,11 @@ USAGE:
   marsmelo mcp                                                 Serve Marsmelo's tools over MCP (stdio)
   marsmelo bench [--models a,b] [--runs N] [--task \"...\"]      Time models on the practice email task
   marsmelo connect [--key K] [--base-url U] [--speed] [--save]  Paste any API key: find the provider, the models and the best one
+  marsmelo connect --local [--base-url U] [--model M] [--save] [--local-only]
+                                                               Find Ollama / LM Studio on this Mac and use one of their models (no key)
   marsmelo models [filter]                                     Models your saved key can use (recommended one marked)
+  marsmelo models --local [filter]                             Models installed in Ollama / LM Studio: pictures, tools, recommended one
+  marsmelo stt [--url U] [--model M] [--save] [--mac]          Speech to text from a server (whisper.cpp, faster-whisper, LM Studio): test it, or use it
   marsmelo update [--check] [--yes] [--rollback]               Update Marsmelo from GitHub Releases
   marsmelo update --channel stable|beta                        Switch release channel (saved), then update
   marsmelo uninstall [--yes] [--purge]                         Remove the app and this command (--purge: also your data)
@@ -312,6 +316,9 @@ async fn main() -> Result<()> {
             mm_mcp::serve_stdio("marsmelo", env!("CARGO_PKG_VERSION"), tools).await?;
         }
         "bench" => bench(&args).await?,
+        "connect" if flag(&args, "--local") => local_cmd(&args, &rt, true).await?,
+        "models" if flag(&args, "--local") => local_cmd(&args, &rt, false).await?,
+        "stt" => stt_cmd(&args, &rt).await?,
         "connect" => connect_cmd(&args, &rt).await?,
         "models" => models_cmd(&args, &rt).await?,
         other => bail!("unknown command '{other}'. Try: marsmelo help"),
@@ -553,5 +560,132 @@ async fn models_cmd(args: &[String], rt: &Arc<Runtime>) -> Result<()> {
         r.models.retain(|m| m.model.id.to_lowercase().contains(&filter) || m.model.name.to_lowercase().contains(&filter));
     }
     print_report(&r, 60);
+    Ok(())
+}
+
+// ------------------------------------------------------------------ local models
+
+fn yes_no(b: bool) -> &'static str {
+    if b { "yes" } else { "no" }
+}
+
+fn print_local(sc: &mm_models::local::Scan, filter: &str) {
+    println!("Model servers on this Mac{}", sc.ram_gb.map(|r| format!(" ({r:.0} GB memory)")).unwrap_or_default());
+    for p in &sc.probes {
+        let found = sc.servers.iter().find(|s| s.root_url == p.root_url);
+        match (found, &p.error) {
+            (Some(s), _) => println!("  ✓ {:<10} {:<28} {} model(s){}", s.label, s.root_url, s.models.iter().filter(|m| !m.embedding).count(), s.version.as_ref().map(|v| format!(" · v{v}")).unwrap_or_default()),
+            (None, e) => println!("  ✗ {:<10} {:<28} {}", p.label, p.root_url, e.as_deref().unwrap_or("not running")),
+        }
+    }
+    let best = sc.recommendation.best.as_ref();
+    for srv in &sc.servers {
+        let models: Vec<_> = srv.models.iter().filter(|m| filter.is_empty() || m.id.to_lowercase().contains(filter)).collect();
+        println!("\n{} ({}). \"pictures\" = accepts images; \"tools\" = can click and type for Marsmelo; ? = guessed from the name", srv.label, srv.root_url);
+        if models.is_empty() {
+            println!("  (no models{})", if filter.is_empty() { " installed" } else { " match" });
+        }
+        for m in models {
+            let star = if best.is_some_and(|b| b.api_url == srv.api_url && b.model == m.id) { "★" } else { " " };
+            let q = if m.basis == mm_models::local::Basis::Guess { "?" } else { "" };
+            let size = m.size_bytes.map(|b| format!("{:.1} GB", b as f64 / 1e9)).unwrap_or_default();
+            let params = m.params_b.map(|p| format!("{p:.1}B")).unwrap_or_default();
+            let kind = if m.embedding { "embeddings only".to_string() } else { format!("pictures {}{q}  tools {}{q}", yes_no(m.vision), yes_no(m.tools)) };
+            println!("  {star} {:<38} {:>6} {:>8}  {kind}{}", m.id, params, size, if m.loaded { "  loaded" } else { "" });
+            if let Some(w) = m.context_warning(srv.kind) {
+                println!("      ! {w}");
+            }
+        }
+    }
+    println!();
+    if let Some(b) = best {
+        println!("Recommended: {} · {} ({})", b.server_label, b.model, b.why);
+        for w in &b.warnings {
+            println!("  ! {w}");
+        }
+    }
+    if let Some(a) = &sc.recommendation.advice {
+        println!("{}. {}", a.headline, a.detail);
+        for p in &a.pulls {
+            println!("  Run: {}   ({})", p.command, p.size);
+        }
+    }
+    println!("Local only note: with these, screen text and screenshots stay on this Mac. Turn on `Local only` in the app (Privacy) to make sure nothing else is ever used.");
+}
+
+/// `marsmelo connect --local` (find and use a model on this Mac) and `marsmelo models --local` (just list).
+async fn local_cmd(args: &[String], rt: &Arc<Runtime>, connect: bool) -> Result<()> {
+    let extra: Vec<String> = opt(args, "--base-url").into_iter().collect();
+    let sc = mm_models::local::scan(&extra, mm_models::local::mac_ram_gb()).await;
+    // `models --local <filter>`: the first word that is not a flag.
+    let filter = if connect { String::new() } else { args.iter().skip(1).find(|a| !a.starts_with("--") && Some(a.as_str()) != opt(args, "--base-url").as_deref()).map(|f| f.to_lowercase()).unwrap_or_default() };
+    print_local(&sc, &filter);
+    if !connect {
+        return Ok(());
+    }
+    if !flag(args, "--save") {
+        println!("\nAdd --save to use the recommended model (or --model <name> for another). Add --local-only to block everything that is not on this Mac.");
+        return Ok(());
+    }
+    // Which model: --model, else the recommendation.
+    let (kind_label, api_url, model) = match opt(args, "--model") {
+        Some(m) => {
+            let hit = sc.servers.iter().find_map(|s| s.models.iter().find(|x| x.id == m).map(|x| (s, x)));
+            let Some((s, x)) = hit else { bail!("no installed model called \"{m}\" on the running servers. Run `marsmelo models --local` to see the names.") };
+            if !x.tools {
+                println!("Warning: {m} does not report tool calling, which Marsmelo needs to click and type. It may not work.");
+            }
+            (s.label.clone(), s.api_url.clone(), m)
+        }
+        None => match &sc.recommendation.best {
+            Some(b) => (b.server_label.clone(), b.api_url.clone(), b.model.clone()),
+            None => bail!("nothing to save: {}", sc.recommendation.advice.as_ref().map(|a| format!("{}. {}", a.headline, a.detail)).unwrap_or_else(|| "no model server is running".into())),
+        },
+    };
+    let mut s = rt.settings();
+    s.apply_connection(false, &kind_label, &api_url, &model);
+    if flag(args, "--local-only") {
+        s.local_only = true;
+    }
+    rt.save_settings(&s)?;
+    println!("\nSaved: {kind_label} · {api_url} · {model}{} · no key needed", if s.local_only { " · Local only is ON" } else { "" });
+    Ok(())
+}
+
+/// `marsmelo stt`: test a speech-to-text server, and optionally use it for dictation.
+async fn stt_cmd(args: &[String], rt: &Arc<Runtime>) -> Result<()> {
+    if flag(args, "--mac") {
+        let mut s = rt.settings();
+        s.stt_provider = "mac".into();
+        rt.save_settings(&s)?;
+        println!("Dictation now uses the Mac's own on-device speech recognition.");
+        return Ok(());
+    }
+    let saved = rt.settings();
+    let url = opt(args, "--url").unwrap_or_else(|| saved.stt_base_url.clone());
+    if url.trim().is_empty() {
+        println!("Servers that speak /v1/audio/transcriptions, and how to start them:");
+        for p in mm_models::transcribe::find_presets().await {
+            println!("  {} {:<26} {:<28} {}", if p.listening { "●" } else { "○" }, p.preset.name, p.preset.base_url, p.preset.how);
+        }
+        println!("\nTest one with: marsmelo stt --url http://127.0.0.1:8080/v1 [--model whisper-1] [--save]");
+        return Ok(());
+    }
+    let model = opt(args, "--model").unwrap_or_else(|| saved.stt_model.clone());
+    let t = mm_models::transcribe::Transcriber::new(&url, &model, "", None);
+    let local = mm_core::privacy::is_local_url(t.base_url());
+    println!("Testing {} with model \"{model}\" (one second of silence)…", t.base_url());
+    let r = t.test().await?;
+    println!("Works: answered in {} ms{}.", r.ms, if local { ", on this Mac" } else { " (this server is NOT on this Mac: audio will leave it)" });
+    if flag(args, "--save") {
+        let mut s = rt.settings();
+        s.stt_provider = "server".into();
+        s.stt_base_url = t.base_url().to_string();
+        s.stt_model = model;
+        rt.save_settings(&s)?;
+        println!("Saved. Push-to-talk and the mic button now use this server. Undo with: marsmelo stt --mac");
+    } else {
+        println!("Add --save to use it for dictation.");
+    }
     Ok(())
 }

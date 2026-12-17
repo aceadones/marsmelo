@@ -197,6 +197,7 @@ impl Runtime {
         serde_json::json!({
             "local_only": s.local_only,
             "endpoint": ep,
+            "speech": crate::stt::endpoint_json(&s),
             "total_requests": reqs.len(),
             "runs": out,
         })

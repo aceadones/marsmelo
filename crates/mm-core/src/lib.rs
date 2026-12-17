@@ -23,6 +23,7 @@ pub mod privacy;
 pub mod prompt;
 pub mod rules;
 pub mod speech;
+pub mod stt;
 pub mod skills;
 pub mod timeline;
 pub mod tools;
@@ -161,6 +162,13 @@ pub struct Settings {
     /// Start acting while the person is still talking: safe instant steps run as soon as the words
     /// are clear, and the screen is read ahead for longer tasks.
     pub early_start: bool,
+    /// Who turns speech into text for the mic button and push-to-talk: "mac" (the Mac's own on-device
+    /// dictation, the default) or "server" (an OpenAI-compatible `/v1/audio/transcriptions` endpoint).
+    pub stt_provider: String,
+    /// Base address of that endpoint, e.g. `http://127.0.0.1:8080/v1`.
+    pub stt_base_url: String,
+    /// Model name the server should use, e.g. `whisper-1`.
+    pub stt_model: String,
 }
 
 impl Settings {
@@ -261,6 +269,9 @@ impl Default for Settings {
             daily_cap_usd: 0.0,
             away: false,
             early_start: true,
+            stt_provider: "mac".into(),
+            stt_base_url: String::new(),
+            stt_model: mm_models::transcribe::DEFAULT_MODEL.into(),
         }
     }
 }
@@ -472,11 +483,16 @@ impl Runtime {
         if s.provider == "demo" {
             return (Arc::new(MockBrain), "offline-demo".into());
         }
+        // Ollama and LM Studio on this Mac need no key, and the saved one (for a cloud service) is never sent to them.
+        if s.provider == "openai-compatible" && privacy::is_local_url(&s.base_url) && mm_models::connect::kind_for_url(&s.base_url).is_local() {
+            return (Arc::new(OpenAiCompat::new(&s.base_url, "", s.endpoint_label())), s.brain_model.clone());
+        }
         match self.api_key() {
             Some(k) if s.provider == "openai-compatible" => {
                 (Arc::new(OpenAiCompat::new(&s.base_url, k, s.endpoint_label())), s.brain_model.clone())
             }
             Some(k) => (Arc::new(OpenAiCompat::openrouter(k)), s.brain_model.clone()),
+            // Another server on this Mac (llama.cpp, LocalAI...) may or may not want a key.
             None if s.provider == "openai-compatible" && privacy::is_local_url(&s.base_url) => {
                 (Arc::new(OpenAiCompat::new(&s.base_url, "", s.endpoint_label())), s.brain_model.clone())
             }
