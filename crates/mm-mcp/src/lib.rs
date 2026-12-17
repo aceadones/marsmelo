@@ -4,9 +4,11 @@
 mod client;
 mod presets;
 mod server;
+mod spawn_check;
 
 pub use client::McpClient;
 pub use presets::{Preset, presets};
+pub use spawn_check::validate_spawn;
 pub use server::{ToolHandler, serve, serve_stdio};
 
 use serde::{Deserialize, Serialize};

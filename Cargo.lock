@@ -2885,6 +2885,7 @@ name = "mm-mcp"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "mm-sys",
  "serde",
  "serde_json",
  "tokio",
