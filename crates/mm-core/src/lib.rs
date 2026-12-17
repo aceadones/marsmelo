@@ -2,6 +2,7 @@
 //! agent runs; both the app and the command-line tool sit on top of it.
 
 pub mod agent;
+pub mod applink;
 pub mod away;
 pub mod background;
 pub mod bridge_tool;
@@ -10,6 +11,7 @@ pub mod call;
 pub mod connectors;
 pub mod desktop;
 pub mod draw;
+pub mod doctor;
 pub mod dream;
 pub mod early;
 pub mod events;
@@ -315,6 +317,8 @@ pub enum RunOrigin {
     Scheduled,
     Phone,
     Telegram,
+    /// Started by another coding agent through `marsmelo mcp`.
+    Mcp,
 }
 
 impl RunOrigin {
@@ -324,11 +328,17 @@ impl RunOrigin {
             RunOrigin::Scheduled => "scheduled",
             RunOrigin::Phone => "phone",
             RunOrigin::Telegram => "telegram",
+            RunOrigin::Mcp => "mcp",
         }
     }
     /// Started by a message from outside this Mac.
     pub fn is_remote(self) -> bool {
         matches!(self, RunOrigin::Phone | RunOrigin::Telegram)
+    }
+    /// Asked for by something other than the person at this Mac (a phone, a chat, or another
+    /// agent): every risky step waits for a real click, never a countdown that runs out.
+    pub fn needs_click(self) -> bool {
+        self.is_remote() || self == RunOrigin::Mcp
     }
 }
 
@@ -465,6 +475,17 @@ impl Runtime {
 
     pub fn has_api_key(&self) -> bool {
         self.api_key().is_some()
+    }
+
+    /// Where the model key comes from ("env", "keychain"), never the key itself.
+    pub fn api_key_source(&self) -> Option<&'static str> {
+        if self.env_key.is_some() {
+            Some("env")
+        } else if self.has_api_key() {
+            Some("keychain")
+        } else {
+            None
+        }
     }
 
     pub fn set_api_key(&self, key: Option<&str>) -> Result<()> {
@@ -700,7 +721,7 @@ impl Runtime {
         let agents = if settings.practice { vec![] } else { self.agents().await };
         // Practice mode must not reach anything real: no connectors, no delegation.
         // Remote runs (phone, Telegram) never delegate; connectors only if the person allowed it.
-        let can_delegate = !agents.is_empty() && model != "offline-demo" && !settings.practice && !origin.is_remote();
+        let can_delegate = !agents.is_empty() && model != "offline-demo" && !settings.practice && !origin.needs_click();
         let profile = settings.model_profile(&model);
         let mut tool_specs = tools::builtin_tools(can_delegate);
         let connector_names = if !tools::connectors_allowed(origin, &settings) {
@@ -1082,7 +1103,7 @@ mod tests {
         rt.run_task_from(origin, "click New Message, then click Send", None, emit, None).await.unwrap();
         let waited = started.elapsed();
         let run_id = rt.store.list_runs(1).unwrap()[0].id;
-        if origin.is_remote() {
+        if origin.needs_click() {
             assert!(waited >= std::time::Duration::from_millis(1500), "remote run must wait for approval, took {waited:?}");
         }
         let v = seen.lock().unwrap().clone();
@@ -1102,6 +1123,14 @@ mod tests {
         let (seen, rt, run_id) = send_run_confirms(RunOrigin::Telegram).await;
         assert_eq!(seen, vec![true]);
         assert_eq!(rt.store.run_origin(run_id).unwrap(), "telegram");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_run_started_over_mcp_waits_for_a_click_too() {
+        let (seen, rt, run_id) = send_run_confirms(RunOrigin::Mcp).await;
+        assert_eq!(seen, vec![true]);
+        assert_eq!(rt.store.run_origin(run_id).unwrap(), "mcp");
+        assert!(RunOrigin::Mcp.needs_click() && !RunOrigin::Mcp.is_remote());
     }
 
     #[tokio::test(flavor = "multi_thread")]

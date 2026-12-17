@@ -204,7 +204,7 @@ fn changes_screen(tool: &str) -> bool {
     !matches!(tool, "say" | "remember" | "watch" | "set_title" | "set_mode_intent" | "clear_drawings" | "look") && !draw::is_draw_tool(tool)
 }
 
-fn speed(s: &str) -> MouseSpeed {
+pub(crate) fn speed(s: &str) -> MouseSpeed {
     match s {
         "slow" => MouseSpeed::Slow,
         "fast" => MouseSpeed::Fast,
@@ -213,7 +213,7 @@ fn speed(s: &str) -> MouseSpeed {
     }
 }
 
-async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T> + Send + 'static) -> Result<T> {
+pub(crate) async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T> + Send + 'static) -> Result<T> {
     tokio::task::spawn_blocking(f).await.map_err(|e| anyhow::anyhow!("task failed: {e}"))?
 }
 
@@ -518,7 +518,7 @@ impl Agent {
         }
         // Second line of defence behind the advertised list: remote text never delegates,
         // and reaches connectors only when the person turned that on.
-        if self.origin.is_remote()
+        if self.origin.needs_click()
             && (call.name == "delegate" || (call.name.starts_with("mcp_") && !self.settings.remote_can_use_connectors))
         {
             self.emit(step(StepStatus::Failed, Some("not allowed for remote runs".into())));
@@ -612,7 +612,7 @@ impl Agent {
             if repeat {
                 reason = format!("Again? {reason} (this already happened once in this task)");
             }
-            let needs_click = self.settings.always_ask || repeat || self.origin.is_remote();
+            let needs_click = self.settings.always_ask || repeat || self.origin.needs_click();
             self.inbox.expect(index);
             self.emit(Event::Confirm { id: index, reason: reason.clone(), seconds: secs, needs_click, action: crate::pill::confirm_action(&reason) });
             let go = self.inbox.countdown(index, secs, needs_click).await;

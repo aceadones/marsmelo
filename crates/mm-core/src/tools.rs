@@ -96,9 +96,9 @@ pub fn slim_tools(tools: Vec<ToolSpec>) -> Vec<ToolSpec> {
         .collect()
 }
 
-/// May this run see connector (mcp_*) tools? Practice never; remote runs only if allowed.
+/// May this run see connector (mcp_*) tools? Practice never; remote and MCP-started runs only if allowed.
 pub fn connectors_allowed(origin: crate::RunOrigin, s: &crate::Settings) -> bool {
-    !s.practice && (!origin.is_remote() || s.remote_can_use_connectors)
+    !s.practice && (!origin.needs_click() || s.remote_can_use_connectors)
 }
 
 const RISKY_WORDS: &[&str] = &[

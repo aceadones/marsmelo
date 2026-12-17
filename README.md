@@ -93,7 +93,7 @@ everything else is read from the front window, planned by a fast model and done 
 <td valign="top" align="center">
 <img src="assets/readme/icon-plug.svg" width="52" alt=""><br>
 <b>Connectors and hand-off</b><br>
-<sub>MCP client for connectors, plus a server (<code>marsmelo mcp</code>). Hands big jobs to Codex CLI or Claude Code.</sub>
+<sub>MCP client for connectors, plus a server (<code>marsmelo mcp</code>, see <a href="docs/MCP.md">docs/MCP.md</a>). Hands big jobs to Codex CLI or Claude Code.</sub>
 </td>
 <td valign="top" align="center">
 <img src="assets/readme/icon-update.svg" width="52" alt=""><br>

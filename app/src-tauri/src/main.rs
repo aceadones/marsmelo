@@ -1592,6 +1592,14 @@ fn main() {
             // Connectors and the schedule ticker.
             // Watches run in the background; their events go through the same emitter as a run's.
             rt.set_watch_emit(emitter(&handle, false));
+            // `marsmelo mcp` (started by a coding agent) asks for confirmations and draws highlights here.
+            {
+                let (rt_link, emit_link) = (rt.clone(), emitter(&handle, false));
+                let sock = mm_core::applink::socket_path(&rt.data_dir);
+                tauri::async_runtime::spawn(async move {
+                    let _ = mm_core::applink::serve(rt_link, emit_link, sock).await;
+                });
+            }
             let rt2 = rt.clone();
             let h2 = handle.clone();
             tauri::async_runtime::spawn(async move {

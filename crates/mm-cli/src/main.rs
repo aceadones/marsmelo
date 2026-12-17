@@ -8,6 +8,7 @@ use mm_core::{Runtime, default_data_dir};
 use std::io::IsTerminal;
 use std::sync::Arc;
 
+mod mcp_cmd;
 mod update_cmd;
 
 const HELP: &str = "marsmelo — operate your Mac by typing what you want
@@ -16,14 +17,15 @@ USAGE:
   marsmelo run \"<task>\" [--mode background|visual|practice] [--practice] [--demo] [--model <id>]   Do a task (streams steps)
   marsmelo instant --list | \"<text>\"                         Local commands (no AI): the table, or how a request parses
   marsmelo screen [--pid <pid>] [--json]                       Show the front window as Marsmelo sees it
-  marsmelo doctor                                              Permissions, keys, agents, connectors
+  marsmelo doctor [--json]                                     Permissions, keys, models, agents, connectors (--json: for coding agents)
   marsmelo usage                                               AI usage on this Mac (Claude, Codex, Cursor, OpenRouter)
   marsmelo memory [list | add <user|note> <text> | rm <id>]     What Marsmelo knows about you
   marsmelo skills [list | rm <id>]                             Routines Marsmelo learned
   marsmelo schedule [list | add <name> <spec> <task> | rm <id> | tick]
   marsmelo runs                                                Recent runs and spend
   marsmelo say \"<text>\" [--voice <name>] [--rate 1.0]          Speak a line with the Mac's own voice (test)
-  marsmelo mcp                                                 Serve Marsmelo's tools over MCP (stdio)
+  marsmelo mcp [--practice] [--demo]                           Serve Marsmelo's tools over MCP (stdio)
+  marsmelo mcp --print-config [--client claude|cursor|codex|opencode]   Settings to paste into a coding agent
   marsmelo bench [--models a,b] [--runs N] [--task \"...\"]      Time models on the practice email task
   marsmelo connect [--key K] [--base-url U] [--speed] [--save]  Paste any API key: find the provider, the models and the best one
   marsmelo connect --local [--base-url U] [--model M] [--save] [--local-only]
@@ -135,6 +137,9 @@ async fn main() -> Result<()> {
     if cmd == "uninstall" {
         return update_cmd::uninstall(&args, &data_dir());
     }
+    if cmd == "mcp" && flag(&args, "--print-config") {
+        return mcp_cmd::print_config(&std::env::current_exe()?.canonicalize()?, opt(&args, "--client").as_deref());
+    }
     let rt = Runtime::open(&data_dir())?;
     match cmd {
         "update" => update_cmd::update(&args, &rt, &data_dir()).await?,
@@ -211,20 +216,29 @@ async fn main() -> Result<()> {
             }
         }
         "doctor" => {
-            let p = mm_core::desktop::permissions();
+            let exe = std::env::current_exe()?.canonicalize()?;
+            let r = mm_core::doctor::report(&rt, &exe).await;
+            if flag(&args, "--json") {
+                println!("{}", serde_json::to_string_pretty(&r)?);
+                if !r.ok {
+                    std::process::exit(1);
+                }
+                return Ok(());
+            }
             let s = rt.settings();
+            let p = &r.permissions;
             println!("Accessibility:     {}", if p.accessibility { "allowed" } else { "NOT allowed (System Settings → Privacy & Security → Accessibility)" });
             println!("Screen Recording:  {}", if p.screen_recording { "allowed" } else { "not allowed (only needed for screenshots)" });
             println!("Model key:         {}", if rt.has_api_key() { "found" } else { "none (offline demo brain)" });
             println!("Brain:             {} via {}", s.brain_model, s.provider);
             println!("Mode:              {}", if s.practice { "practice (dry run)" } else { s.mode.as_str() });
             println!("Practice mode:     {}", s.practice);
-            for a in rt.agents().await {
-                println!("Agent:             {} at {} ({})", a.kind.label(), a.path, a.version.unwrap_or_default());
+            println!("Marsmelo app:      {}", if r.app["running"] == true { "running" } else { "not running (MCP risky steps are refused without it)" });
+            for a in &r.agents {
+                println!("Agent:             {} at {} ({})", a["name"].as_str().unwrap_or(""), a["path"].as_str().unwrap_or(""), a["version"].as_str().unwrap_or(""));
             }
-            rt.sync_connectors().await;
-            for c in rt.connector_status().await {
-                println!("Connector:         {} — {}", c.name, if c.running { format!("{} tools", c.tools.len()) } else { c.error.unwrap_or("stopped".into()) });
+            for c in &r.connectors {
+                println!("Connector:         {} — {}", c["name"].as_str().unwrap_or(""), if c["running"] == true { format!("{} tools", c["tools"]) } else { c["error"].as_str().unwrap_or("stopped").to_string() });
             }
             println!("Data:              {}", rt.data_dir.display());
         }
@@ -312,8 +326,17 @@ async fn main() -> Result<()> {
         }
         "mcp" => {
             rt.sync_connectors().await;
-            let tools = Arc::new(mm_core::mcp_server::MarsmeloTools { rt: rt.clone() });
-            mm_mcp::serve_stdio("marsmelo", env!("CARGO_PKG_VERSION"), tools).await?;
+            let mut tools = mm_core::mcp_server::MarsmeloTools::new(rt.clone());
+            if flag(&args, "--practice") || flag(&args, "--demo") {
+                // For trying it out: a pretend Mail window, nothing real is touched. Not saved.
+                let mut s = rt.settings();
+                s.practice = true;
+                if flag(&args, "--demo") {
+                    s.provider = "demo".into();
+                }
+                tools = tools.with_settings(s);
+            }
+            mm_mcp::serve_stdio("marsmelo", env!("CARGO_PKG_VERSION"), Arc::new(tools)).await?;
         }
         "bench" => bench(&args).await?,
         "connect" if flag(&args, "--local") => local_cmd(&args, &rt, true).await?,

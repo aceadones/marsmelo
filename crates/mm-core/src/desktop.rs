@@ -25,6 +25,19 @@ pub struct ViewNode {
     pub disabled: bool,
 }
 
+/// A screenshot and where it sits on the screen.
+#[derive(Clone, Debug)]
+pub struct Capture {
+    /// JPEG as a `data:image/jpeg;base64,...` URL.
+    pub data_url: String,
+    /// The screen rectangle (points) the picture covers.
+    pub rect: Rect,
+    /// Pixel size of the picture.
+    pub px: (u32, u32),
+    /// Marsmelo's own overlay windows are known to be absent from the picture.
+    pub overlay_excluded: bool,
+}
+
 /// What the agent sees: compact text plus element frames.
 #[derive(Clone, Debug, Serialize)]
 pub struct View {
@@ -265,6 +278,12 @@ pub trait Desktop: Send + Sync {
     fn reset_takeover(&self);
     /// JPEG data URL of the front window (or screen), with the screen rect.
     fn screenshot(&self) -> Result<(String, Rect, (u32, u32))>;
+    /// A screenshot of the whole screen or of the window last read, shrunk to `max_side`.
+    /// Never contains Marsmelo's own overlay windows.
+    fn capture(&self, _whole_screen: bool, _max_side: u32) -> Result<Capture> {
+        let (data_url, rect, px) = self.screenshot()?;
+        Ok(Capture { data_url, rect, px, overlay_excluded: true })
+    }
     /// Tell the desktop how to act (Background or Visual). Practice ignores it.
     fn set_mode(&self, _mode: Mode) {}
     /// Replace a text field's content when `set_text` could not. The default is
@@ -710,18 +729,20 @@ impl Desktop for MacDesktop {
     }
 
     fn screenshot(&self) -> Result<(String, Rect, (u32, u32))> {
-        let frame = self
-            .last
-            .lock()
-            .unwrap()
-            .as_ref()
-            .and_then(|(s, _)| s.window_frame)
-            .unwrap_or_else(|| {
-                let (w, h) = mm_capture::main_display_size().unwrap_or((1512.0, 982.0));
-                Rect { x: 0.0, y: 0.0, w, h }
-            });
-        let shot = mm_capture::capture_region(frame.x, frame.y, frame.w, frame.h, 1280)?;
-        Ok((shot.data_url(), frame, (shot.px_w, shot.px_h)))
+        let c = self.capture(false, 1280)?;
+        Ok((c.data_url, c.rect, c.px))
+    }
+
+    fn capture(&self, whole_screen: bool, max_side: u32) -> Result<Capture> {
+        let (dw, dh) = mm_capture::main_display_size().unwrap_or((1512.0, 982.0));
+        let display = Rect { x: 0.0, y: 0.0, w: dw, h: dh };
+        let frame = if whole_screen {
+            display
+        } else {
+            self.last.lock().unwrap().as_ref().and_then(|(s, _)| s.window_frame).unwrap_or(display)
+        };
+        let shot = mm_capture::capture_region(frame.x, frame.y, frame.w, frame.h, max_side)?;
+        Ok(Capture { data_url: shot.data_url(), rect: frame, px: (shot.px_w, shot.px_h), overlay_excluded: shot.overlay_excluded })
     }
 }
 
