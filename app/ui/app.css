@@ -460,3 +460,20 @@ kbd{font:11px var(--font);color:var(--text-3);letter-spacing:.04em}
 @keyframes mmtap{50%{transform:scale(.88)}}
 @media (prefers-reduced-motion:reduce){.mm-cur{transition-duration:1ms!important}.mm-compose{animation:none}}
 .tl-done{color:var(--text-3);font-size:12px;flex:none;margin-top:1px}
+
+/* Local models (Settings) */
+.lm-srvs{display:flex;flex-direction:column;gap:6px}
+.lm-srv{display:flex;align-items:center;gap:9px;font-size:13px;padding:8px 12px;border-radius:10px;background:var(--surface-2);border:1px solid var(--border)}
+.lm-srv .sp{flex:1}
+.lm-srv .dim,.lm-pull .dim{color:var(--text-3);font-size:12px}
+.lm-srv .lm-why{max-width:60%;text-align:right}
+.lm-tags{display:flex;gap:6px;flex-wrap:wrap}
+.lm-h{font-size:12px;font-weight:600;color:var(--text-2);margin:2px 0 -4px}
+.lm-advice{line-height:1.5}
+.lm-pull{display:flex;align-items:center;gap:10px;margin-top:8px}
+.lm-pull code{flex:1;padding:5px 9px;border-radius:7px;background:var(--surface);border:1px solid var(--border);color:var(--text);user-select:text;-webkit-user-select:text}
+.lm-only{display:flex;align-items:center;gap:12px;padding-top:4px}
+.lm-only small{display:block;color:var(--text-3);font-size:12px;margin-top:1px}
+.lm .model-row .warn{display:block}
+.stt-list{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
+.stt-list .dot{display:inline-block;width:7px;height:7px;margin-right:4px}
