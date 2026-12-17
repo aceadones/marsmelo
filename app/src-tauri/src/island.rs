@@ -157,6 +157,10 @@ pub fn set_action_speed(st: State<'_, AppState>, app: AppHandle, speed: Option<S
 /// so the caller starts a normal task instead.
 #[tauri::command]
 pub fn follow_up(st: State<'_, AppState>, ist: State<'_, IslandState>, app: AppHandle, text: String) -> Value {
+    // On a live call, typed words go straight to the live model.
+    if st.live.text(text.clone()) {
+        return json!({"kind": "steer", "queued": 0});
+    }
     if !st.rt.is_running() {
         return json!({"kind": "idle", "queued": ist.queue.lock().unwrap().len()});
     }

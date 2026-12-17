@@ -21,6 +21,7 @@ use call::{call_expand, call_minimize, call_mute, call_pill_reset, call_pill_sav
 mod call;
 mod draw;
 mod island;
+mod live;
 mod trust;
 mod timeline;
 mod updates;
@@ -30,6 +31,7 @@ struct AppState {
     rt: Arc<Runtime>,
     voice: VoiceState,
     call: call::CallState,
+    live: live::LiveState,
     speaker: mm_core::speech::Speaker,
     /// The current run was asked for by voice (drives "speak when asked").
     by_voice: AtomicBool,
@@ -412,6 +414,9 @@ fn voice_start_inner(app: &AppHandle, locale: Option<String>, target: &str) -> R
     let st = app.state::<AppState>();
     if st.call.active() {
         return Err("You are on a call: just talk, or end the call first.".into());
+    }
+    if st.live.active() {
+        return Err("You are on a live call: just talk, or end it first.".into());
     }
     let mut cur = st.voice.cur.lock().map_err(|_| "voice lock poisoned".to_string())?;
     if cur.is_some() {
@@ -1500,6 +1505,7 @@ fn main() {
             rt: rt.clone(),
             voice: VoiceState::default(),
             call: Default::default(),
+            live: Default::default(),
             speaker: Default::default(),
             by_voice: AtomicBool::new(false),
             cursor: Mutex::new((0.0, 0.0)),
@@ -1699,6 +1705,12 @@ fn main() {
             call_start,
             call_stop,
             call_toggle,
+            live::live_start,
+            live::live_stop,
+            live::live_mute,
+            live::live_state,
+            live::live_support,
+            live::live_interrupt,
             call_mute,
             call_state,
             call_requeue,
@@ -1742,6 +1754,7 @@ fn main() {
                 tauri::RunEvent::Exit => {
                     voice_kill(app);
                     call::end(app, "quit");
+                    live::end(app);
                     app.state::<AppState>().speaker.stop();
                 }
                 _ => {}

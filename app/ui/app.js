@@ -129,7 +129,7 @@ const hasThread=()=>S.chatId!=null||S.msgs.length>0||!!S.R;
 /* ---------- composer ---------- */
 const running=()=>!!(S.R&&!S.R.fin);
 function compBox(ph){
-  return `<div data-slot="perm" hidden></div><div data-slot="call" hidden></div><div class="comp-box"><textarea id="cin" rows="1" placeholder="${esc(ph)}" spellcheck="true"></textarea><span class="vpill">${MMVoice.BARS}<span>Listening</span></span><button class="callbtn" data-act="call">${MMCall.ICON}</button><button class="mic" data-act="mic" title="Speak (click to start, click again to finish)">${ic('mic')}</button><button class="send" id="send" data-act="send" title="Send">${ic('up')}</button></div>`;
+  return `<div data-slot="perm" hidden></div><div data-slot="call" hidden></div><div class="comp-box"><textarea id="cin" rows="1" placeholder="${esc(ph)}" spellcheck="true"></textarea><span class="vpill">${MMVoice.BARS}<span>Listening</span></span><button class="livesw" hidden>Live</button><button class="callbtn" data-act="call">${MMCall.ICON}</button><button class="mic" data-act="mic" title="Speak (click to start, click again to finish)">${ic('mic')}</button><button class="send" id="send" data-act="send" title="Send">${ic('up')}</button></div>`;
 }
 /* ---------- voice ---------- */
 const V=MMVoice.create({

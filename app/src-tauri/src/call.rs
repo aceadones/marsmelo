@@ -126,6 +126,9 @@ pub fn start(app: &AppHandle) -> R<()> {
     if st.voice.cur.lock().map(|c| c.is_some()).unwrap_or(false) {
         return Err("Finish the push-to-talk recording first.".into());
     }
+    if st.live.active() {
+        return Err("You are on a live call. End it first.".into());
+    }
     let path = sidecar_path()?;
     let cfg = st.rt.settings();
     let mut cmd = Command::new(path);

@@ -15,6 +15,7 @@ pub mod early;
 pub mod events;
 pub mod instant;
 pub mod island;
+pub mod live;
 pub mod locate;
 pub mod looping;
 pub mod mcp_server;

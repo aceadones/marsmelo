@@ -60,3 +60,19 @@ html.pillpage,html.pillpage body{background:transparent!important;overflow:hidde
 .cp-b.end{background:var(--accent);color:var(--accent-fg)}
 .cp-b.end:hover{opacity:.85}
 @media (prefers-reduced-motion:reduce){.cs-dot{animation:none}}
+
+/* Live: the switch next to the call button, and the Live section (same card as On call) */
+.livesw{flex:none;display:inline-flex;align-items:center;gap:5px;height:24px;padding:0 9px;border-radius:99px;border:1px solid var(--border);background:none;color:var(--text-3);font-size:11.5px;font-weight:500;cursor:pointer;transition:var(--t)}
+.livesw::before{content:"";width:6px;height:6px;border-radius:50%;background:currentColor;opacity:.5}
+.livesw:hover:not(:disabled){background:var(--hover);color:var(--text)}
+.livesw.on{background:var(--accent);color:var(--accent-fg);border-color:transparent}
+.livesw.on::before{opacity:1}
+.livesw:disabled{cursor:default;opacity:.6}
+.livesw[hidden]{display:none}
+.callbtn.live:not(.on){color:var(--text);box-shadow:inset 0 0 0 1.5px var(--text-3)}
+.lv-pill{font-size:11px;font-weight:500;padding:1px 8px;border-radius:99px;background:var(--surface-3);color:var(--text-2)}
+.lv-pill[data-st=connected]{background:var(--accent);color:var(--accent-fg)}
+.lv-pill[data-st=reconnecting]{background:var(--surface-3);color:var(--text);animation:lvblink 1.2s ease-in-out infinite}
+@keyframes lvblink{50%{opacity:.45}}
+.cs-tx.warn{color:var(--bad)}
+.cs-b[hidden]{display:none}
