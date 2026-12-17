@@ -460,3 +460,7 @@ kbd{font:11px var(--font);color:var(--text-3);letter-spacing:.04em}
 @keyframes mmtap{50%{transform:scale(.88)}}
 @media (prefers-reduced-motion:reduce){.mm-cur{transition-duration:1ms!important}.mm-compose{animation:none}}
 .tl-done{color:var(--text-3);font-size:12px;flex:none;margin-top:1px}
+
+/* Windows: a native title bar replaces the Mac traffic lights, and there is no dictation button. */
+.win .app.collapsed .main-top{padding-left:18px}
+.win .mic{display:none}

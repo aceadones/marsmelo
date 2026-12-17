@@ -3,10 +3,11 @@
 (()=>{
 'use strict';
 const A=()=>window.MMApp;
-const STEPS=['welcome','perms','practice','connect','done'];
+/* Windows has no permission gates for what Marsmelo does, so that step is skipped there. */
+const STEPS=(window.MMPlat&&MMPlat.win)?['welcome','practice','connect','done']:['welcome','perms','practice','connect','done'];
 const OB={step:0,auto:{mic:'unknown',speech:'unknown',automation:'unknown'},poll:null,timers:[]};
 
-const kbd=hk=>String(hk||'Alt+Space').split('+').map(k=>({alt:'⌥',option:'⌥',shift:'⇧',cmd:'⌘',command:'⌘',ctrl:'⌃',control:'⌃',space:'Space'}[k.toLowerCase()]||k)).join('');
+const kbd=hk=>(window.MMPlat&&MMPlat.win)?String(hk||'Ctrl+Alt+Space'):String(hk||'Alt+Space').split('+').map(k=>({alt:'⌥',option:'⌥',shift:'⇧',cmd:'⌘',command:'⌘',ctrl:'⌃',control:'⌃',space:'Space'}[k.toLowerCase()]||k)).join('');
 const badge=(ok,warn)=>`<span class="badge ${ok?'ok':'warn'}">${ok?'Granted':warn||'Needed'}</span>`;
 
 function open(){OB.step=0;OB.auto={mic:'unknown',speech:'unknown',automation:'unknown'};render();}
