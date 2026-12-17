@@ -73,6 +73,16 @@ pub fn explain(e: &anyhow::Error) -> String {
     }
 }
 
+/// Turn a speech-server error into what the person reads: a local-only block is shown as is.
+pub fn explain_speech(e: &anyhow::Error) -> String {
+    let t = format!("{e:#}");
+    if t.contains(LOCAL_ONLY_CODE) {
+        t.split_once("] ").map(|(_, m)| m.to_string()).unwrap_or(t)
+    } else {
+        t
+    }
+}
+
 /// What a request carries, by kind: `text`, `ax_tree` (the screen list), `screenshot`.
 pub fn measure(req: &ChatRequest) -> (usize, Vec<&'static str>) {
     let mut bytes = serde_json::to_vec(&req.messages).map(|v| v.len()).unwrap_or(0);

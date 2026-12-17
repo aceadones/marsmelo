@@ -28,10 +28,11 @@ impl Settings {
 }
 
 impl Runtime {
-    /// Turn a recording into text with the speech server from Settings.
-    pub async fn transcribe_wav(&self, wav: &[u8]) -> Result<String> {
+    /// Turn a recording into text with the speech server from Settings. `locale` (like "en-US", or empty)
+    /// is the language hint.
+    pub async fn transcribe_wav(&self, wav: &[u8], locale: &str) -> Result<String> {
         let s = self.settings();
-        let t = s.transcriber("")?;
+        let t = s.transcriber(locale)?;
         self.guard_speech(&s, wav.len())?;
         t.transcribe(wav).await
     }
@@ -100,7 +101,7 @@ mod tests {
         s.stt_base_url = url;
         rt.save_settings(&s).unwrap();
         let wav = mm_models::transcribe::silence_wav(1);
-        assert_eq!(rt.transcribe_wav(&wav).await.unwrap(), "open safari");
+        assert_eq!(rt.transcribe_wav(&wav, "").await.unwrap(), "open safari");
         assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 1);
         let log = rt.store.list_model_requests(10).unwrap();
         assert_eq!((log.len(), log[0].kinds.as_str(), log[0].provider.as_str(), log[0].local, log[0].blocked), (1, "audio", "Speech server", true, false));
@@ -115,7 +116,7 @@ mod tests {
         s.stt_base_url = "https://stt.example.com/v1".into();
         s.local_only = true;
         rt.save_settings(&s).unwrap();
-        let e = rt.transcribe_wav(&mm_models::transcribe::silence_wav(1)).await.unwrap_err().to_string();
+        let e = rt.transcribe_wav(&mm_models::transcribe::silence_wav(1), "").await.unwrap_err().to_string();
         assert!(e.contains("Local only is on") && e.contains("stt.example.com"), "{e}");
         let log = rt.store.list_model_requests(10).unwrap();
         assert!(log[0].blocked && !log[0].local);
@@ -123,7 +124,7 @@ mod tests {
         let (url, _) = fake_server("hi");
         s.stt_base_url = url;
         rt.save_settings(&s).unwrap();
-        assert_eq!(rt.transcribe_wav(&mm_models::transcribe::silence_wav(1)).await.unwrap(), "hi");
+        assert_eq!(rt.transcribe_wav(&mm_models::transcribe::silence_wav(1), "").await.unwrap(), "hi");
     }
 
     #[test]

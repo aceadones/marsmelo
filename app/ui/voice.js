@@ -43,7 +43,7 @@ function create(opts){
   // Put the composer back as it was, but never over something the person typed.
   function restore(){if(lastSet!==null&&untouched())write(base);lastSet=null;}
   function endSession(){sid=null;starting=false;cancelAsked=false;buffer=[];clearTimeout(guard);}
-  function arm(){clearTimeout(guard);guard=setTimeout(()=>{if(state==='finishing'){const id=sid;endSession();setState('idle');restore();opts.onError&&opts.onError('Voice input did not answer. Try again.');if(id!=null)invoke('voice_cancel',{session:id}).catch(()=>{});}},12000);}
+  function arm(ms){clearTimeout(guard);guard=setTimeout(()=>{if(state==='finishing'){const id=sid;endSession();setState('idle');restore();opts.onError&&opts.onError('Voice input did not answer. Try again.');if(id!=null)invoke('voice_cancel',{session:id}).catch(()=>{});}},ms||12000);}
   async function start(){
     if(state!=='idle')return;
     if(opts.canStart&&!opts.canStart())return;
@@ -86,6 +86,8 @@ function create(opts){
         break;
       case 'status':if(state==='idle'){base=opts.getText?opts.getText():'';ctx=opts.getContext?opts.getContext():null;lastSet=null;setState('starting');}break;
       case 'level':if(state==='idle')break;level(p.rms);break;
+      /* A speech server is turning the recording into text: wait longer than usual. */
+      case 'busy':if(state==='finishing')arm(Number(p.ms)||60000);break;
       case 'partial':
         if(state==='idle')break;
         if(state==='starting')setState('listening');
