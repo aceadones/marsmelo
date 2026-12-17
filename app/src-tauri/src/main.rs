@@ -380,13 +380,45 @@ fn voice_start_inner(app: &AppHandle, locale: Option<String>, target: &str) -> R
     let target = target.to_string();
     std::thread::spawn(move || {
         let mut terminal = false;
+        // Early start: safe steps begin while the person is still holding the key.
+        let early = call::early_driver(&app2);
+        early.reset();
+        let ticking = Arc::new(AtomicBool::new(true));
+        {
+            let (early, ticking) = (early.clone(), ticking.clone());
+            std::thread::spawn(move || {
+                while ticking.load(Ordering::SeqCst) {
+                    early.tick();
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+            });
+        }
         for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-            let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
+            let Ok(mut v) = serde_json::from_str::<Value>(&line) else { continue };
             if matches!(v["type"].as_str(), Some("final") | Some("error")) {
                 terminal = true;
             }
+            match v["type"].as_str() {
+                Some("partial") => early.partial(v["text"].as_str().unwrap_or("")),
+                Some("level") => early.level(v["rms"].as_f64().unwrap_or(0.0)),
+                Some("final") => {
+                    let text = v["text"].as_str().unwrap_or("").to_string();
+                    let plan = early.finish(&text);
+                    match plan.remaining {
+                        Some(rest) => v["text"] = json!(rest),
+                        None => {
+                            // Everything already ran: the window clears the box and sends nothing.
+                            v["text"] = json!("");
+                            v["early_consumed"] = json!(true);
+                        }
+                    }
+                }
+                _ => {}
+            }
             voice_emit(&app2, &target, id, v);
         }
+        ticking.store(false, Ordering::SeqCst);
+        early.reset();
         // The sidecar is gone. Reap it (outside the lock) and tell the window, unless it was cancelled.
         let st = app2.state::<AppState>();
         let mine = st.voice.cur.lock().ok().and_then(|mut cur| if cur.as_ref().map(|s| s.id) == Some(id) { cur.take() } else { None });
@@ -966,6 +998,27 @@ async fn usage(st: State<'_, AppState>) -> R<Value> {
     Ok(st.rt.usage().await)
 }
 
+/// Phrases that missed the instant list but were one simple action, and the shortcuts saved from them.
+#[tauri::command]
+fn instant_info(st: State<'_, AppState>) -> R<Value> {
+    Ok(json!({"suggestions": st.rt.store.list_suggestions(30).map_err(aerr)?, "shortcuts": st.rt.store.list_shortcuts().map_err(aerr)?}))
+}
+
+#[tauri::command]
+fn instant_save(st: State<'_, AppState>, id: i64) -> R<Value> {
+    Ok(json!(st.rt.store.save_suggestion_as_shortcut(id).map_err(aerr)?))
+}
+
+#[tauri::command]
+fn instant_dismiss(st: State<'_, AppState>, id: i64) -> R<()> {
+    st.rt.store.dismiss_suggestion(id).map_err(aerr)
+}
+
+#[tauri::command]
+fn instant_delete(st: State<'_, AppState>, id: i64) -> R<()> {
+    st.rt.store.delete_shortcut(id).map_err(aerr)
+}
+
 #[tauri::command]
 fn runs(st: State<'_, AppState>) -> R<Value> {
     Ok(json!(st.rt.store.list_runs(100).map_err(aerr)?))
@@ -1499,6 +1552,10 @@ fn main() {
             reveal_data_dir,
             usage,
             runs,
+            instant_info,
+            instant_save,
+            instant_dismiss,
+            instant_delete,
             show_main,
             hide_bar,
             bar_reset_pos,

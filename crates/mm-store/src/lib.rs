@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use std::str::FromStr;
 use std::sync::{Arc, Mutex, MutexGuard};
 
+pub mod early;
 mod memory;
 pub mod schedule;
 mod text;
@@ -111,6 +112,10 @@ pub struct Run {
     pub tokens_out: i64,
     pub started_at: i64,
     pub finished_at: Option<i64>,
+    /// Milliseconds from the first heard word (or the run start) to the first action.
+    pub time_to_first_action_ms: Option<i64>,
+    /// The early-start path fired for this run.
+    pub early: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -245,6 +250,7 @@ impl Store {
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
         conn.pragma_update(None, "foreign_keys", true)?;
         migrate(&mut conn)?;
+        early::ensure_schema(&conn)?;
         Ok(Store { conn: Arc::new(Mutex::new(conn)) })
     }
 
@@ -546,8 +552,8 @@ impl Store {
     pub fn list_runs(&self, limit: usize) -> Result<Vec<Run>> {
         let c = self.lock();
         let mut st = c.prepare(
-            "SELECT id,chat_id,task,provider,model,status,summary,steps,cost_usd,tokens_in,tokens_out,started_at,finished_at
-             FROM runs ORDER BY started_at DESC, id DESC LIMIT ?1",
+            "SELECT runs.id,chat_id,task,provider,model,status,summary,steps,cost_usd,tokens_in,tokens_out,started_at,finished_at,e.ttfa_ms,COALESCE(e.early,0)
+             FROM runs LEFT JOIN run_early e ON e.run_id=runs.id ORDER BY started_at DESC, runs.id DESC LIMIT ?1",
         )?;
         let rows = st.query_map([limit as i64], |r| {
             Ok(Run {
@@ -564,6 +570,8 @@ impl Store {
                 tokens_out: r.get(10)?,
                 started_at: r.get(11)?,
                 finished_at: r.get(12)?,
+                time_to_first_action_ms: r.get(13)?,
+                early: r.get::<_, i64>(14)? != 0,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)

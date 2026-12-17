@@ -31,6 +31,17 @@ use tauri::{AppHandle, Emitter, Listener, Manager, State};
 pub const PILL: (f64, f64) = (320.0, 68.0);
 const PILL_MARGIN: (f64, f64) = (20.0, 84.0);
 
+/// The early-start driver (partial transcripts begin safe steps before the sentence ends).
+/// Shared by call mode and push-to-talk; made on first use.
+pub fn early_driver(app: &AppHandle) -> Arc<mm_core::early::EarlyDriver> {
+    static D: std::sync::OnceLock<Arc<mm_core::early::EarlyDriver>> = std::sync::OnceLock::new();
+    D.get_or_init(|| {
+        let rt = app.state::<AppState>().rt.clone();
+        mm_core::early::EarlyDriver::new(rt, super::emitter(app, false), tauri::async_runtime::handle().inner().clone())
+    })
+    .clone()
+}
+
 #[derive(Default)]
 pub struct CallState {
     live: Mutex<Option<Arc<Live>>>,
@@ -229,6 +240,7 @@ fn on_sidecar(app: &AppHandle, live: &Arc<Live>, v: Value) {
                 && !c.mic_muted
             {
                 c.ep.level(now, rms);
+                early_driver(app).level(rms);
             }
             emit(app, json!({"type": "level", "rms": rms}));
         }
@@ -246,6 +258,7 @@ fn on_sidecar(app: &AppHandle, live: &Arc<Live>, v: Value) {
             if shown != c.last_text {
                 c.last_text = shown.clone();
                 drop(c);
+                early_driver(app).partial(&shown);
                 emit(app, json!({"type": "transcript", "text": shown}));
             }
         }
@@ -268,6 +281,7 @@ fn tick_loop(app: &AppHandle, live: &Arc<Live>) {
     while !live.stop.load(Ordering::SeqCst) {
         std::thread::sleep(Duration::from_millis(100));
         let now = live.now();
+        early_driver(app).tick();
         let speaking = st.speaker.is_speaking();
         let ui = *st.call.ui.lock().unwrap();
         let running = st.rt.is_running();
@@ -341,6 +355,12 @@ fn emit_send(app: &AppHandle, text: &str) {
 fn handle_utterance(app: &AppHandle, live: &Arc<Live>, text: &str) {
     let st = app.state::<AppState>();
     let now = live.now();
+    // Steps that already started while the person was talking are not run again: only the rest goes on.
+    let plan = early_driver(app).finish(text);
+    let Some(text) = plan.remaining.as_deref() else {
+        emit(app, json!({"type": "utterance", "text": text, "action": "early"}));
+        return;
+    };
     let (running, awaiting) = {
         let c = live.core.lock().unwrap();
         (st.rt.is_running() || now < c.last_send + 1500, c.awaiting)

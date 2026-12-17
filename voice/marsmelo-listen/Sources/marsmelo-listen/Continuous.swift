@@ -89,7 +89,9 @@ final class ContinuousListener: @unchecked Sendable {
         lock.lock()
         guard g == gen, !muted else { lock.unlock(); return }
         var text = lastText
+        var stable = false
         if let result {
+            stable = (result.bestTranscription.segments.last?.confidence ?? 0) > 0
             text = result.bestTranscription.formattedString
             if text != lastText { lastChange = Date() }
             lastText = text
@@ -97,7 +99,7 @@ final class ContinuousListener: @unchecked Sendable {
         let finished = (result?.isFinal ?? false) || error != nil
         lock.unlock()
         if !finished {
-            emit(["type": "partial", "text": text, "gen": g])
+            emit(["type": "partial", "text": text, "stable": stable, "gen": g])
             return
         }
         // The task ended by itself (timeout, "no speech", or an error): keep its words, start over.

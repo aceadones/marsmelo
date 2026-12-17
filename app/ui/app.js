@@ -507,6 +507,15 @@ async function pBots(){
 const sw=(k,on)=>`<label class="switch"><input type="checkbox" data-s="${k}" ${on?'checked':''}><i></i></label>`;
 const seg=(k,opts,cur)=>`<div class="seg" data-seg="${k}">${opts.map(([v,l])=>`<button data-v="${v}" class="${cur===v?'on':''}">${l}</button>`).join('')}</div>`;
 const row=(t,sub,ctl,col)=>`<div class="row ${col?'col':''}"><div class="lbl"><b>${t}</b>${sub?`<small>${sub}</small>`:''}</div>${ctl||''}</div>`;
+/* Settings -> Instant: early start switch, phrases that could be shortcuts, saved shortcuts. */
+function instantSection(s,ii){
+  const sug=(ii.suggestions||[]).map(x=>row(`“${esc(x.phrase)}”`,`${esc(x.label)} · heard ${x.count}×. Save it to run instantly, with no AI call.`,`<button class="btn sm primary" data-act="inst-save" data-id="${x.id}">Save as shortcut</button><button class="btn sm" data-act="inst-dismiss" data-id="${x.id}">Dismiss</button>`)).join('');
+  const sc=(ii.shortcuts||[]).map(x=>row(`“${esc(x.phrase)}”`,esc(x.label),`<button class="btn sm" data-act="inst-delete" data-id="${x.id}">Remove</button>`)).join('');
+  return `<h2>Instant</h2><div class="card rows">
+    ${row('Start while I’m still talking','Simple, safe steps (open an app, scroll, switch tabs, volume) begin as soon as the words are clear, and the screen is read ahead for longer tasks. Anything that sends, deletes or pays still waits for the full sentence.',sw('early_start',s.early_start!==false))}
+    ${sug||row('No suggestions yet','When a request goes to the AI but turns out to be one simple action, it shows up here.','')}
+    ${sc?`<div class="row col"><b>Your shortcuts</b></div>${sc}`:''}</div>`;
+}
 async function pSettings(){
   await refreshState();await MMPerm.refresh(false);
   S.rm=await _inv('remote_status').catch(()=>null);
@@ -514,6 +523,8 @@ async function pSettings(){
   const s=S.settings,st=S.st||{},p=st.permissions||{};
   const ch=s.update_channel==='beta'?'beta':'stable',chLabel=ch==='beta'?'Beta':'Stable';
   const us=await _inv('update_status',{check:false}).catch(()=>null);
+  const ii=await _inv('instant_info').catch(()=>null)||{suggestions:[],shortcuts:[]};
+  const instSec=instantSection(s,ii);
   const chanNote=ch==='beta'||(us&&us.note)?`<div class="row col chan-note">${ch==='beta'?'<p>You’re on the <b>Beta</b> channel. You’ll be offered prerelease builds, which can be rough around the edges. You can switch back any time; switching back never installs an older version.</p>':''}${us&&us.note?`<p>${esc(us.note)}</p>`:''}</div>`:'';
   const perm=(ok,label,sub,key,pane)=>row(label,sub,`<span class="badge ${ok?'ok':'warn'}">${ok?'Granted':'Needed'}</span>${ok?'':`<button class="btn sm primary" data-act="perm-grant">Grant</button>`}<button class="btn sm" data-act="perm-open" data-pane="${pane}">Open Settings</button>`);
   const vperm=(k,label,sub)=>{const v=MMPerm.state[k],ok=v==='authorized';return row(label,sub+(v==='restricted'?' This Mac restricts it.':''),`<span class="badge ${ok?'ok':'warn'}">${ok?'Granted':'Needed'}</span>${ok?'':`<button class="btn sm primary" data-act="perm-voice">${v==='notDetermined'||v==='unknown'?'Grant':'Try again'}</button>`}<button class="btn sm" data-act="perm-open" data-pane="${k}">Open Settings</button><button class="btn sm" data-act="perm-voice-check">Check again</button>`);};
@@ -576,6 +587,7 @@ async function pSettings(){
     ${row('Speaking speed','','<div style="display:flex;gap:10px;align-items:center"><input class="range" type="range" min="0.6" max="1.6" step="0.1" data-s="speech_rate" data-num="1" value="'+(s.speech_rate||1)+'"><b id="sr-v" style="width:36px">'+Number(s.speech_rate||1).toFixed(1)+'×</b></div>')}
     <div data-slot="perm" hidden></div>
   </div>
+  ${instSec}
   <h2>Appearance</h2><div class="card rows">${row('Theme','',seg('theme',[['system','System'],['light','Light'],['dark','Dark']],s.theme||'system'))}</div>
   <h2>About</h2><div class="card rows">${row('Marsmelo',`<span class="sel">v${esc(st.version||'')} · ${chLabel}</span>`,'')}${row('Release channel','<b class="chan-line">Stable</b>: tested releases. <b class="chan-line">Beta</b>: new features first, may have rough edges.',seg('update_channel',[['stable','Stable'],['beta','Beta']],ch))}${chanNote}${row('Check for updates','Looks at GitHub Releases when Marsmelo opens and every 6 hours. Updates never install while a task is running.',sw('auto_check_updates',s.auto_check_updates!==false)+`<button class="btn sm" data-act="upd-check">Check now</button>`)}${row('Data folder',`<span class="mono sel">${esc(st.data_dir||'')}</span>`,`<button class="btn sm" data-act="reveal-data">Show in Finder</button>`)}</div></div>`;
 }
@@ -697,6 +709,7 @@ document.addEventListener('click',async e=>{
       if(S.chatId===id){S.msgs=[];S.chatId=null;}
       await loadChats();renderNav();renderMain();break;}
     case 'send':doSend();break;
+    case 'inst-save':case 'inst-dismiss':case 'inst-delete':{const cmd={'inst-save':'instant_save','inst-dismiss':'instant_dismiss','inst-delete':'instant_delete'}[a];const r=await inv(cmd,{id});if(r!==ERR){toast(a==='inst-save'?'Saved. It now runs instantly.':'Done');const y=view.scrollTop;await renderMain();view.scrollTop=y;}break;}
     case 'speak-test':inv('speak_test',{voice:S.settings.speech_voice||'',rate:Number(S.settings.speech_rate)||1});break;
     case 'mic':inv('speak_stop');if(V.active)V.toggle();else MMPerm.gate().then(ok=>{if(ok)V.toggle();});break;
     case 'call':MMCall.toggle();break;

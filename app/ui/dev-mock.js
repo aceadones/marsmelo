@@ -8,7 +8,7 @@ const mm=p=>emit('mm',p);
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 
 const db={
-  settings:{action_speed:'balanced',legacy_pills:false,provider:'openrouter',base_url:'https://api.example.com/v1',brain_model:'google/gemini-2.5-flash',checker_model:'',grounder_model:'',locator_model:'',fast_mode:true,mouse_speed:'normal',mode:'background',confirm_seconds:4,always_ask:false,remote_can_use_connectors:false,takeover:true,practice:false,learn:true,max_rounds:30,custom_instructions:'Keep replies short. Prefer Safari.',delegate_writes:false,hotkey:'Alt+Space',voice_locale:'',voice_auto_send:true,speak_replies:'when_asked',speech_voice:'',speech_rate:1,update_channel:/channel=beta/.test(location.search)?'beta':'stable',push_to_talk_hotkey:'Alt+Shift+Space',theme:(/theme=(light|dark)/.exec(location.search)||[0,'system'])[1],remote_enabled:false,relay_url:'http://127.0.0.1:8787',relay_embedded:true,onboarded:!/onboard/.test(location.search)?true:false},
+  settings:{action_speed:'balanced',legacy_pills:false,provider:'openrouter',base_url:'https://api.example.com/v1',brain_model:'google/gemini-2.5-flash',checker_model:'',grounder_model:'',locator_model:'',fast_mode:true,mouse_speed:'normal',mode:'background',confirm_seconds:4,always_ask:false,remote_can_use_connectors:false,takeover:true,practice:false,learn:true,max_rounds:30,custom_instructions:'Keep replies short. Prefer Safari.',delegate_writes:false,hotkey:'Alt+Space',voice_locale:'',voice_auto_send:true,speak_replies:'when_asked',speech_voice:'',speech_rate:1,update_channel:/channel=beta/.test(location.search)?'beta':'stable',push_to_talk_hotkey:'Alt+Shift+Space',theme:(/theme=(light|dark)/.exec(location.search)||[0,'system'])[1],remote_enabled:false,relay_url:'http://127.0.0.1:8787',relay_embedded:true,early_start:true,onboarded:!/onboard/.test(location.search)?true:false},
   has_key:true,
   perms:{accessibility:true,screen_recording:false},
   running:false,
@@ -44,6 +44,8 @@ const db={
     {id:11,chat_id:3,task:'Write a new email to sam@example.com',provider:'openrouter',model:'google/gemini-2.5-flash',status:'done',summary:'Drafted',steps:7,cost_usd:0.0042,tokens_in:21000,tokens_out:900,started_at:now()-3700,finished_at:now()-3680},
     {id:10,chat_id:2,task:'Open Safari and go to apple.com',provider:'openrouter',model:'google/gemini-2.5-flash',status:'done',summary:'Done',steps:3,cost_usd:0.0011,tokens_in:8000,tokens_out:300,started_at:now()-86400,finished_at:now()-86390},
     {id:9,chat_id:1,task:'Tidy my Downloads folder',provider:'openrouter',model:'anthropic/claude-sonnet',status:'gave_up',summary:'',steps:14,cost_usd:0.092,tokens_in:90000,tokens_out:2100,started_at:now()-86400*4,finished_at:now()-86400*4+90}],
+  inst_sug:[{id:1,phrase:'bring up the notes thing',action_json:'{}',label:'Open Notes',count:3,last_seen:now()},{id:2,phrase:'make it scroll a lot',action_json:'{}',label:'Scroll down',count:2,last_seen:now()}],
+  inst_sc:[{id:9,phrase:'jot something down',norm:'jot something down',action_json:'{}',label:'Open Notes',created_at:now()}],
   nextId:100
 };
 const MODELS=[
@@ -273,6 +275,10 @@ const H={
   show_main:()=>null,
   speak_stop:()=>{console.log('[mock] speak_stop');return null;},
   speak_test:a=>{console.log('[mock] speak_test',a);return null;},
+  instant_info:()=>({suggestions:db.inst_sug,shortcuts:db.inst_sc}),
+  instant_save:({id})=>{const i=db.inst_sug.findIndex(x=>x.id===id);if(i<0)return null;const [x]=db.inst_sug.splice(i,1);const sc={id:x.id,phrase:x.phrase,norm:x.phrase.toLowerCase(),action_json:x.action_json,label:x.label,created_at:now()};db.inst_sc.unshift(sc);return sc;},
+  instant_dismiss:({id})=>{db.inst_sug=db.inst_sug.filter(x=>x.id!==id);return null;},
+  instant_delete:({id})=>{db.inst_sc=db.inst_sc.filter(x=>x.id!==id);return null;},
   voices:()=>[{name:'Samantha',locale:'en_US'},{name:'Daniel',locale:'en_GB'},{name:'Anna',locale:'de_DE'}],
   voice_start:({target})=>{const t=target||'main';const sid=(window.__vsid=(window.__vsid||0)+1);const ev=o=>emit('voice',{...o,session:sid});let n=0;const words='open Safari and go to apple dot com'.split(' ');
     ev({type:'status',text:'Waiting'});
