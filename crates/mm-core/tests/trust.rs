@@ -57,7 +57,7 @@ fn rig(calls: Vec<ToolCall>) -> Rig {
         inbox.clone(),
         emit,
         1,
-        ["press", "set_text", "done", "say", "open_app"].map(String::from),
+        ["press", "set_text", "done", "say", "open_app", "scroll", "type_text"].map(String::from),
     );
     Rig { rt, desk, events, inbox, agent }
 }
@@ -94,16 +94,28 @@ async fn a_never_rule_aborts_the_step_and_says_why() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn an_ask_rule_forces_one_countdown_per_run() {
-    let r = rig(vec![call("press", json!({"id": 1})), call("press", json!({"id": 1}))]);
+async fn an_ask_rule_asks_again_for_each_press_or_typed_text() {
+    // One "yes" covers one action. Pressing or typing again is a new question.
+    let r = rig(vec![call("press", json!({"id": 1})), call("press", json!({"id": 1})), call("type_text", json!({"text": "x"}))]);
     let _ = r.rt.app_rules();
     r.rt.store.upsert_app_rule("com.apple.mail", "app", "ask", "Mail").unwrap();
     let out = run(&r).await;
     assert_eq!(out.status, RunStatus::Done);
     let c = confirms(&r);
-    assert_eq!(c.len(), 1, "one approval covers the run: {c:?}");
+    assert_eq!(c.len(), 3, "{c:?}");
     assert!(c[0].1.contains("Mail is set to ask first"), "{c:?}");
-    assert_eq!(r.desk.log.lock().unwrap().len(), 2, "both presses ran after the countdown");
+    assert_eq!(r.desk.log.lock().unwrap().len(), 3, "all three ran, each after its own countdown");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_ask_rule_for_scrolling_covers_the_run() {
+    let r = rig(vec![call("scroll", json!({"direction": "down"})), call("scroll", json!({"direction": "up"}))]);
+    let _ = r.rt.app_rules();
+    r.rt.store.upsert_app_rule("com.apple.mail", "app", "ask", "Mail").unwrap();
+    let out = run(&r).await;
+    assert_eq!(out.status, RunStatus::Done);
+    assert_eq!(confirms(&r).len(), 1, "scrolling is covered by the one approval for working in the app");
+    assert_eq!(r.desk.log.lock().unwrap().len(), 2);
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -697,6 +697,7 @@ impl Desktop for MacDesktop {
     }
 
     fn open_url(&self, url: &str) -> Result<()> {
+        crate::rules::open_url_scheme_ok(url).map_err(|e| anyhow!(e))?;
         mm_input::open_url(url)?;
         // The default browser takes it: follow whichever app is in front next.
         *self.target.lock().unwrap() = None;

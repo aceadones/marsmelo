@@ -144,6 +144,11 @@ pub struct AuditedBrain {
     local_only: bool,
 }
 
+/// Wrap a brain so every request is logged and, with Local only on, refused unless the endpoint is on this Mac.
+pub fn wrap_for(brain: Arc<dyn Brain>, store: &Store, run_id: Option<i64>, s: &Settings, model: &str) -> Arc<dyn Brain> {
+    AuditedBrain::wrap(brain, store.clone(), run_id, endpoint_of(s, model), s.local_only)
+}
+
 impl AuditedBrain {
     pub fn wrap(inner: Arc<dyn Brain>, store: Store, run_id: Option<i64>, ep: Endpoint, local_only: bool) -> Arc<dyn Brain> {
         Arc::new(AuditedBrain { inner, store, run_id, ep, local_only })
@@ -168,6 +173,14 @@ impl Brain for AuditedBrain {
 }
 
 impl Runtime {
+    /// The model for a request that is not a run (tidying memory, ...): logged by kind, and refused
+    /// when Local only is on and the endpoint is not on this Mac. Every request to a brain should go
+    /// through here or through the run's own wrap, so no caller can skip Local only.
+    pub fn audited_brain(&self, s: &Settings, run_id: Option<i64>) -> (Arc<dyn Brain>, String) {
+        let (brain, model) = self.brain(s);
+        (wrap_for(brain, &self.store, run_id, s, &model), model)
+    }
+
     /// Refuse (and log) a one-off request to a fixed endpoint when `local_only` is on, else log it.
     /// Used by paths that build their own client (finding things in screenshots).
     pub fn guard_request(&self, provider: &str, host: &str, model: &str, bytes: usize, kinds: &[&str]) -> Result<()> {
@@ -321,6 +334,28 @@ mod tests {
         b.chat(req(vec![Message::user("ok")]), &|_| {}).await.unwrap();
         assert_eq!(*echo.0.lock().unwrap(), 1);
         assert!(store.list_model_requests(1).unwrap()[0].local);
+    }
+
+    #[tokio::test]
+    async fn tidying_memory_cannot_skip_local_only() {
+        // The memory tidy-up sends people's names, emails and facts to the model: Local only must stop it.
+        let rt = Runtime::open_in_memory().unwrap();
+        let mut s = rt.settings();
+        s.provider = "openai-compatible".into();
+        s.base_url = "https://api.example.com/v1".into();
+        s.local_only = true;
+        let echo = Arc::new(Echo(Mutex::new(0)));
+        let b = wrap_for(echo.clone(), &rt.store, None, &s, "some-model");
+        let e = b.chat(req(vec![Message::user("Sam's email is sam@example.com")]), &|_| {}).await.unwrap_err();
+        assert!(format!("{e}").contains(LOCAL_ONLY_CODE), "{e}");
+        assert_eq!(*echo.0.lock().unwrap(), 0, "nothing reaches the model");
+        s.local_only = false;
+        wrap_for(echo.clone(), &rt.store, None, &s, "some-model").chat(req(vec![Message::user("x")]), &|_| {}).await.unwrap();
+        assert_eq!(*echo.0.lock().unwrap(), 1);
+        // No code path in the tidy-up takes the raw brain: they all go through `audited_brain`.
+        let src = include_str!("dream.rs").split("#[cfg(test)]").next().unwrap();
+        assert!(!src.contains("self.brain("), "dream.rs must use audited_brain");
+        assert!(src.matches("audited_brain(").count() >= 2);
     }
 
     #[tokio::test]
