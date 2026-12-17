@@ -173,6 +173,16 @@ impl Settings {
         self.brain_model = model.into();
     }
 
+    /// How much to ask of the model in use: cloud models get everything, small models on this Mac get
+    /// a shorter screen list and fewer tools (see [`mm_models::local::profile_for`]).
+    pub fn model_profile(&self, model: &str) -> mm_models::local::Profile {
+        if self.provider == "openai-compatible" {
+            mm_models::local::profile_for(&self.base_url, model)
+        } else {
+            mm_models::local::profile_for(mm_models::OPENROUTER_BASE, model)
+        }
+    }
+
     fn endpoint_label(&self) -> &str {
         if self.provider_name.is_empty() { "Custom endpoint" } else { &self.provider_name }
     }
@@ -674,6 +684,7 @@ impl Runtime {
         // Practice mode must not reach anything real: no connectors, no delegation.
         // Remote runs (phone, Telegram) never delegate; connectors only if the person allowed it.
         let can_delegate = !agents.is_empty() && model != "offline-demo" && !settings.practice && !origin.is_remote();
+        let profile = settings.model_profile(&model);
         let mut tool_specs = tools::builtin_tools(can_delegate);
         let connector_names = if !tools::connectors_allowed(origin, &settings) {
             vec![]
@@ -682,6 +693,10 @@ impl Runtime {
             tool_specs.extend(self.connectors.tool_specs().await);
             self.connectors.names().await
         };
+        // A small model on this Mac gets the core tools only: long tool lists make it pick the wrong one.
+        if profile.slim {
+            tool_specs = tools::slim_tools(tool_specs);
+        }
         let front_app = if settings.practice { Some("Mail".to_string()) } else { desktop::front_app_name() };
         let skill_files = skills::list(&skills::skills_dir(&self.data_dir));
         let picked: Vec<skills::SkillFile> = skills::pick(&skill_files, task, front_app.as_deref(), 2).into_iter().cloned().collect();
@@ -696,6 +711,7 @@ impl Runtime {
             can_delegate,
             practice: settings.practice,
             mode: settings.mode,
+            compact: profile.slim,
         });
         let system = format!("{system_base}{}", draw::prompt_note(intent));
 
@@ -961,6 +977,7 @@ mod tests {
                 can_delegate: false,
                 practice,
                 mode,
+                compact: false,
             })
         };
         assert!(note(false, Mode::Background).contains("Mode: Background"));

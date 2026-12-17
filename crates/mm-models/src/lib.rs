@@ -10,6 +10,7 @@ pub mod connect;
 pub mod local;
 pub mod mock;
 pub mod recommend;
+pub mod transcribe;
 mod sse;
 #[cfg(test)]
 mod testutil;

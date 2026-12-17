@@ -65,6 +65,37 @@ pub fn builtin_tools(can_delegate: bool) -> Vec<ToolSpec> {
     t
 }
 
+/// The tools a small local model gets: the ones that cover most tasks. Long tool lists make small models
+/// pick the wrong tool or lose the thread.
+pub const CORE_TOOLS: &[&str] = &["press", "set_text", "click", "click_at", "type_text", "key", "scroll", "open_app", "open_url", "wait", "find_on_screen", "say", "ask_user", "set_title", "done"];
+
+/// Most connector tools a small model is shown.
+const SLIM_CONNECTOR_TOOLS: usize = 6;
+
+/// Cut a tool list down for a small model: the core tools, a few connector tools, and one short sentence of
+/// description each. The model is told in its prompt that nothing else exists.
+pub fn slim_tools(tools: Vec<ToolSpec>) -> Vec<ToolSpec> {
+    let mut connectors = 0;
+    tools
+        .into_iter()
+        .filter(|t| {
+            if CORE_TOOLS.contains(&t.name.as_str()) {
+                return true;
+            }
+            if t.name.starts_with("mcp_") && connectors < SLIM_CONNECTOR_TOOLS {
+                connectors += 1;
+                return true;
+            }
+            false
+        })
+        .map(|mut t| {
+            let first = t.description.split(". ").next().unwrap_or(&t.description).trim_end_matches('.');
+            t.description = short(first, 110);
+            t
+        })
+        .collect()
+}
+
 /// May this run see connector (mcp_*) tools? Practice never; remote runs only if allowed.
 pub fn connectors_allowed(origin: crate::RunOrigin, s: &crate::Settings) -> bool {
     !s.practice && (!origin.is_remote() || s.remote_can_use_connectors)
@@ -199,6 +230,27 @@ pub fn short(s: &str, n: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn slim_tools_keep_the_core_and_a_few_connectors() {
+        let mut all = builtin_tools(true);
+        for i in 0..9 {
+            all.push(spec(&format!("mcp_files_{i}"), "A connector tool. With a second sentence.", obj(json!({}), &[])));
+        }
+        let slim = slim_tools(all.clone());
+        let names: Vec<&str> = slim.iter().map(|t| t.name.as_str()).collect();
+        assert!(names.contains(&"press") && names.contains(&"done") && names.contains(&"set_text"));
+        for gone in ["bridge", "repeat", "watch", "remember", "delegate"] {
+            assert!(!names.contains(&gone), "{gone} should be dropped");
+        }
+        assert_eq!(names.iter().filter(|n| n.starts_with("mcp_")).count(), 6);
+        assert_eq!(slim.len(), CORE_TOOLS.len() + 6);
+        assert!(slim.len() < all.len());
+        // One short sentence each, and the parameters are untouched.
+        assert!(slim.iter().all(|t| t.description.chars().count() <= 111 && !t.description.contains(". ")));
+        assert_eq!(slim.iter().find(|t| t.name == "press").unwrap().parameters, all.iter().find(|t| t.name == "press").unwrap().parameters);
+    }
+
     #[test]
     fn combos_are_canonical() {
         assert_eq!(normalize_combo("shift+cmd+d"), normalize_combo("cmd+shift+d"));

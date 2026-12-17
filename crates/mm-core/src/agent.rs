@@ -176,6 +176,8 @@ pub struct Agent {
     calls: Mutex<Vec<(String, Value)>>,
     /// A screen read ahead by the early start, used for the first look.
     first_view: Mutex<Option<View>>,
+    /// How much this model is asked to read and write (shorter for small local models).
+    profile: mm_models::local::Profile,
 }
 
 /// Replace every full screen list in the history with a short note.
@@ -218,6 +220,7 @@ impl Agent {
         advertised: impl IntoIterator<Item = String>,
     ) -> Self {
         desktop.set_mode(settings.mode);
+        let profile = settings.model_profile(&model);
         Agent {
             rt,
             desktop,
@@ -239,7 +242,13 @@ impl Agent {
             intent: Mutex::new(None),
             calls: Mutex::new(vec![]),
             first_view: Mutex::new(None),
+            profile,
         }
+    }
+
+    /// The screen as text for the model: the whole list, or a shorter one for a small local model.
+    fn digest(&self, v: &View) -> String {
+        crate::desktop::shorten_view_text(v, self.profile.max_nodes, self.profile.max_screen_chars)
     }
 
     /// Set where this run came from (Local by default). Remote origins never delegate,
@@ -880,7 +889,7 @@ impl Agent {
         // Earlier turns of this conversation, then the new request with the live screen.
         let mut messages = vec![Message::system(system)];
         messages.extend(history);
-        messages.push(Message::user(format!("Task: {task}\n\nScreen:\n{}", view.text)));
+        messages.push(Message::user(format!("Task: {task}\n\nScreen:\n{}", self.digest(&view))));
         let mut said = String::new();
 
         let mut round = 0u32;
@@ -904,7 +913,7 @@ impl Agent {
                 model: self.model.clone(),
                 messages: messages.clone(),
                 tools: tools.clone(),
-                max_tokens: 1200,
+                max_tokens: self.profile.max_tokens,
                 temperature: 0.2,
                 no_reasoning: self.settings.fast_mode,
             };
@@ -1001,7 +1010,7 @@ impl Agent {
                 ScreenUpdate::Full => {
                     // A new full list replaces the old ones: they cost tokens and confuse ids.
                     omit_old_screens(&mut messages);
-                    next.push_str(&format!("Screen now:\n{}", view.text));
+                    next.push_str(&format!("Screen now:\n{}", self.digest(&view)));
                 }
                 ScreenUpdate::Diff(d) => {
                     next.push_str(&format!("Screen changes (same window, ids unchanged):\n{d}"));
@@ -1150,6 +1159,58 @@ mod tests {
 
     fn call(name: &str, args: Value) -> ToolCall {
         ToolCall { id: format!("c_{name}"), name: name.into(), arguments: args }
+    }
+
+    /// Remembers what it was asked, answers "done".
+    struct Recorder(Mutex<Vec<ChatRequest>>);
+
+    #[async_trait::async_trait]
+    impl Brain for Recorder {
+        fn name(&self) -> String {
+            "recorder".into()
+        }
+        async fn chat(&self, req: ChatRequest, on_event: &(dyn Fn(StreamEvent) + Send + Sync)) -> Result<mm_models::ChatResponse> {
+            self.0.lock().unwrap().push(req);
+            let c = ToolCall { id: "d".into(), name: "done".into(), arguments: json!({"summary": "ok"}) };
+            on_event(StreamEvent::ToolCall(c.clone()));
+            Ok(ChatResponse { model: "r".into(), tool_calls: vec![c], ..Default::default() })
+        }
+    }
+
+    async fn recorded_request(provider: &str, base_url: &str, model: &str) -> (ChatRequest, Agent) {
+        let rt = Runtime::open_in_memory().unwrap();
+        let rec = Arc::new(Recorder(Mutex::new(vec![])));
+        let mut settings = rt.settings();
+        settings.practice = true;
+        settings.provider = provider.into();
+        settings.base_url = base_url.into();
+        let agent = Agent::new(rt, Arc::new(PracticeDesktop::default()), rec.clone(), model.into(), settings, Arc::new(Inbox::default()), Arc::new(|_| {}), 1, ["done".to_string()]);
+        let _ = agent.run("t", vec![], "sys".into(), vec![]).await;
+        let req = rec.0.lock().unwrap()[0].clone();
+        (req, agent)
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_small_local_model_gets_a_shorter_screen_and_reply_budget() {
+        let long_view = || {
+            let mut nodes: Vec<crate::desktop::ViewNode> =
+                (1..=300).map(|i| crate::desktop::ViewNode { id: i, role: "AXButton".into(), label: Some(format!("Button {i}")), value: None, frame: None, actionable: true, focused: false, disabled: false }).collect();
+            nodes[0].focused = true;
+            let text = crate::desktop::view_text("Mail", Some("Inbox"), &nodes);
+            View { app: "Mail".into(), window: Some("Inbox".into()), text, nodes, took_ms: 0 }
+        };
+        let (req, small) = recorded_request("openai-compatible", "http://localhost:11434/v1", "qwen3-vl:8b").await;
+        assert_eq!(req.max_tokens, 700);
+        let short = small.digest(&long_view());
+        assert!(short.contains("(Shortened: showing") && short.lines().filter(|l| l.starts_with('[')).count() <= 70, "{short}");
+        // A big local model: longer list, normal reply budget.
+        let (req, big) = recorded_request("openai-compatible", "http://localhost:1234/v1", "qwen3-coder-30b").await;
+        assert_eq!(req.max_tokens, 1000);
+        assert!(big.digest(&long_view()).lines().filter(|l| l.starts_with('[')).count() > 70);
+        // Cloud models see the whole list, as before.
+        let (req, cloud) = recorded_request("openrouter", "https://openrouter.ai/api/v1", "deepseek/x").await;
+        assert_eq!(req.max_tokens, 1200);
+        assert_eq!(cloud.digest(&long_view()), long_view().text);
     }
 
     #[tokio::test(flavor = "multi_thread")]
