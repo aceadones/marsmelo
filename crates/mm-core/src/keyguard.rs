@@ -91,9 +91,7 @@ impl Runtime {
     /// The host the saved key belongs to. A key saved before hosts were recorded is filed under
     /// the host of the connection in use now, once, the first time it is looked at.
     pub fn key_host(&self) -> Option<String> {
-        if mm_sys::secrets::get_string(crate::KEYCHAIN_SERVICE, crate::KEYCHAIN_OPENROUTER).filter(|k| !k.trim().is_empty()).is_none() {
-            return None;
-        }
+        mm_sys::secrets::get_string(crate::KEYCHAIN_SERVICE, crate::KEYCHAIN_OPENROUTER).filter(|k| !k.trim().is_empty())?;
         if let Some(h) = self.store.get_setting(KEY_HOST_SETTING).ok().flatten().filter(|h| !h.is_empty()) {
             return Some(h);
         }

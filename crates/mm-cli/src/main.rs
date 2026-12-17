@@ -27,7 +27,9 @@ USAGE:
   marsmelo mcp [--practice] [--demo]                           Serve Marsmelo's tools over MCP (stdio)
   marsmelo mcp --print-config [--client claude|cursor|codex|opencode]   Settings to paste into a coding agent
   marsmelo bench [--models a,b] [--runs N] [--task \"...\"]      Time models on the practice email task
-  marsmelo connect [--key K] [--base-url U] [--speed] [--save]  Paste any API key: find the provider, the models and the best one
+  marsmelo connect [--key-stdin | --key K] [--base-url U] [--allow-key-host H] [--speed] [--save]
+                                                               Paste any API key: find the provider, the models and the best one
+                                                               (a saved key is only sent to the host it was saved for)
   marsmelo connect --local [--base-url U] [--model M] [--save] [--local-only]
                                                                Find Ollama / LM Studio on this Mac and use one of their models (no key)
   marsmelo models [filter]                                     Models your saved key can use (recommended one marked)
@@ -110,7 +112,19 @@ fn print_event(e: &Event) {
 }
 
 #[tokio::main]
-async fn main() -> Result<()> {
+async fn main() -> std::process::ExitCode {
+    mm_sys::redact::install_panic_hook();
+    match real_main().await {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(e) => {
+            // Never print a key an error happened to carry.
+            eprintln!("Error: {}", mm_sys::redact::redact(&format!("{e:#}")));
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
+
+async fn real_main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let cmd = args.first().map(String::as_str).unwrap_or("help");
     if matches!(cmd, "help" | "-h" | "--help") {
@@ -479,19 +493,73 @@ async fn bench(args: &[String]) -> Result<()> {
     Ok(())
 }
 
-/// The key for `connect`: --key, then the env vars (an env var also implies its provider), then the saved key.
-fn connect_key(args: &[String], rt: &Runtime) -> (String, Option<String>) {
+/// Where the key for `connect` came from.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum KeySource {
+    /// Typed now (--key, --key-stdin) or read from an environment variable: the person's choice for this run.
+    Given,
+    /// The one saved in the Keychain, which belongs to one host.
+    Saved,
+}
+
+/// Read one line from standard input (for `--key-stdin`: the key stays out of the process list and shell history).
+fn read_key_stdin() -> Result<String> {
+    let mut line = String::new();
+    std::io::stdin().read_line(&mut line)?;
+    let k = line.trim().to_string();
+    if k.is_empty() {
+        bail!("--key-stdin: nothing came in on standard input");
+    }
+    Ok(k)
+}
+
+/// The key for `connect`: --key / --key-stdin, then the env vars (an env var also implies its provider), then the saved key.
+fn connect_key(args: &[String], rt: &Runtime) -> Result<(String, Option<String>, KeySource)> {
+    if flag(args, "--key-stdin") {
+        return Ok((read_key_stdin()?, None, KeySource::Given));
+    }
     if let Some(k) = opt(args, "--key") {
-        return (k, None);
+        eprintln!("Note: a key on the command line stays in your shell history and shows in the process list. Prefer --key-stdin, or MARSMELO_API_KEY.");
+        return Ok((k, None, KeySource::Given));
     }
     for (var, base) in mm_models::connect::KEY_ENV_VARS {
         if let Ok(k) = std::env::var(var)
             && !k.trim().is_empty()
         {
-            return (k, base.map(String::from));
+            return Ok((k, base.map(String::from), KeySource::Given));
         }
     }
-    (rt.api_key().unwrap_or_default(), None)
+    Ok((rt.api_key().unwrap_or_default(), None, KeySource::Saved))
+}
+
+/// A saved key may only go to the host it was saved for. Returns the address to use, or an error that
+/// names both hosts and how to go ahead on purpose (`--key`, or `--allow-key-host <new host>`).
+fn check_saved_key(args: &[String], rt: &Runtime, hint: Option<&str>) -> Result<Option<String>> {
+    let settings = rt.settings();
+    // No address given: the saved key stays with the connection it was saved for.
+    let target = match hint {
+        Some(h) => h.to_string(),
+        None if settings.provider == "openai-compatible" => settings.base_url.clone(),
+        None => mm_models::OPENROUTER_BASE.to_string(),
+    };
+    guard_saved_key(rt.key_use(&target), opt(args, "--allow-key-host").as_deref())?;
+    Ok(Some(target))
+}
+
+/// The rule behind [`check_saved_key`], with no Keychain in it.
+fn guard_saved_key(u: mm_core::keyguard::KeyUse, allow_host: Option<&str>) -> Result<()> {
+    if let mm_core::keyguard::KeyUse::OtherHost { saved, wanted } = u {
+        let confirmed = allow_host.map(|h| h.trim().trim_end_matches('.').to_lowercase());
+        if !wanted.is_empty() && confirmed.as_deref() == Some(wanted.as_str()) {
+            eprintln!("Sending the saved key to {wanted} because you named it with --allow-key-host.");
+        } else {
+            bail!(
+                "the saved key belongs to {saved}, and you asked for {wanted}. Nothing was sent.\n\
+                 Use --key-stdin to give the key for {wanted}, or add --allow-key-host {wanted} to send the saved key there anyway."
+            )
+        }
+    }
+    Ok(())
 }
 
 fn print_report(r: &mm_models::connect::ConnectReport, limit: usize) {
@@ -529,8 +597,11 @@ fn print_report(r: &mm_models::connect::ConnectReport, limit: usize) {
 }
 
 async fn connect_cmd(args: &[String], rt: &Arc<Runtime>) -> Result<()> {
-    let (key, env_base) = connect_key(args, rt);
-    let hint = opt(args, "--base-url").or(env_base);
+    let (key, env_base, source) = connect_key(args, rt)?;
+    let mut hint = opt(args, "--base-url").or(env_base);
+    if source == KeySource::Saved && !key.is_empty() {
+        hint = check_saved_key(args, rt, hint.as_deref())?;
+    }
     let settings = rt.settings();
     let r = mm_models::connect::connect(&key, hint.as_deref(), Some(&settings.brain_model)).await.map_err(|e| anyhow::anyhow!("{}", e.message))?;
     print_report(&r, 15);
@@ -558,7 +629,10 @@ async fn connect_cmd(args: &[String], rt: &Arc<Runtime>) -> Result<()> {
     if flag(args, "--save") {
         let Some(model) = chosen else { bail!("nothing to save: no usable model found") };
         if !key.is_empty() {
-            rt.set_api_key(Some(&key))?;
+            // The key now belongs to the host it was just checked against.
+            rt.set_api_key_for(Some(&key), &r.provider.base_url)?;
+        } else if mm_core::keyguard::key_host_for(&r.provider.base_url).is_some_and(|h| rt.key_host().is_some_and(|k| k != h)) && !mm_core::privacy::is_local_url(&r.provider.base_url) {
+            println!("\nNote: the saved key belongs to {}, so it will not be sent to {}. Run connect again with --key-stdin to save a key for it.", rt.key_host().unwrap_or_default(), r.provider.base_url);
         }
         let mut s = rt.settings();
         s.apply_connection(r.openrouter, &r.provider.label, &r.provider.base_url, &model);
@@ -572,11 +646,22 @@ async fn connect_cmd(args: &[String], rt: &Arc<Runtime>) -> Result<()> {
 
 async fn models_cmd(args: &[String], rt: &Arc<Runtime>) -> Result<()> {
     let s = rt.settings();
-    let key = rt.api_key().unwrap_or_default();
-    if key.is_empty() && !s.base_url.contains("localhost") {
-        bail!("no key saved: run `marsmelo connect --key <your key>` first");
+    // Only the key saved for this host is used here; a key for another host is never sent.
+    let key = match rt.api_key_for_settings(&s) {
+        mm_core::keyguard::KeyUse::Key(k) => k,
+        other => {
+            if let Some(why) = other.explain() {
+                bail!("{why}");
+            }
+            String::new()
+        }
+    };
+    // Ask the server this connection really uses (an old base URL is ignored when the provider is OpenRouter).
+    let target = if s.provider == "openai-compatible" { s.base_url.clone() } else { mm_models::OPENROUTER_BASE.to_string() };
+    if key.is_empty() && !mm_core::privacy::is_local_url(&target) {
+        bail!("no key saved: run `marsmelo connect --key-stdin` first");
     }
-    let r = mm_models::connect::connect(&key, Some(&s.base_url), Some(&s.brain_model)).await.map_err(|e| anyhow::anyhow!("{}", e.message))?;
+    let r = mm_models::connect::connect(&key, Some(&target), Some(&s.brain_model)).await.map_err(|e| anyhow::anyhow!("{}", e.message))?;
     let filter = args.get(1).map(|f| f.to_lowercase()).unwrap_or_default();
     let mut r = r;
     if !filter.is_empty() {
@@ -711,4 +796,30 @@ async fn stt_cmd(args: &[String], rt: &Arc<Runtime>) -> Result<()> {
         println!("Add --save to use it for dictation.");
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mm_core::keyguard::KeyUse;
+
+    fn other(saved: &str, wanted: &str) -> KeyUse {
+        KeyUse::OtherHost { saved: saved.into(), wanted: wanted.into() }
+    }
+
+    #[test]
+    fn a_saved_key_is_not_sent_to_a_new_host_without_naming_it() {
+        let e = guard_saved_key(other("openrouter.ai", "evil.example"), None).unwrap_err().to_string();
+        assert!(e.contains("openrouter.ai") && e.contains("evil.example") && e.contains("--allow-key-host"), "{e}");
+        // Naming a different host does not confirm this one; the name must be exactly the new host.
+        assert!(guard_saved_key(other("openrouter.ai", "evil.example"), Some("openrouter.ai")).is_err());
+        assert!(guard_saved_key(other("openrouter.ai", "openrouter.ai.evil.com"), Some("openrouter.ai")).is_err());
+        assert!(guard_saved_key(other("openrouter.ai", "evil.example"), Some("EVIL.example.")).is_ok());
+    }
+
+    #[test]
+    fn the_same_host_or_no_key_goes_through() {
+        assert!(guard_saved_key(KeyUse::Key("k".into()), None).is_ok());
+        assert!(guard_saved_key(KeyUse::NoKey, None).is_ok());
+    }
 }

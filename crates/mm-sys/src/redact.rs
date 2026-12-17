@@ -153,6 +153,22 @@ pub fn redact(text: &str) -> String {
     out
 }
 
+/// Replace the default panic message with one that has key-like text hidden, so a crash report
+/// or a terminal scrollback never carries a key. The location is kept.
+pub fn install_panic_hook() {
+    std::panic::set_hook(Box::new(|info| {
+        let msg = if let Some(s) = info.payload().downcast_ref::<&str>() {
+            (*s).to_string()
+        } else if let Some(s) = info.payload().downcast_ref::<String>() {
+            s.clone()
+        } else {
+            "panic".to_string()
+        };
+        let at = info.location().map(|l| format!("{}:{}", l.file(), l.line())).unwrap_or_default();
+        eprintln!("marsmelo panicked at {at}: {}", redact(&msg));
+    }));
+}
+
 /// Is this env var name one that holds a secret (so its value must never be echoed)?
 pub fn is_secret_env_name(name: &str) -> bool {
     let n = name.to_ascii_uppercase();

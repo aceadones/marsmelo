@@ -2811,6 +2811,7 @@ dependencies = [
  "mm-instant",
  "mm-mcp",
  "mm-models",
+ "mm-sys",
  "mm-update",
  "serde_json",
  "tokio",

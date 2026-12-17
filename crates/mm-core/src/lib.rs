@@ -395,9 +395,18 @@ pub fn default_data_dir() -> PathBuf {
 impl Runtime {
     pub fn open(data_dir: &Path) -> Result<Arc<Runtime>> {
         // Chats, step text and connector settings: for this user only.
-        mm_sys::fsperm::private_dir(data_dir)?;
+        // Only a folder Marsmelo made, or one that already holds its database, is locked down: MARSMELO_DATA
+        // may point anywhere, and a shared folder must keep its mode.
+        let ours = !data_dir.exists() || data_dir.join("marsmelo.db").exists();
+        if ours {
+            mm_sys::fsperm::private_dir(data_dir)?;
+        } else {
+            std::fs::create_dir_all(data_dir)?;
+        }
         let store = Store::open_with_secrets(&data_dir.join("marsmelo.db"), Arc::new(keyguard::KeychainSecrets))?;
-        let _ = mm_sys::fsperm::private_data_folder(data_dir);
+        if ours {
+            let _ = mm_sys::fsperm::private_data_folder(data_dir);
+        }
         // A run older than 2 hours with no end was cut off by a crash or kill.
         let _ = store.close_stale_runs(2 * 3600);
         // A routine claimed by a ticker that was killed would otherwise look "running" forever.
