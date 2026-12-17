@@ -7,8 +7,8 @@ Optional and off by default. Marsmelo on your Mac polls Telegram for messages (n
 1. In Telegram, open **@BotFather**, send `/newbot`, pick a name and a username. BotFather replies with a token that looks like `123456789:ABC...`.
 2. In Marsmelo, open **Settings, Telegram**. Paste the token and press **Save**. It is stored in the macOS Keychain (service `Marsmelo`, account `telegram-bot-token`), never in the settings file.
 3. Switch **Control from Telegram** on.
-4. In Telegram, open your new bot and send `/start`. Marsmelo shows a 6-digit code in Settings. The code is never sent to Telegram.
-5. Send `/pair 123456` (with your code) to the bot. It answers "Paired". The code expires after 10 minutes and locks after 5 wrong tries.
+4. In Telegram, open your new bot and send `/start`. Marsmelo shows an 8-digit code in Settings. The code is never sent to Telegram.
+5. Send `/pair 12345678` (with your code) to the bot. It answers "Paired". The code expires after 10 minutes. Five wrong tries lock that chat out of pairing for 15 minutes (doubling each time it happens again, up to a day), so sending /start again does not give new guesses. If 20 wrong codes arrive within an hour from any chats, pairing is paused for everyone for an hour and Settings says so.
 
 Pair from a private chat with the bot; groups cannot be paired. To cut a chat off, press **Remove** next to it in Settings.
 
