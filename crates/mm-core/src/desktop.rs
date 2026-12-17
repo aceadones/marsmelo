@@ -735,6 +735,27 @@ pub struct PracticeDesktop {
     pub log: Mutex<Vec<String>>,
     /// Every message that was sent: (to, subject, body).
     pub sent: Mutex<Vec<(String, String, String)>>,
+    /// The email a bridge `mail compose` left open, waiting for `mail send`.
+    pub bridge_draft: Mutex<Option<(String, String, String)>>,
+}
+
+impl PracticeDesktop {
+    /// Practice mode never runs a bridge script, but a `mail` compose then
+    /// send should still leave the same trace a clicked one does.
+    pub fn bridge_mail(&self, action: &str, args: &serde_json::Value) {
+        let get = |k: &str| args[k].as_str().unwrap_or("").to_string();
+        match action {
+            "compose" | "draft" | "new_message" => {
+                *self.bridge_draft.lock().unwrap() = Some((get("to"), get("subject"), get("body")));
+            }
+            "send" => {
+                if let Some(d) = self.bridge_draft.lock().unwrap().take() {
+                    self.sent.lock().unwrap().push(d);
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 #[derive(Default)]
@@ -759,6 +780,7 @@ impl Default for PracticeDesktop {
             last: Mutex::new(None),
             log: Mutex::new(vec![]),
             sent: Mutex::new(vec![]),
+            bridge_draft: Mutex::new(None),
         }
     }
 }
@@ -1123,5 +1145,22 @@ mod tests {
         }
         other.text = view_text(&other.app, other.window.as_deref(), &other.nodes);
         assert_eq!(screen_update(Some(&v), &other), ScreenUpdate::Full);
+    }
+}
+
+#[cfg(test)]
+mod bridge_mail_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn bridge_compose_then_send_lands_in_sent() {
+        let d = PracticeDesktop::default();
+        d.bridge_mail("compose", &json!({"to": "sam@example.com", "subject": "Lunch", "body": "See you at 1"}));
+        assert!(d.sent.lock().unwrap().is_empty(), "compose alone sends nothing");
+        d.bridge_mail("send", &json!({}));
+        assert_eq!(d.sent.lock().unwrap().as_slice(), [("sam@example.com".into(), "Lunch".into(), "See you at 1".into())]);
+        d.bridge_mail("send", &json!({}));
+        assert_eq!(d.sent.lock().unwrap().len(), 1, "a second send has nothing to send");
     }
 }

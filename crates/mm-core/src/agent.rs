@@ -408,6 +408,9 @@ impl Agent {
     async fn bridge(&self, args: &Value) -> StepResult {
         let a = args.clone();
         let practice = self.settings.practice;
+        if practice && a["app"].as_str() == Some("mail") {
+            self.rt.practice_bridge_mail(a["action"].as_str().unwrap_or(""), &a["args"]);
+        }
         let activate = self.settings.mode == Mode::Visual;
         let inbox = self.inbox.clone();
         // A file moved to the Trash can be put back: remember where it was before it goes.

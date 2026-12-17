@@ -389,6 +389,9 @@ async fn bench_once(model: &str, task: &str, diff: bool, budget: f64) -> Result<
             // A custom task has no known side effect to check: finishing counts.
             true
         };
+    if !r.ok && std::env::var("MARSMELO_BENCH_DEBUG").is_ok() {
+        eprintln!("bench: {model} not ok: status {:?}, sent {:?}", out.status, sent);
+    }
     Ok(r)
 }
 

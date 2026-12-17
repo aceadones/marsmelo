@@ -483,6 +483,11 @@ impl Runtime {
         self.practice_desktop.sent.lock().unwrap().clone()
     }
 
+    /// Practice mode: remember a bridge mail compose or send as if it had happened.
+    pub fn practice_bridge_mail(&self, action: &str, args: &serde_json::Value) {
+        self.practice_desktop.bridge_mail(action, args);
+    }
+
     pub fn practice_log(&self) -> Vec<String> {
         self.practice_desktop.log.lock().unwrap().clone()
     }
