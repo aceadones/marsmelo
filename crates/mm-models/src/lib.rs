@@ -7,9 +7,12 @@
 //! * [`MockBrain`]: an offline planner for demos and tests (no key needed).
 
 pub mod connect;
+pub mod local;
 pub mod mock;
 pub mod recommend;
 mod sse;
+#[cfg(test)]
+mod testutil;
 
 use anyhow::{Context, Result, anyhow, bail};
 use async_trait::async_trait;
@@ -221,12 +224,50 @@ impl OpenAiCompat {
     }
 
     pub fn new(base_url: &str, api_key: impl Into<String>, label: &str) -> Self {
+        // A model on this Mac may need a minute to load and is slow to answer: wait much longer than for a cloud one.
+        let secs = if local::is_local_url(base_url) { 900 } else { 120 };
+        Self::with_timeout(base_url, api_key, label, secs)
+    }
+
+    /// Like [`new`](Self::new) with the longest one request may take, in seconds.
+    pub fn with_timeout(base_url: &str, api_key: impl Into<String>, label: &str, request_secs: u64) -> Self {
+        let connect = if local::is_local_url(base_url) { 3 } else { 8 };
         let http = reqwest::Client::builder()
-            .connect_timeout(Duration::from_secs(8))
-            .timeout(Duration::from_secs(120))
+            .connect_timeout(Duration::from_secs(connect))
+            .timeout(Duration::from_secs(request_secs))
             .build()
             .expect("http client");
         OpenAiCompat { base_url: base_url.trim_end_matches('/').to_string(), api_key: api_key.into(), http, label: label.into() }
+    }
+
+    /// The server is on this Mac (Ollama, LM Studio...).
+    fn is_local(&self) -> bool {
+        local::is_local_url(&self.base_url)
+    }
+
+    /// A readable version of a failed request to a server on this Mac, if there is one.
+    fn local_explain(&self, req: &ChatRequest, status: u16, body: &str) -> Option<String> {
+        if !self.is_local() {
+            return None;
+        }
+        let had_image = req.messages.iter().any(|m| matches!(&m.content, Some(Content::Parts(p)) if p.iter().any(|x| matches!(x, Part::ImageUrl { .. }))));
+        local::explain_chat_error(&self.label, &self.base_url, &req.model, status, body, had_image)
+    }
+
+    /// Send one chat request; a server that is down on this Mac gets a plain message.
+    async fn send_chat(&self, req: &ChatRequest) -> Result<reqwest::Response> {
+        match self.post("/chat/completions").json(&self.body(req, true)).send().await {
+            Ok(r) => Ok(r),
+            Err(e) if self.is_local() && (e.is_connect() || e.is_timeout()) => {
+                let m = if e.is_timeout() {
+                    format!("{} did not answer in time. A big model can take a while to load: try again, or pick a smaller one.", self.label)
+                } else {
+                    local::explain_chat_error(&self.label, &self.base_url, &req.model, 0, "", false).unwrap_or_else(|| e.to_string())
+                };
+                Err(anyhow!(m))
+            }
+            Err(e) => Err(anyhow::Error::new(e).context("model request")),
+        }
     }
 
     fn is_openrouter(&self) -> bool {
@@ -416,20 +457,28 @@ impl Brain for OpenAiCompat {
     async fn chat(&self, req: ChatRequest, on_event: &(dyn Fn(StreamEvent) + Send + Sync)) -> Result<ChatResponse> {
         let started = Instant::now();
         let mut req = req;
-        let mut resp = self.post("/chat/completions").json(&self.body(&req, true)).send().await.context("model request")?;
+        let mut resp = self.send_chat(&req).await?;
         if resp.status() == reqwest::StatusCode::BAD_REQUEST && req.no_reasoning {
             // Some models refuse to run with thinking off: retry once with it on.
-            let v: Value = resp.json().await.unwrap_or(Value::Null);
+            let raw = resp.text().await.unwrap_or_default();
+            let v: Value = serde_json::from_str(&raw).unwrap_or(Value::Null);
             let msg = error_text(&v).to_lowercase();
             if !msg.contains("reasoning") {
+                if let Some(m) = self.local_explain(&req, 400, &raw) {
+                    bail!("{m}");
+                }
                 bail!("{} error (400 Bad Request): {}", self.label, error_text(&v));
             }
             req.no_reasoning = false;
-            resp = self.post("/chat/completions").json(&self.body(&req, true)).send().await.context("model request")?;
+            resp = self.send_chat(&req).await?;
         }
         let status = resp.status();
         if !status.is_success() {
-            let v: Value = resp.json().await.unwrap_or(Value::Null);
+            let raw = resp.text().await.unwrap_or_default();
+            if let Some(m) = self.local_explain(&req, status.as_u16(), &raw) {
+                bail!("{m}");
+            }
+            let v: Value = serde_json::from_str(&raw).unwrap_or(Value::Null);
             bail!("{} error ({status}): {}", self.label, error_text(&v));
         }
         let mut out = ChatResponse { model: req.model.clone(), ..Default::default() };
@@ -546,6 +595,59 @@ mod tests {
         let b = c.body(&req("deepseek-chat", true), true);
         assert_eq!(b["max_tokens"], 300);
         assert!(b.get("prompt_cache_key").is_none() && b.get("reasoning_effort").is_none());
+    }
+
+    // ---- servers on this Mac
+
+    fn local_req(model: &str, image: bool) -> ChatRequest {
+        let m = if image { Message::user_with_image("look", "data:image/png;base64,AA".into()) } else { Message::user("hi") };
+        ChatRequest { model: model.into(), messages: vec![m], tools: vec![], max_tokens: 50, temperature: 0.0, no_reasoning: true }
+    }
+
+    #[tokio::test]
+    async fn a_local_server_that_is_down_gets_a_plain_message() {
+        let dead = {
+            let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            format!("http://{}/v1", l.local_addr().unwrap())
+        };
+        let e = OpenAiCompat::new(&dead, "", "Ollama").chat(local_req("qwen3-vl:8b", false), &|_| {}).await.unwrap_err();
+        assert!(e.to_string().contains("Ollama is not answering at 127.0.0.1"), "{e}");
+    }
+
+    #[tokio::test]
+    async fn local_server_errors_say_what_to_do() {
+        let (base, _) = testutil::spawn(|r| {
+            let model = serde_json::from_str::<Value>(&r.body).map(|v| v["model"].as_str().unwrap_or("").to_string()).unwrap_or_default();
+            match model.as_str() {
+                "missing" => (404, json!({"error": {"message": "model \"missing\" not found, try pulling it first"}}).to_string()),
+                "no-tools" => (400, json!({"error": {"message": "registry.ollama.ai/library/no-tools:latest does not support tools"}}).to_string()),
+                "no-vision" => (400, json!({"error": {"message": "this model does not support image input"}}).to_string()),
+                _ => (500, "boom".into()),
+            }
+        })
+        .await;
+        let c = OpenAiCompat::new(&format!("{base}/v1"), "", "Ollama");
+        let err = |m: &str, img: bool| {
+            let c = c.clone();
+            let req = local_req(m, img);
+            async move { c.chat(req, &|_| {}).await.unwrap_err().to_string() }
+        };
+        assert!(err("missing", false).await.contains("ollama pull missing"));
+        assert!(err("no-tools", false).await.contains("cannot call tools"));
+        assert!(err("no-vision", true).await.contains("cannot look at pictures"));
+        // Anything else keeps the generic text.
+        assert!(err("other", false).await.contains("Ollama error (500"));
+    }
+
+    #[tokio::test]
+    async fn a_local_server_needs_no_key_and_streams() {
+        let (base, _) = testutil::spawn(|r| {
+            assert!(!r.head.contains("authorization"), "no key must be sent: {}", r.head);
+            (200, "data: {\"choices\":[{\"delta\":{\"content\":\"hello\"}}]}\n\ndata: [DONE]\n\n".to_string())
+        })
+        .await;
+        let r = OpenAiCompat::new(&format!("{base}/v1"), "", "LM Studio").chat(local_req("m", false), &|_| {}).await.unwrap();
+        assert_eq!(r.text, "hello");
     }
 
     #[test]
