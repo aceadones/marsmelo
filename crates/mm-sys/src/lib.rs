@@ -4,6 +4,7 @@
 //!
 //! * [`secrets`]: keys and tokens in the system store (Keychain on a Mac, Credential
 //!   Manager on Windows).
+//! * [`startmenu`]: the Windows Start menu as an app list (plain file reading, tested everywhere).
 //! * [`display`]: Windows only. Marsmelo's coordinates are "points" on every OS; on Windows a
 //!   point is a physical pixel divided by the display scale, so one unit means the same
 //!   thing to the window overlay, the screenshots and the pointer.
@@ -12,6 +13,7 @@
 //!   `lsappinfo` and NSWorkspace for this).
 
 pub mod secrets;
+pub mod startmenu;
 
 #[cfg(windows)]
 pub mod com;

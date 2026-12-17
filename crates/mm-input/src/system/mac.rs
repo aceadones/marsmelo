@@ -1,40 +1,13 @@
-//! System helpers for instant commands: media keys, quitting and hiding apps,
-//! volume, opening a web page in a chosen browser.
+//! macOS system helpers: media keys, quitting and hiding apps, volume, a web page in a chosen browser.
 
+use super::{MediaKey, RunningApp};
 use crate::MARSMELO_EVENT_TAG;
 use anyhow::{Result, anyhow, bail};
 use objc2_app_kit::{NSApplicationActivationPolicy, NSEvent, NSEventModifierFlags, NSEventType, NSWorkspace};
 use objc2_foundation::NSPoint;
 use std::ffi::c_void;
 
-/// A key on the top row of a Mac keyboard that is not a normal key.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum MediaKey {
-    VolumeUp,
-    VolumeDown,
-    BrightnessUp,
-    BrightnessDown,
-    Mute,
-    PlayPause,
-    Next,
-    Previous,
-}
-
 impl MediaKey {
-    pub fn from_name(n: &str) -> Option<MediaKey> {
-        Some(match n {
-            "volume_up" => MediaKey::VolumeUp,
-            "volume_down" => MediaKey::VolumeDown,
-            "brightness_up" => MediaKey::BrightnessUp,
-            "brightness_down" => MediaKey::BrightnessDown,
-            "mute" => MediaKey::Mute,
-            "play_pause" => MediaKey::PlayPause,
-            "next" => MediaKey::Next,
-            "previous" => MediaKey::Previous,
-            _ => return None,
-        })
-    }
-
     /// NX_KEYTYPE_* from IOKit's ev_keymap.h.
     pub fn nx_code(self) -> i64 {
         match self {
@@ -50,9 +23,10 @@ impl MediaKey {
     }
 }
 
+
 /// The `data1` word of a system-defined key event: key code in the high half,
 /// 0xA00 for key down and 0xB00 for key up in the low half.
-pub fn media_data1(code: i64, down: bool) -> i64 {
+pub(crate) fn media_data1(code: i64, down: bool) -> i64 {
     (code << 16) | if down { 0xA00 } else { 0xB00 }
 }
 
@@ -130,14 +104,6 @@ fn running(target: &str) -> Vec<objc2::rc::Retained<objc2_app_kit::NSRunningAppl
         .collect()
 }
 
-/// An app with a Dock icon that is running now.
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
-pub struct RunningApp {
-    pub name: String,
-    pub bundle_id: Option<String>,
-    pub pid: i32,
-}
-
 /// Regular (Dock) apps that are running, without this process. Names only, no windows.
 pub fn running_apps() -> Vec<RunningApp> {
     let me = std::process::id() as i32;
@@ -201,8 +167,7 @@ mod tests {
     fn media_words() {
         assert_eq!(media_data1(16, true), 0x10_0A00);
         assert_eq!(media_data1(16, false), 0x10_0B00);
-        assert_eq!(MediaKey::from_name("play_pause"), Some(MediaKey::PlayPause));
         assert_eq!(MediaKey::from_name("volume_up").unwrap().nx_code(), 0);
-        assert!(MediaKey::from_name("nope").is_none());
+        assert_eq!(MediaKey::PlayPause.nx_code(), 16);
     }
 }
