@@ -57,7 +57,7 @@ CERT_NAME="Marsmelo Local"
 # The public key every release is signed with. PLACEHOLDER: the owner replaces this line with the
 # one printed by scripts/release-keygen.sh before the first release (docs/RELEASING.md). While it
 # is a placeholder this script refuses to install, because it cannot tell a real release from a fake.
-RELEASE_PUBKEY="ssh-ed25519 REPLACE_WITH_RELEASE_PUBLIC_KEY"
+RELEASE_PUBKEY="ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKbhtvmHQMehV5eux1K0hapfZdxdQrfGS9xoLB+ad1S+"
 
 say() { printf '\n==> %s\n' "$*"; }
 note() { printf '    %s\n' "$*"; }

@@ -21,7 +21,7 @@ pub const PLACEHOLDER_MARK: &str = "REPLACE_WITH_RELEASE_PUBLIC_KEY";
 /// `scripts/release-keygen.sh` (`ssh-ed25519 AAAA...`) before the first release. Until then a
 /// build refuses every update, because it cannot tell a real release from a fake one. The
 /// release workflow fails a tag build that still contains the placeholder.
-pub const RELEASE_PUBLIC_KEY: &str = "ssh-ed25519 REPLACE_WITH_RELEASE_PUBLIC_KEY";
+pub const RELEASE_PUBLIC_KEY: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKbhtvmHQMehV5eux1K0hapfZdxdQrfGS9xoLB+ad1S+";
 
 /// The SSHSIG namespace. A signature made for anything else (another tool, another project)
 /// does not verify here.
