@@ -14,7 +14,7 @@ curl -fsSL https://github.com/aceadones/marsmelo/releases/latest/download/instal
 
 **Say it. Your Mac does it.**
 
-[![Licence: MIT](https://img.shields.io/badge/licence-MIT-3A3936?style=flat-square&labelColor=0E0E0D)](#licence)
+[![Licence: AGPL-3.0](https://img.shields.io/badge/licence-AGPL--3.0-3A3936?style=flat-square&labelColor=0E0E0D)](#licence)
 [![macOS 13+](https://img.shields.io/badge/macOS-13%2B-3A3936?style=flat-square&labelColor=0E0E0D&logo=apple&logoColor=white)](#install)
 [![Rust](https://img.shields.io/badge/Rust-first-3A3936?style=flat-square&labelColor=0E0E0D&logo=rust&logoColor=white)](crates)
 [![Tauri 2](https://img.shields.io/badge/Tauri-2-3A3936?style=flat-square&labelColor=0E0E0D&logo=tauri&logoColor=white)](app)
@@ -103,7 +103,7 @@ everything else is read from the front window, planned by a fast model and done 
 </tr>
 </table>
 
-Your keys live in the macOS Keychain (or `OPENROUTER_API_KEY`), never in files. Free and open source under MIT.
+Your keys live in the macOS Keychain (or `OPENROUTER_API_KEY`), never in files. Free and open source under AGPL-3.0.
 
 ### Instant commands
 
@@ -368,7 +368,7 @@ Issues and pull requests are welcome. Build from source (see above), try changes
 
 ## Licence
 
-MIT © 2026 NextLayer Labs. Free and open source. See [`LICENSE`](LICENSE).
+AGPL-3.0-or-later © 2026 NextLayer Labs. Free and open source. See [`LICENSE`](LICENSE).
 
 <div align="center">
 

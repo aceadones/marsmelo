@@ -99,5 +99,5 @@ Marsmelo.app
 ## 7. Open questions for Amal
 
 - Look and feel of command bar and overlay (next conversation).
-- Licence for Marsmelo itself (MIT vs Apache-2.0).
+- Licence for Marsmelo itself: decided, AGPL-3.0-or-later.
 - Minimum macOS version (ScreenCaptureKit needs 12.3+; newest APIs want 14/15+).
