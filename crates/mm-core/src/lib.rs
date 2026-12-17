@@ -2,6 +2,7 @@
 //! agent runs; both the app and the command-line tool sit on top of it.
 
 pub mod agent;
+pub mod applink;
 pub mod away;
 pub mod background;
 pub mod bridge_tool;
@@ -293,6 +294,8 @@ pub enum RunOrigin {
     Scheduled,
     Phone,
     Telegram,
+    /// Started by another coding agent through `marsmelo mcp`.
+    Mcp,
 }
 
 impl RunOrigin {
@@ -302,11 +305,17 @@ impl RunOrigin {
             RunOrigin::Scheduled => "scheduled",
             RunOrigin::Phone => "phone",
             RunOrigin::Telegram => "telegram",
+            RunOrigin::Mcp => "mcp",
         }
     }
     /// Started by a message from outside this Mac.
     pub fn is_remote(self) -> bool {
         matches!(self, RunOrigin::Phone | RunOrigin::Telegram)
+    }
+    /// Asked for by something other than the person at this Mac (a phone, a chat, or another
+    /// agent): every risky step waits for a real click, never a countdown that runs out.
+    pub fn needs_click(self) -> bool {
+        self.is_remote() || self == RunOrigin::Mcp
     }
 }
 
@@ -443,6 +452,17 @@ impl Runtime {
 
     pub fn has_api_key(&self) -> bool {
         self.api_key().is_some()
+    }
+
+    /// Where the model key comes from ("env", "keychain"), never the key itself.
+    pub fn api_key_source(&self) -> Option<&'static str> {
+        if self.env_key.is_some() {
+            Some("env")
+        } else if self.has_api_key() {
+            Some("keychain")
+        } else {
+            None
+        }
     }
 
     pub fn set_api_key(&self, key: Option<&str>) -> Result<()> {
@@ -673,7 +693,7 @@ impl Runtime {
         let agents = if settings.practice { vec![] } else { self.agents().await };
         // Practice mode must not reach anything real: no connectors, no delegation.
         // Remote runs (phone, Telegram) never delegate; connectors only if the person allowed it.
-        let can_delegate = !agents.is_empty() && model != "offline-demo" && !settings.practice && !origin.is_remote();
+        let can_delegate = !agents.is_empty() && model != "offline-demo" && !settings.practice && !origin.needs_click();
         let mut tool_specs = tools::builtin_tools(can_delegate);
         let connector_names = if !tools::connectors_allowed(origin, &settings) {
             vec![]

@@ -240,6 +240,7 @@ impl McpClient {
         Ok(ToolResult {
             text: parts.join("\n"),
             is_error: res.get("isError").and_then(|b| b.as_bool()).unwrap_or(false),
+            images: vec![],
         })
     }
 
