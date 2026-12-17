@@ -581,6 +581,9 @@ fn permissions_blocking(request: bool) -> Value {
         let id = child.id();
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_secs(if request { 90 } else { 8 }));
+            #[cfg(windows)]
+            let _ = Command::new("taskkill").args(["/PID", &id.to_string(), "/F"]).status();
+            #[cfg(not(windows))]
             let _ = Command::new("kill").arg(id.to_string()).status();
         })
     };

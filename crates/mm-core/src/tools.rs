@@ -12,6 +12,18 @@ fn obj(props: Value, required: &[&str]) -> Value {
 }
 
 pub fn builtin_tools(can_delegate: bool) -> Vec<ToolSpec> {
+    let mut t = mac_tools(can_delegate);
+    if cfg!(windows) {
+        // The app bridges drive Mac apps with AppleScript: there is nothing to call on Windows.
+        t.retain(|x| x.name != "bridge");
+        for x in &mut t {
+            x.description = crate::platform::adapt(&x.description);
+        }
+    }
+    t
+}
+
+fn mac_tools(can_delegate: bool) -> Vec<ToolSpec> {
     let mut t = vec![
         spec("press", "Press a button, link, menu item, checkbox, tab or row by its [id] from the screen list.",
              obj(json!({"id": {"type": "integer"}}), &["id"])),
@@ -118,14 +130,16 @@ pub fn risk(tool: &str, args: &Value, label: Option<&str>) -> Option<String> {
     match tool {
         "press" | "click" | "click_at" => word_hit(&label_l).map(|w| format!("This will {w}: \"{}\"", label.unwrap_or(""))),
         "key" => {
-            let c = normalize_combo(args["combo"].as_str().unwrap_or(""));
-            let is = |x: &str| c == normalize_combo(x);
+            let c = fold_for(&normalize_combo(args["combo"].as_str().unwrap_or("")), cfg!(windows));
+            let is = |x: &str| c == fold_for(&normalize_combo(x), cfg!(windows));
             if is("cmd+return") || is("cmd+shift+d") {
                 Some("This shortcut usually sends a message".into())
             } else if is("cmd+delete") || is("cmd+shift+delete") {
                 Some("This shortcut deletes".into())
-            } else if is("cmd+q") {
+            } else if is("cmd+q") || (cfg!(windows) && is("alt+f4")) {
                 Some("This quits the app".into())
+            } else if cfg!(windows) && is("win+l") {
+                Some("This locks your PC".into())
             } else if is("ctrl+cmd+q") {
                 Some("This locks your Mac".into())
             } else if is("shift+cmd+q") {
@@ -139,6 +153,22 @@ pub fn risk(tool: &str, args: &Value, label: Option<&str>) -> Option<String> {
         "delegate" if args["agent"].is_string() => Some("This hands the task to a coding agent on your Mac".into()),
         _ => None,
     }
+}
+
+/// On Windows "cmd" means ctrl, so the Mac shortcuts we watch for are compared as ctrl ones.
+/// ("ctrl+cmd+q", the Mac lock shortcut, stays itself: it is not a Windows shortcut.)
+pub(crate) fn fold_for(c: &str, windows: bool) -> String {
+    if !windows {
+        return c.to_string();
+    }
+    let mut parts: Vec<&str> = vec![];
+    for p in c.split('+') {
+        let p = if p == "cmd" { "ctrl" } else { p };
+        if !parts.contains(&p) || !matches!(p, "ctrl" | "alt" | "shift") {
+            parts.push(p);
+        }
+    }
+    parts.join("+")
 }
 
 /// Parse a shortcut once into its canonical form: aliases resolved, modifiers
@@ -249,6 +279,13 @@ mod tests {
         // One short sentence each, and the parameters are untouched.
         assert!(slim.iter().all(|t| t.description.chars().count() <= 111 && !t.description.contains(". ")));
         assert_eq!(slim.iter().find(|t| t.name == "press").unwrap().parameters, all.iter().find(|t| t.name == "press").unwrap().parameters);
+    }
+
+    #[test]
+    fn windows_folds_cmd_into_ctrl() {
+        assert_eq!(fold_for("shift+cmd+d", true), "shift+ctrl+d");
+        assert_eq!(fold_for("ctrl+cmd+q", true), "ctrl+q");
+        assert_eq!(fold_for("shift+cmd+d", false), "shift+cmd+d");
     }
 
     #[test]

@@ -418,6 +418,9 @@ impl Updater {
         busy: &(dyn Fn() -> bool + Send + Sync),
         progress: &(dyn Fn(Progress) + Send + Sync),
     ) -> Result<Applied, UpdateError> {
+        if cfg!(windows) {
+            return self.apply_windows(rel, opts, busy, progress).await;
+        }
         let sel: Selected = select_assets(rel, opts.arch)?;
         let work = self.dir.join("updates");
         let _ = std::fs::remove_dir_all(&work);
@@ -485,6 +488,36 @@ impl Updater {
         Ok(Applied { version: rel.version.clone(), app_path: opts.app_path.clone(), backup, cli })
     }
 
+    /// Windows: download the installer, check its SHA-256, then run it (see [`install::run_installer`]).
+    /// The installer replaces the app and reopens it, so there is no backup to keep and no
+    /// rollback; `backup` in the result is empty.
+    async fn apply_windows(
+        &self,
+        rel: &Release,
+        opts: &ApplyOptions,
+        busy: &(dyn Fn() -> bool + Send + Sync),
+        progress: &(dyn Fn(Progress) + Send + Sync),
+    ) -> Result<Applied, UpdateError> {
+        let sel = release::select_windows_assets(rel)?;
+        let work = self.dir.join("updates");
+        let _ = std::fs::remove_dir_all(&work);
+        std::fs::create_dir_all(&work).map_err(io("could not make the download folder"))?;
+        let sums = verify::parse_sums(&String::from_utf8_lossy(&self.get_bytes(&sel.sums.url).await?));
+        let path = work.join(&sel.installer.name);
+        self.download(&sel.installer.url, &path, progress).await?;
+        progress(Progress::Verifying);
+        if let Err(e) = verify::verify_file(&path, &sel.installer.name, &sums) {
+            let _ = std::fs::remove_file(&path);
+            return Err(e);
+        }
+        if busy() {
+            return Err(UpdateError::Busy);
+        }
+        progress(Progress::Installing);
+        install::run_installer(&path).map_err(|e| UpdateError::Other(format!("could not start the installer: {e}")))?;
+        Ok(Applied { version: rel.version.clone(), app_path: opts.app_path.clone(), backup: PathBuf::new(), cli: None })
+    }
+
     async fn update_cli(
         &self,
         asset: &release::Asset,
@@ -533,6 +566,9 @@ impl Updater {
 
     /// Go back to the version before the last update, while its backup still exists.
     pub fn rollback(&self) -> Result<String, UpdateError> {
+        if cfg!(windows) {
+            return Err(UpdateError::Other("going back a version is not available on Windows: install the older version from the releases page".into()));
+        }
         let mut st = self.state();
         let p = st.pending.clone().ok_or_else(|| UpdateError::Other("there is no previous version kept".into()))?;
         install::restore(&p.app, &p.backup)?;

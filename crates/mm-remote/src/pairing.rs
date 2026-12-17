@@ -1,5 +1,5 @@
 //! The pairing secret: a random room id plus 32 random bytes, kept in the
-//! macOS Keychain (service "Marsmelo", account "remote-pairing", as JSON).
+//! system secret store (Keychain on a Mac, Credential Manager on Windows) (service "Marsmelo", account "remote-pairing", as JSON).
 
 use anyhow::{Result, anyhow};
 use base64::Engine;
@@ -73,7 +73,7 @@ pub struct KeychainStore;
 
 impl PairingStore for KeychainStore {
     fn load_or_create(&self) -> Result<Pairing> {
-        if let Ok(bytes) = security_framework::passwords::get_generic_password(SERVICE, ACCOUNT)
+        if let Some(bytes) = mm_sys::secrets::get(SERVICE, ACCOUNT)
             && let Ok(p) = Pairing::from_json(&String::from_utf8_lossy(&bytes))
         {
             return Ok(p);
@@ -83,8 +83,7 @@ impl PairingStore for KeychainStore {
 
     fn reset(&self) -> Result<Pairing> {
         let p = Pairing::generate();
-        security_framework::passwords::set_generic_password(SERVICE, ACCOUNT, p.to_json().as_bytes())
-            .map_err(|e| anyhow!("could not save the pairing in the Keychain: {e}"))?;
+        mm_sys::secrets::set(SERVICE, ACCOUNT, p.to_json().as_bytes())?;
         Ok(p)
     }
 }

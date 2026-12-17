@@ -7,5 +7,19 @@ repository.workspace = true
 
 [dependencies]
 anyhow = "1.0.105"
-core-foundation = "0.10.1"
 serde = { version = "1.0.230", features = ["derive"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+core-foundation = "0.10.1"
+
+[target.'cfg(windows)'.dependencies]
+mm-sys = { version = "0.1.0", path = "../mm-sys" }
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_System_Com",
+    "Win32_System_Ole",
+    "Win32_System_Variant",
+    "Win32_UI_Accessibility",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_UI_Input_KeyboardAndMouse",
+] }

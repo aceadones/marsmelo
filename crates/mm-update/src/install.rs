@@ -18,7 +18,15 @@ pub fn bundle_of(exe: &Path) -> Option<PathBuf> {
 }
 
 /// Where the installed app lives: the bundle we run from, else /Applications, else ~/Applications.
+/// On Windows: the folder this program runs from, else the installer's default folder.
 pub fn default_app_path() -> PathBuf {
+    if cfg!(windows) {
+        if let Some(dir) = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf)) {
+            return dir;
+        }
+        let local = std::env::var("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(|_| home().join("AppData").join("Local"));
+        return local.join("Marsmelo");
+    }
     if let Some(b) = std::env::current_exe().ok().and_then(|e| bundle_of(&e)) {
         return b;
     }
@@ -134,6 +142,19 @@ pub fn relaunch(app: &Path) -> std::io::Result<()> {
         .arg("sleep 1; exec /usr/bin/open -n \"$1\"")
         .arg("marsmelo-relaunch")
         .arg(app)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map(|_| ())
+}
+
+/// Run the downloaded Windows installer and get out of its way. `/P` shows progress only and
+/// `/R` reopens Marsmelo when it is done (the Tauri NSIS installer's own flags). The installer
+/// closes the running copy itself, so the caller should quit right after this returns.
+pub fn run_installer(installer: &Path) -> std::io::Result<()> {
+    Command::new(installer)
+        .args(["/P", "/R"])
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())

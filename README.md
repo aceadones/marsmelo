@@ -221,6 +221,15 @@ Needs Xcode Command Line Tools and Rust. Optional: `./scripts/make-signing-cert.
 > [!NOTE]
 > **Permissions after updates.** macOS ties Accessibility, Screen Recording and Microphone grants to the app's signature. Ad-hoc signed builds change signature every time, so you re-grant after each update. Builds signed with the same identity each time (see [`docs/RELEASING.md`](docs/RELEASING.md)) keep them.
 
+### Windows (first draft, untested on a real PC)
+
+```powershell
+irm https://github.com/aceadones/marsmelo/releases/latest/download/install.ps1 | iex
+```
+
+Unsigned, so a browser download shows SmartScreen: More info, then Run anyway. What works and what
+does not is in [docs/WINDOWS.md](docs/WINDOWS.md).
+
 ## Build
 
 ```bash

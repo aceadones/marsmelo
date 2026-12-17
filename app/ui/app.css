@@ -477,3 +477,6 @@ kbd{font:11px var(--font);color:var(--text-3);letter-spacing:.04em}
 .lm .model-row .warn{display:block}
 .stt-list{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
 .stt-list .dot{display:inline-block;width:7px;height:7px;margin-right:4px}
+/* Windows: a native title bar replaces the Mac traffic lights, and there is no dictation button. */
+.win .app.collapsed .main-top{padding-left:18px}
+.win .mic{display:none}

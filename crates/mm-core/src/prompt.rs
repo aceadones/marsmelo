@@ -94,11 +94,26 @@ Start your first reply with set_title: 2 to 4 words naming the task (\"Email to 
     if !p.custom_instructions.trim().is_empty() {
         s.push_str(&format!("\nThe person's own instructions:\n{}\n", crate::clip_instructions(p.custom_instructions.trim())));
     }
+    s = crate::platform::adapt(&s);
+    s.push_str(crate::platform::shortcut_note(cfg!(windows)));
     s
 }
 
 /// What the model should know about the current mode.
 pub fn mode_note(mode: crate::Mode) -> &'static str {
+    if cfg!(windows) {
+        return match mode {
+            crate::Mode::Background => {
+                "Mode: Background. Work inside one app while the person keeps using the PC. Act by element id (press, set_text) \
+where you can; raw clicks and shortcuts are less reliable here. Global shortcuts (win+..., alt+tab, alt+f4) are refused: \
+use open_app or the app's own shortcut instead.\n"
+            }
+            crate::Mode::Visual => {
+                "Mode: Visual. You use the real mouse and keyboard and the person watches your cursor glide. The target \
+app comes to the front. Still prefer element ids when they exist.\n"
+            }
+        };
+    }
     match mode {
         crate::Mode::Background => {
             "Mode: Background. You work inside one app while the person keeps using the Mac: their pointer and focus \

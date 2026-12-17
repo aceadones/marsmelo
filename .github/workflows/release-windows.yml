@@ -1,0 +1,93 @@
+name: Release (Windows)
+
+# Builds the Windows installer when a version tag is pushed, and adds it to the same GitHub
+# release the Mac workflow (release.yml) publishes. Unsigned: Windows SmartScreen will say
+# "Windows protected your PC" for a browser download; "More info" then "Run anyway" gets past it
+# (see docs/WINDOWS.md). scripts/install.ps1 downloads without that screen.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  windows:
+    name: Windows x64
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Tag matches the app version
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: |
+          V="$(sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' app/src-tauri/tauri.conf.json | head -n1)"
+          if [ "v$V" != "$GITHUB_REF_NAME" ]; then
+            echo "Tag $GITHUB_REF_NAME does not match app/src-tauri/tauri.conf.json version $V."
+            echo "The in-app updater refuses an app whose version differs from its release tag."
+            exit 1
+          fi
+
+      - name: Install tauri-cli
+        run: cargo install tauri-cli --version "^2" --locked
+
+      - name: Build app (NSIS installer and MSI)
+        working-directory: app/src-tauri
+        run: cargo tauri build --target x86_64-pc-windows-msvc --bundles nsis,msi
+
+      - name: Build CLI
+        run: cargo build --release -p mm-cli --target x86_64-pc-windows-msvc
+
+      - name: Collect artifacts and checksums
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Path out -Force | Out-Null
+          $version = if ($env:GITHUB_REF_NAME) { $env:GITHUB_REF_NAME } else { 'dev' }
+          $t = 'target/x86_64-pc-windows-msvc/release'
+          $setup = Get-ChildItem "$t/bundle/nsis" -Filter '*-setup.exe' | Select-Object -First 1
+          $msi = Get-ChildItem "$t/bundle/msi" -Filter '*.msi' | Select-Object -First 1
+          if (-not $setup) { throw 'The NSIS installer was not built.' }
+          Copy-Item $setup.FullName "out/Marsmelo-$version-windows-x64-setup.exe"
+          if ($msi) { Copy-Item $msi.FullName "out/Marsmelo-$version-windows-x64.msi" }
+          Compress-Archive -Path "$t/marsmelo.exe" -DestinationPath "out/marsmelo-cli-$version-windows-x64.zip"
+          $lines = Get-ChildItem out -File | Where-Object { $_.Name -ne 'SHA256SUMS-windows.txt' } | Sort-Object Name | ForEach-Object {
+            "$((Get-FileHash -Algorithm SHA256 $_.FullName).Hash.ToLower())  $($_.Name)"
+          }
+          # LF line endings and no byte-order mark, so `sha256sum -c` and the installers read it.
+          [IO.File]::WriteAllText((Join-Path (Get-Location) 'out/SHA256SUMS-windows.txt'), (($lines -join "`n") + "`n"))
+          Get-Content out/SHA256SUMS-windows.txt
+          Get-ChildItem out | Format-Table Name, Length
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-x64
+          path: out/*
+
+      # release.yml creates the release (notes, prerelease flag, SHA256SUMS for the Mac files).
+      # Wait for it, then add the Windows files, so the two workflows never race to create it.
+      - name: Add to the GitHub release
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for i in $(seq 1 80); do
+            if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then break; fi
+            echo "Waiting for the release $GITHUB_REF_NAME to exist ($i/80)..."
+            sleep 30
+          done
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || { echo "The release never appeared. The files are in this run's artifacts (windows-x64)."; exit 1; }
+          gh release upload "$GITHUB_REF_NAME" out/* --clobber
+          gh release view "$GITHUB_REF_NAME" --json assets --jq '.assets[].name'

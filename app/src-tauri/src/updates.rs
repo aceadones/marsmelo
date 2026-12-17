@@ -22,7 +22,13 @@ fn updater(rt: &Runtime) -> Result<Updater, String> {
 
 /// The bundle we are running from, if any. A `cargo run` build is not one, and is never replaced.
 fn running_bundle() -> Option<PathBuf> {
-    std::env::current_exe().ok().and_then(|e| install::bundle_of(&e))
+    let exe = std::env::current_exe().ok()?;
+    if cfg!(windows) {
+        // An installed copy sits in a folder with the uninstaller; a `cargo run` build does not.
+        let dir = exe.parent()?;
+        return dir.join("uninstall.exe").is_file().then(|| dir.to_path_buf());
+    }
+    install::bundle_of(&exe)
 }
 
 fn set_tray_label(app: &AppHandle, st: &Status) {
@@ -114,7 +120,10 @@ pub async fn update_apply(st: State<'_, AppState>, app: AppHandle) -> Result<(),
     let opts = ApplyOptions { arch: Arch::current(), app_path: bundle.clone(), cli_path: None, force: false };
     let done = up.apply(&rel, &opts, &move || rt2.is_running(), &progress).await.map_err(|e| e.to_string())?;
     progress(Progress::Relaunching);
-    install::relaunch(&done.app_path).map_err(|e| format!("Installed, but could not reopen Marsmelo: {e}"))?;
+    // On Windows the installer reopens Marsmelo itself once it has replaced the files.
+    if !cfg!(windows) {
+        install::relaunch(&done.app_path).map_err(|e| format!("Installed, but could not reopen Marsmelo: {e}"))?;
+    }
     // Give the sheet a moment to show "Relaunching", then get out of the way.
     tokio::time::sleep(Duration::from_millis(700)).await;
     app.exit(0);

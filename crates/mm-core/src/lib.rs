@@ -22,6 +22,7 @@ pub mod locate;
 pub mod looping;
 pub mod mcp_server;
 pub mod pill;
+pub mod platform;
 pub mod privacy;
 pub mod prompt;
 pub mod rules;
@@ -35,7 +36,7 @@ pub mod undo;
 pub mod watch;
 
 use agent::{Agent, Emit, Inbox};
-use anyhow::{Result, anyhow, bail};
+use anyhow::{Result, bail};
 use connectors::Connectors;
 use desktop::{Desktop, MacDesktop, PracticeDesktop};
 use events::{Control, Event, RunStatus};
@@ -236,7 +237,8 @@ impl Default for Settings {
             locator_model: mm_models::picks::LOCATOR.into(),
             fast_mode: true,
             mouse_speed: "normal".into(),
-            mode: Mode::Background,
+            // Background mode leans on macOS accessibility actions; Windows is more reliable with real input.
+            mode: if cfg!(windows) { Mode::Visual } else { Mode::Background },
             confirm_seconds: 3,
             always_ask: false,
             takeover: true,
@@ -245,11 +247,11 @@ impl Default for Settings {
             max_rounds: 12,
             custom_instructions: String::new(),
             delegate_writes: false,
-            hotkey: "Alt+Space".into(),
+            hotkey: if cfg!(windows) { "Ctrl+Alt+Space" } else { "Alt+Space" }.into(),
             voice_locale: String::new(),
             voice_auto_send: true,
-            push_to_talk_hotkey: "Alt+Shift+Space".into(),
-            call_hotkey: "Alt+Shift+C".into(),
+            push_to_talk_hotkey: if cfg!(windows) { "Ctrl+Alt+Shift+Space" } else { "Alt+Shift+Space" }.into(),
+            call_hotkey: if cfg!(windows) { "Ctrl+Alt+Shift+C" } else { "Alt+Shift+C" }.into(),
             call_speak_replies: true,
             theme: "system".into(),
             onboarded: false,
@@ -462,15 +464,12 @@ impl Runtime {
 
     // ------------------------------------------------------------ secrets
 
-    /// The OpenRouter (or compatible) key: env var first, then the Keychain.
+    /// The OpenRouter (or compatible) key: env var first, then the system secret store (Keychain / Credential Manager).
     pub fn api_key(&self) -> Option<String> {
         if let Some(k) = &self.env_key {
             return Some(k.clone());
         }
-        security_framework::passwords::get_generic_password(KEYCHAIN_SERVICE, KEYCHAIN_OPENROUTER)
-            .ok()
-            .and_then(|b| String::from_utf8(b).ok())
-            .filter(|k| !k.trim().is_empty())
+        mm_sys::secrets::get_string(KEYCHAIN_SERVICE, KEYCHAIN_OPENROUTER).filter(|k| !k.trim().is_empty())
     }
 
     pub fn has_api_key(&self) -> bool {
@@ -490,10 +489,9 @@ impl Runtime {
 
     pub fn set_api_key(&self, key: Option<&str>) -> Result<()> {
         match key.map(str::trim).filter(|k| !k.is_empty()) {
-            Some(k) => security_framework::passwords::set_generic_password(KEYCHAIN_SERVICE, KEYCHAIN_OPENROUTER, k.as_bytes())
-                .map_err(|e| anyhow!("could not save the key in the Keychain: {e}")),
+            Some(k) => mm_sys::secrets::set(KEYCHAIN_SERVICE, KEYCHAIN_OPENROUTER, k.as_bytes()),
             None => {
-                let _ = security_framework::passwords::delete_generic_password(KEYCHAIN_SERVICE, KEYCHAIN_OPENROUTER);
+                mm_sys::secrets::delete(KEYCHAIN_SERVICE, KEYCHAIN_OPENROUTER);
                 Ok(())
             }
         }
@@ -924,8 +922,9 @@ mod tests {
 
     #[test]
     fn background_is_the_default_mode() {
-        assert_eq!(Settings::default().mode, Mode::Background);
-        assert_eq!(Settings::from_json("{}").unwrap().mode, Mode::Background);
+        let home = if cfg!(windows) { Mode::Visual } else { Mode::Background };
+        assert_eq!(Settings::default().mode, home);
+        assert_eq!(Settings::from_json("{}").unwrap().mode, home);
     }
 
     #[test]

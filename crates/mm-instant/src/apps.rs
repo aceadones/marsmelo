@@ -1,7 +1,8 @@
 //! The installed-app index and fuzzy app-name matching.
 //!
-//! `AppIndex::scan` reads every `.app` in the usual folders (name, display
-//! name, bundle id from `Info.plist`); `load_or_scan` keeps the result in a
+//! `AppIndex::scan` reads every `.app` in the usual folders on a Mac (name, display
+//! name, bundle id from `Info.plist`), or every Start-menu shortcut plus the built-in apps
+//! (Settings, Calculator, File Explorer ...) on Windows; `load_or_scan` keeps the result in a
 //! small JSON cache that is reused until one of the folders changes.
 
 use crate::text::lev;
@@ -45,7 +46,14 @@ pub struct AppIndex {
     names: Vec<Vec<String>>,
 }
 
+/// Folders searched for apps (the Start menu on Windows).
+#[cfg(windows)]
+pub fn app_dirs() -> Vec<PathBuf> {
+    mm_sys::startmenu::dirs()
+}
+
 /// Folders searched for apps.
+#[cfg(not(windows))]
 pub fn app_dirs() -> Vec<PathBuf> {
     let mut v: Vec<PathBuf> = ["/Applications", "/Applications/Utilities", "/System/Applications", "/System/Applications/Utilities"]
         .iter()
@@ -83,12 +91,12 @@ const ALIASES: &[(&str, &[&str])] = &[
     ("vscode", &["Visual Studio Code", "com.microsoft.VSCode"]),
     ("code", &["Visual Studio Code", "com.microsoft.VSCode"]),
     ("visual studio", &["Visual Studio Code"]),
-    ("settings", &["System Settings", "com.apple.systempreferences", "System Preferences"]),
-    ("system settings", &["System Settings", "com.apple.systempreferences"]),
-    ("preferences", &["System Settings", "com.apple.systempreferences", "System Preferences"]),
+    ("settings", &["System Settings", "com.apple.systempreferences", "System Preferences", "Settings"]),
+    ("system settings", &["System Settings", "com.apple.systempreferences", "Settings"]),
+    ("preferences", &["System Settings", "com.apple.systempreferences", "System Preferences", "Settings"]),
     ("system preferences", &["System Settings", "com.apple.systempreferences", "System Preferences"]),
     ("prefs", &["System Settings", "System Preferences"]),
-    ("email", &["Mail", "com.apple.mail"]),
+    ("email", &["Mail", "com.apple.mail", "Outlook"]),
     ("e mail", &["Mail", "com.apple.mail"]),
     ("mail", &["Mail", "com.apple.mail"]),
     ("imessage", &["Messages", "com.apple.MobileSMS"]),
@@ -101,17 +109,23 @@ const ALIASES: &[(&str, &[&str])] = &[
     ("calendar", &["Calendar", "com.apple.iCal"]),
     ("address book", &["Contacts", "com.apple.AddressBook"]),
     ("contacts", &["Contacts", "com.apple.AddressBook"]),
-    ("finder", &["Finder", "com.apple.finder"]),
-    ("files", &["Finder", "com.apple.finder"]),
-    ("terminal", &["Terminal", "com.apple.Terminal"]),
+    ("finder", &["Finder", "com.apple.finder", "File Explorer"]),
+    ("file explorer", &["File Explorer", "Finder"]),
+    ("explorer", &["File Explorer", "Finder"]),
+    ("files", &["Finder", "com.apple.finder", "File Explorer"]),
+    ("terminal", &["Terminal", "com.apple.Terminal", "Windows Terminal"]),
     ("iterm", &["iTerm", "iTerm2", "com.googlecode.iterm2"]),
     ("iterm2", &["iTerm", "iTerm2", "com.googlecode.iterm2"]),
     ("calculator", &["Calculator", "com.apple.calculator"]),
+    ("paint", &["Paint"]),
+    ("powershell", &["PowerShell", "Windows PowerShell"]),
+    ("command prompt", &["Command Prompt"]),
     ("calc", &["Calculator", "com.apple.calculator"]),
     ("text edit", &["TextEdit", "com.apple.TextEdit"]),
-    ("textedit", &["TextEdit", "com.apple.TextEdit"]),
+    ("textedit", &["TextEdit", "com.apple.TextEdit", "Notepad"]),
+    ("notepad", &["Notepad", "TextEdit"]),
     ("activity monitor", &["Activity Monitor"]),
-    ("task manager", &["Activity Monitor"]),
+    ("task manager", &["Activity Monitor", "Task Manager"]),
     ("app store", &["App Store", "com.apple.AppStore"]),
     ("appstore", &["App Store", "com.apple.AppStore"]),
     ("voice memos", &["Voice Memos"]),
@@ -181,7 +195,24 @@ impl AppIndex {
         self.apps.is_empty()
     }
 
+    /// Every Start-menu shortcut, then the built-in apps that have no shortcut of their own.
+    #[cfg(windows)]
+    pub fn scan() -> AppIndex {
+        let mut apps: Vec<App> = mm_sys::startmenu::scan()
+            .into_iter()
+            .map(|s| App { name: s.name, bundle_id: None, path: Some(s.path.to_string_lossy().into_owned()), alt_names: vec![] })
+            .collect();
+        for (name, others, target) in mm_sys::launch::builtin_apps() {
+            if !apps.iter().any(|a| norm_name(&a.name) == norm_name(name)) {
+                apps.push(App { name: name.into(), bundle_id: None, path: Some(target.into()), alt_names: others.iter().map(|o| o.to_string()).collect() });
+            }
+        }
+        apps.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()).then(a.path.cmp(&b.path)));
+        AppIndex::from_apps(apps)
+    }
+
     /// Read every app from the standard folders.
+    #[cfg(not(windows))]
     pub fn scan() -> AppIndex {
         let mut apps: Vec<App> = vec![];
         for dir in app_dirs() {
@@ -329,6 +360,7 @@ fn dir_stamp() -> Vec<(String, u64)> {
         .collect()
 }
 
+#[cfg(not(windows))]
 fn scan_dir(dir: &Path, depth: u32, out: &mut Vec<App>) {
     let Ok(rd) = std::fs::read_dir(dir) else { return };
     for e in rd.flatten() {
@@ -348,6 +380,7 @@ fn scan_dir(dir: &Path, depth: u32, out: &mut Vec<App>) {
     }
 }
 
+#[cfg(not(windows))]
 fn read_app(path: &Path, stem: &str) -> Option<App> {
     let v = plist::Value::from_file(path.join("Contents/Info.plist")).ok()?;
     let d = v.as_dictionary()?;

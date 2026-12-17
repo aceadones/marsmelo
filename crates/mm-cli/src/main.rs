@@ -39,7 +39,7 @@ USAGE:
   marsmelo --version                                           Show the version
 
 ENV:
-  OPENROUTER_API_KEY   use this key instead of the one saved in the Keychain
+  OPENROUTER_API_KEY   use this key instead of the one saved in the Keychain (Credential Manager on Windows)
   DEEPSEEK_API_KEY, OPENAI_API_KEY, GEMINI_API_KEY, MARSMELO_API_KEY   also read by `marsmelo connect`
   MARSMELO_DATA        data folder (default ~/Library/Application Support/Marsmelo)
 ";

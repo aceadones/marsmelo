@@ -221,9 +221,39 @@ pub fn select_assets(rel: &Release, arch: Arch) -> Result<Selected, UpdateError>
     Ok(Selected { app, archive, sums, cli })
 }
 
+/// What a Windows update downloads: the NSIS installer and its own checksum file.
+#[derive(Clone, Debug)]
+pub struct WindowsSelected {
+    pub installer: Asset,
+    pub sums: Asset,
+}
+
+/// Names come from `.github/workflows/release-windows.yml`:
+/// `Marsmelo-<tag>-windows-x64-setup.exe` and `SHA256SUMS-windows.txt`.
+pub fn select_windows_assets(rel: &Release) -> Result<WindowsSelected, UpdateError> {
+    let find = |pred: &dyn Fn(&str) -> bool| rel.assets.iter().find(|a| pred(&a.name)).cloned();
+    let installer = find(&|n| n.starts_with("Marsmelo-") && n.ends_with("-windows-x64-setup.exe"))
+        .ok_or_else(|| UpdateError::NoAsset(format!("no Windows installer in {}", rel.tag)))?;
+    let sums = find(&|n| n == "SHA256SUMS-windows.txt")
+        .ok_or_else(|| UpdateError::NoAsset(format!("{} has no SHA256SUMS-windows.txt, so it cannot be verified", rel.tag)))?;
+    Ok(WindowsSelected { installer, sums })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn picks_the_windows_installer() {
+        let r = rel(&["Marsmelo-v0.2.0-macos-arm64.app.zip", "Marsmelo-v0.2.0-windows-x64-setup.exe", "SHA256SUMS", "SHA256SUMS-windows.txt"]);
+        let w = select_windows_assets(&r).unwrap();
+        assert_eq!(w.installer.name, "Marsmelo-v0.2.0-windows-x64-setup.exe");
+        assert_eq!(w.sums.name, "SHA256SUMS-windows.txt");
+        let no_sums = rel(&["Marsmelo-v0.2.0-windows-x64-setup.exe", "SHA256SUMS"]);
+        assert!(matches!(select_windows_assets(&no_sums), Err(UpdateError::NoAsset(_))));
+        let mac_only = rel(&["Marsmelo-v0.2.0-macos-arm64.app.zip", "SHA256SUMS-windows.txt"]);
+        assert!(matches!(select_windows_assets(&mac_only), Err(UpdateError::NoAsset(_))));
+    }
 
     fn rel(names: &[&str]) -> Release {
         Release {

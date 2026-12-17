@@ -223,7 +223,7 @@ fn run_action(d: &dyn Desktop, a: &Action) -> Result<()> {
     }
 }
 
-/// The real Mac side of `Desktop::system`.
+/// The real (Mac or Windows) side of `Desktop::system`.
 pub(crate) fn mac_system(op: &str, arg: &str) -> Result<()> {
     use mm_input::system as sys;
     match op {
@@ -240,11 +240,22 @@ pub(crate) fn mac_system(op: &str, arg: &str) -> Result<()> {
         "mute" => sys::set_muted(true),
         "unmute" => sys::set_muted(false),
         "zoom_window" => zoom_window(),
+        #[cfg(windows)]
+        "empty_recycle_bin" => sys::empty_recycle_bin(),
         other => Err(anyhow!("unknown system command {other}")),
     }
 }
 
+/// Maximise (or restore) the front window.
+#[cfg(windows)]
+fn zoom_window() -> Result<()> {
+    let (pid, _) = mm_ax::focused_app()?;
+    let pid = if pid == std::process::id() as i32 { crate::desktop::last_other_app().unwrap_or(pid) } else { pid };
+    mm_input::system::toggle_zoom(pid)
+}
+
 /// Press the green zoom button of the front window (Accessibility).
+#[cfg(not(windows))]
 fn zoom_window() -> Result<()> {
     if !mm_ax::is_trusted(false) {
         return Err(anyhow!("Marsmelo needs the Accessibility permission to zoom a window"));

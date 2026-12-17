@@ -18,6 +18,10 @@ const MAX_OUTPUT: usize = 20_000;
 
 impl Runner for OsaRunner {
     fn run(&self, inv: &Invocation, timeout_secs: u64, cancelled: &(dyn Fn() -> bool + Sync)) -> Result<String, BridgeError> {
+        if cfg!(windows) {
+            let _ = (inv, timeout_secs, cancelled);
+            return Err(BridgeError::new("unavailable", "App bridges (Mail, Notes, Calendar and so on) only exist on a Mac. Use the click-based way instead."));
+        }
         // Optional input for a shortcut goes through a temp file, never the command line.
         let mut temp: Option<std::path::PathBuf> = None;
         let (prog, mut args) = inv.command();

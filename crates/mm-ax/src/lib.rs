@@ -1,238 +1,38 @@
-//! mm-ax: read and act on the macOS Accessibility tree.
+//! mm-ax: read and act on the desktop's accessibility tree: macOS Accessibility on a Mac,
+//! UI Automation on Windows.
 //!
 //! The snapshot walks the front app's focused window, keeps the elements a
 //! person could act on or read, numbers them, and keeps a handle to each so
 //! the agent can say `press(12)` instead of guessing pixels.
+//!
+//! One shape for both systems. The numbering, the digest text and the Watch reader below are
+//! shared code written against `Element` and its `attr_*` calls with macOS attribute names
+//! ("AXRole", "AXTitle", "AXValue", "AXChildren" ...). The Mac backend (`mac.rs`) forwards
+//! them to Accessibility; the Windows backend (`win.rs`) maps them onto UI Automation
+//! properties and patterns, so a model sees the same kind of list on either system.
 
+#[cfg(target_os = "macos")]
 mod ffi;
 mod info;
+#[cfg(target_os = "macos")]
+mod mac;
+mod uia_map;
+#[cfg(windows)]
+mod win;
 
 pub use info::{ElementInfo, app_name, focused_info, info_at, info_of};
+#[cfg(target_os = "macos")]
+pub use mac::{Element, focused_app, is_trusted, wake_web_tree};
+#[cfg(windows)]
+pub use win::{Element, focused_app, is_trusted, wake_web_tree};
 
-use anyhow::{Result, anyhow, bail};
-use core_foundation::array::{CFArray, CFArrayRef};
-use core_foundation::base::{CFGetTypeID, CFRelease, CFRetain, CFType, CFTypeRef, TCFType};
-use core_foundation::boolean::CFBoolean;
-use core_foundation::dictionary::CFDictionary;
-use core_foundation::number::CFNumber;
-use core_foundation::string::{CFString, CFStringRef};
-use ffi::*;
+#[cfg(not(any(target_os = "macos", windows)))]
+compile_error!("mm-ax supports macOS and Windows only");
+
+use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
-use std::ffi::c_void;
 use std::time::Instant;
-
-/// Whether this process may use Accessibility. With `prompt`, macOS shows its
-/// own "allow" dialog the first time.
-pub fn is_trusted(prompt: bool) -> bool {
-    unsafe {
-        if !prompt {
-            return AXIsProcessTrusted();
-        }
-        let key = CFString::from_static_string("AXTrustedCheckOptionPrompt");
-        let dict = CFDictionary::from_CFType_pairs(&[(key.as_CFType(), CFBoolean::true_value().as_CFType())]);
-        AXIsProcessTrustedWithOptions(dict.as_concrete_TypeRef() as _)
-    }
-}
-
-/// An owned reference to one accessibility element.
-pub struct Element(AXUIElementRef);
-
-unsafe impl Send for Element {}
-unsafe impl Sync for Element {}
-
-impl Clone for Element {
-    fn clone(&self) -> Self {
-        unsafe { CFRetain(self.0) };
-        Element(self.0)
-    }
-}
-
-impl Drop for Element {
-    fn drop(&mut self) {
-        unsafe { CFRelease(self.0) };
-    }
-}
-
-fn cfstr(s: &str) -> CFString {
-    CFString::new(s)
-}
-
-impl Element {
-    /// Takes ownership of a +1 reference.
-    unsafe fn from_create(r: AXUIElementRef) -> Option<Element> {
-        if r.is_null() { None } else { Some(Element(r)) }
-    }
-
-    pub fn system_wide() -> Element {
-        unsafe { Element(AXUIElementCreateSystemWide()) }
-    }
-
-    pub fn application(pid: i32) -> Element {
-        let e = unsafe { Element(AXUIElementCreateApplication(pid)) };
-        unsafe { AXUIElementSetMessagingTimeout(e.0, 1.0) };
-        e
-    }
-
-    pub fn pid(&self) -> Option<i32> {
-        let mut pid = 0;
-        let err = unsafe { AXUIElementGetPid(self.0, &mut pid) };
-        (err == kAXErrorSuccess).then_some(pid)
-    }
-
-    /// Raw attribute value, retained.
-    pub fn attr(&self, name: &str) -> Option<CFType> {
-        let mut v: CFTypeRef = std::ptr::null();
-        let key = cfstr(name);
-        let err = unsafe { AXUIElementCopyAttributeValue(self.0, key.as_concrete_TypeRef(), &mut v) };
-        if err != kAXErrorSuccess || v.is_null() {
-            return None;
-        }
-        Some(unsafe { CFType::wrap_under_create_rule(v) })
-    }
-
-    pub fn attr_string(&self, name: &str) -> Option<String> {
-        self.attr(name).and_then(|v| cf_to_string(&v))
-    }
-
-    pub fn attr_bool(&self, name: &str) -> Option<bool> {
-        self.attr(name).and_then(|v| v.downcast::<CFBoolean>().map(bool::from))
-    }
-
-    pub fn attr_element(&self, name: &str) -> Option<Element> {
-        let v = self.attr(name)?;
-        if v.type_of() != unsafe { AXUIElementGetTypeID() } {
-            return None;
-        }
-        let r = v.as_CFTypeRef();
-        unsafe { CFRetain(r) };
-        Some(Element(r))
-    }
-
-    pub fn attr_elements(&self, name: &str) -> Vec<Element> {
-        let Some(v) = self.attr(name) else { return vec![] };
-        cf_elements(&v)
-    }
-
-    pub fn frame(&self) -> Option<Rect> {
-        let pos = self.attr("AXPosition")?;
-        let size = self.attr("AXSize")?;
-        let mut p = CGPoint::default();
-        let mut s = CGSize::default();
-        unsafe {
-            if !AXValueGetValue(pos.as_CFTypeRef(), kAXValueCGPointType, &mut p as *mut _ as *mut c_void) {
-                return None;
-            }
-            if !AXValueGetValue(size.as_CFTypeRef(), kAXValueCGSizeType, &mut s as *mut _ as *mut c_void) {
-                return None;
-            }
-        }
-        Some(Rect { x: p.x, y: p.y, w: s.width, h: s.height })
-    }
-
-    /// A CFRange attribute such as AXSelectedTextRange, as (location, length) in UTF-16 units.
-    pub fn attr_range(&self, name: &str) -> Option<(usize, usize)> {
-        let v = self.attr(name)?;
-        let mut r = CFRangeRaw::default();
-        let ok = unsafe { AXValueGetValue(v.as_CFTypeRef(), kAXValueCFRangeType, &mut r as *mut _ as *mut c_void) };
-        (ok && r.location >= 0 && r.length >= 0).then_some((r.location as usize, r.length as usize))
-    }
-
-    pub fn set_range(&self, attr: &str, location: usize, length: usize) -> Result<()> {
-        let r = CFRangeRaw { location: location as isize, length: length as isize };
-        let v = unsafe { AXValueCreate(kAXValueCFRangeType, &r as *const _ as *const c_void) };
-        if v.is_null() {
-            bail!("could not build a range");
-        }
-        let v: CFType = unsafe { CFType::wrap_under_create_rule(v) };
-        let k = cfstr(attr);
-        let err = unsafe { AXUIElementSetAttributeValue(self.0, k.as_concrete_TypeRef(), v.as_CFTypeRef()) };
-        ax_result(err, attr)
-    }
-
-    pub fn actions(&self) -> Vec<String> {
-        let mut arr: CFArrayRef = std::ptr::null();
-        let err = unsafe { AXUIElementCopyActionNames(self.0, &mut arr) };
-        if err != kAXErrorSuccess || arr.is_null() {
-            return vec![];
-        }
-        let arr: CFArray<CFType> = unsafe { CFArray::wrap_under_create_rule(arr) };
-        arr.iter().filter_map(|v| cf_to_string(&v)).collect()
-    }
-
-    pub fn perform(&self, action: &str) -> Result<()> {
-        let a = cfstr(action);
-        let err = unsafe { AXUIElementPerformAction(self.0, a.as_concrete_TypeRef()) };
-        ax_result(err, action)
-    }
-
-    pub fn set_string(&self, attr: &str, value: &str) -> Result<()> {
-        let k = cfstr(attr);
-        let v = cfstr(value);
-        let err = unsafe { AXUIElementSetAttributeValue(self.0, k.as_concrete_TypeRef(), v.as_CFTypeRef()) };
-        ax_result(err, attr)
-    }
-
-    pub fn set_bool(&self, attr: &str, value: bool) -> Result<()> {
-        let k = cfstr(attr);
-        let v = if value { CFBoolean::true_value() } else { CFBoolean::false_value() };
-        let err = unsafe { AXUIElementSetAttributeValue(self.0, k.as_concrete_TypeRef(), v.as_CFTypeRef()) };
-        ax_result(err, attr)
-    }
-
-    pub fn is_settable(&self, attr: &str) -> bool {
-        let k = cfstr(attr);
-        let mut s: u8 = 0;
-        let err = unsafe { AXUIElementIsAttributeSettable(self.0, k.as_concrete_TypeRef(), &mut s) };
-        err == kAXErrorSuccess && s != 0
-    }
-
-    pub fn element_at(&self, x: f64, y: f64) -> Option<Element> {
-        let mut out: AXUIElementRef = std::ptr::null();
-        let err = unsafe { AXUIElementCopyElementAtPosition(self.0, x as f32, y as f32, &mut out) };
-        if err != kAXErrorSuccess { None } else { unsafe { Element::from_create(out) } }
-    }
-}
-
-#[allow(non_upper_case_globals)]
-fn ax_result(err: AXError, what: &str) -> Result<()> {
-    match err {
-        kAXErrorSuccess => Ok(()),
-        kAXErrorAPIDisabled => bail!("Accessibility permission is off for Marsmelo"),
-        e => Err(anyhow!("accessibility call {what} failed ({e})")),
-    }
-}
-
-fn cf_to_string(v: &CFType) -> Option<String> {
-    if let Some(s) = v.downcast::<CFString>() {
-        let s = s.to_string();
-        return if s.is_empty() { None } else { Some(s) };
-    }
-    if let Some(n) = v.downcast::<CFNumber>() {
-        return n.to_f64().map(|f| if f.fract() == 0.0 { format!("{}", f as i64) } else { format!("{f}") });
-    }
-    if let Some(b) = v.downcast::<CFBoolean>() {
-        return Some(bool::from(b).to_string());
-    }
-    None
-}
-
-fn cf_elements(v: &CFType) -> Vec<Element> {
-    let r = v.as_CFTypeRef();
-    if unsafe { CFGetTypeID(r) } != CFArray::<CFType>::type_id() {
-        return vec![];
-    }
-    let arr: CFArray<CFType> = unsafe { CFArray::wrap_under_get_rule(r as CFArrayRef) };
-    let ax_id = unsafe { AXUIElementGetTypeID() };
-    arr.iter()
-        .filter(|e| e.type_of() == ax_id)
-        .map(|e| {
-            let r = e.as_CFTypeRef();
-            unsafe { CFRetain(r) };
-            Element(r)
-        })
-        .collect()
-}
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Rect {
@@ -298,6 +98,11 @@ const INTERACTIVE: &[&str] = &[
     "AXCell", "AXRow", "AXOutlineRow", "AXSwitch", "AXToggle", "AXColorWell", "AXDockItem",
     "AXSegmentedControl", "AXStepper", "AXDateField",
 ];
+/// Is this role one the snapshot keeps as something a person can act on?
+pub(crate) fn is_interactive_role(role: &str) -> bool {
+    INTERACTIVE.contains(&role)
+}
+
 const TEXTY: &[&str] = &["AXStaticText", "AXHeading", "AXImage"];
 const SKIP_CHILDREN: &[&str] = &["AXSecureTextField"];
 
@@ -314,23 +119,6 @@ impl Default for SnapshotOptions {
     fn default() -> Self {
         SnapshotOptions { max_nodes: 400, max_visit: 6000, max_depth: 60, include_menu_bar: false, include_text: true }
     }
-}
-
-/// The app that has keyboard focus, as (pid, app element).
-pub fn focused_app() -> Result<(i32, Element)> {
-    if !is_trusted(false) {
-        bail!("Accessibility permission is off for Marsmelo");
-    }
-    let sys = Element::system_wide();
-    let app = sys.attr_element("AXFocusedApplication").ok_or_else(|| anyhow!("no focused app"))?;
-    let pid = app.pid().ok_or_else(|| anyhow!("focused app has no pid"))?;
-    Ok((pid, Element::application(pid)))
-}
-
-/// Chromium and Electron apps only build their tree when asked.
-pub fn wake_web_tree(app: &Element) {
-    let _ = app.set_bool("AXManualAccessibility", true);
-    let _ = app.set_bool("AXEnhancedUserInterface", true);
 }
 
 /// Snapshot the focused window of app `pid` (or the focused app when None).
@@ -382,7 +170,7 @@ pub fn snapshot(pid: Option<i32>, opts: &SnapshotOptions) -> Result<Snapshot> {
         };
         let actions = if visible { el.actions() } else { vec![] };
         let actionable = visible
-            && (INTERACTIVE.contains(&role.as_str())
+            && (is_interactive_role(&role)
                 || actions.iter().any(|a| a == "AXPress" || a == "AXConfirm" || a == "AXPick"));
         let is_text = visible && opts.include_text && TEXTY.contains(&role.as_str());
 
@@ -582,9 +370,6 @@ pub fn element_at(x: f64, y: f64) -> Option<(String, Option<String>)> {
     Some((el.attr_string("AXRole").unwrap_or_default(), label))
 }
 
-#[allow(dead_code)]
-fn _assert_types(_: CFStringRef) {}
-
 // ---------------------------------------------------------------- reading text (Watch)
 
 /// What a read of one app window found.
@@ -659,11 +444,11 @@ pub fn window_text(pid: i32, title: Option<&str>) -> Result<WindowRead> {
         if READ_ROLES.contains(&role.as_str()) {
             let line = if role == "AXProgressIndicator" || role == "AXLevelIndicator" || role == "AXSlider" {
                 let label = el.attr_string("AXTitle").or_else(|| el.attr_string("AXDescription")).unwrap_or_default();
-                let val = el.attr("AXValue").and_then(|v| v.downcast::<CFNumber>()).and_then(|n| n.to_f64());
+                let val = el.attr_f64("AXValue");
                 match val {
                     Some(v) => {
-                        let max = el.attr("AXMaxValue").and_then(|v| v.downcast::<CFNumber>()).and_then(|n| n.to_f64()).unwrap_or(if v <= 1.0 { 1.0 } else { 100.0 });
-                        let min = el.attr("AXMinValue").and_then(|v| v.downcast::<CFNumber>()).and_then(|n| n.to_f64()).unwrap_or(0.0);
+                        let max = el.attr_f64("AXMaxValue").unwrap_or(if v <= 1.0 { 1.0 } else { 100.0 });
+                        let min = el.attr_f64("AXMinValue").unwrap_or(0.0);
                         let p = progress_percent(v, min, max);
                         Some(format!("{label} {p}%").trim().to_string())
                     }
