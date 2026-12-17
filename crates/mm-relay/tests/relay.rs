@@ -224,8 +224,8 @@ async fn global_and_per_address_limits_hold() {
     assert!(connect_async(format!("ws://{addr}/ws")).await.is_err(), "per-address cap");
     drop(held);
 
-    // A proxy on this machine is trusted to say who the client is.
-    let addr = start_with(mm_relay::RelayConfig { max_per_ip: 1, ..Default::default() }).await;
+    // A configured proxy is trusted to say who the client is (here: it appends to X-Forwarded-For).
+    let addr = start_with(mm_relay::RelayConfig { max_per_ip: 1, trust_proxy: mm_relay::TrustProxy::ForwardedFor, ..Default::default() }).await;
     let mut a = format!("ws://{addr}/ws").into_client_request().unwrap();
     a.headers_mut().insert("x-forwarded-for", "203.0.113.1".parse().unwrap());
     let mut b = format!("ws://{addr}/ws").into_client_request().unwrap();
@@ -292,4 +292,72 @@ async fn google_endpoint_appears_when_configured() {
     // Google's endpoints are only allowed by the page's CSP when Google sign-in is on.
     let (_, head, _) = http_get(addr, "/").await;
     assert!(head.contains("accounts.google.com") && head.contains("frame-ancestors 'none'"), "{head}");
+}
+
+
+fn with_header(addr: std::net::SocketAddr, name: &'static str, value: &str) -> tokio_tungstenite::tungstenite::handshake::client::Request {
+    let mut r = format!("ws://{addr}/ws").into_client_request().unwrap();
+    r.headers_mut().insert(name, value.parse().unwrap());
+    r
+}
+
+#[tokio::test]
+async fn forwarding_headers_are_ignored_unless_a_proxy_is_configured() {
+    // Default: every socket counts against the peer address, so changing X-Forwarded-For buys nothing.
+    let addr = start_with(mm_relay::RelayConfig { max_per_ip: 1, ..Default::default() }).await;
+    let _one = connect_async(with_header(addr, "x-forwarded-for", "203.0.113.1")).await.unwrap();
+    assert!(connect_async(with_header(addr, "x-forwarded-for", "203.0.113.2")).await.is_err(), "a spoofed header must not dodge the per-address limit");
+    assert!(connect_async(with_header(addr, "cf-connecting-ip", "203.0.113.3")).await.is_err(), "nor CF-Connecting-IP");
+}
+
+#[tokio::test]
+async fn forwarded_for_trusts_only_the_entry_the_proxy_added() {
+    let cfg = mm_relay::RelayConfig { max_per_ip: 1, trust_proxy: mm_relay::TrustProxy::ForwardedFor, ..Default::default() };
+    let addr = start_with(cfg).await;
+    // The client writes the first value; the proxy appended the real address (198.51.100.7) last.
+    let _one = connect_async(with_header(addr, "x-forwarded-for", "1.1.1.1, 198.51.100.7")).await.unwrap();
+    assert!(
+        connect_async(with_header(addr, "x-forwarded-for", "2.2.2.2, 198.51.100.7")).await.is_err(),
+        "changing the client-written first value must not make a new client"
+    );
+    let _other = connect_async(with_header(addr, "x-forwarded-for", "2.2.2.2, 198.51.100.8")).await.unwrap();
+    // cf-connecting-ip means nothing in this mode: it counts as the peer (127.0.0.1), one socket, then the limit.
+    let _peer = connect_async(with_header(addr, "cf-connecting-ip", "198.51.100.9")).await.unwrap();
+    assert!(connect_async(with_header(addr, "cf-connecting-ip", "198.51.100.10")).await.is_err());
+}
+
+#[tokio::test]
+async fn cloudflare_mode_uses_cf_connecting_ip_only() {
+    let cfg = mm_relay::RelayConfig { max_per_ip: 1, trust_proxy: mm_relay::TrustProxy::Cloudflare, ..Default::default() };
+    let addr = start_with(cfg).await;
+    let _one = connect_async(with_header(addr, "cf-connecting-ip", "198.51.100.1")).await.unwrap();
+    let _two = connect_async(with_header(addr, "cf-connecting-ip", "198.51.100.2")).await.unwrap();
+    assert!(connect_async(with_header(addr, "cf-connecting-ip", "198.51.100.1")).await.is_err());
+    // X-Forwarded-For is not read here, so it cannot be used to look like someone else.
+    let _peer = connect_async(with_header(addr, "x-forwarded-for", "198.51.100.77")).await.expect("falls back to the peer (127.0.0.1), first socket from it");
+    assert!(connect_async(with_header(addr, "x-forwarded-for", "198.51.100.78")).await.is_err(), "and the peer is now at its limit");
+}
+
+#[tokio::test]
+async fn google_sign_in_attempts_are_rate_limited() {
+    let cfg = mm_relay::RelayConfig {
+        google_client_id: Some("cid.apps.googleusercontent.com".into()),
+        secret: b"0123456789abcdef".to_vec(),
+        google_per_ip_per_min: 3,
+        ..Default::default()
+    };
+    let addr = start_with(cfg).await;
+    let post = |n: usize| async move {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let body = r#"{"id_token":"not-a-jwt"}"#;
+        let mut s = TcpStream::connect(addr).await.unwrap();
+        s.write_all(format!("POST /auth/google HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
+        let mut buf = Vec::new();
+        s.read_to_end(&mut buf).await.unwrap();
+        let _ = n;
+        String::from_utf8_lossy(&buf).split(' ').nth(1).unwrap().parse::<u16>().unwrap()
+    };
+    // The first three reach token checking (a junk token is 401, without any call to Google), then 429.
+    let codes = [post(0).await, post(1).await, post(2).await, post(3).await, post(4).await];
+    assert_eq!(codes, [401, 401, 401, 429, 429], "{codes:?}");
 }

@@ -1,5 +1,6 @@
 //! `marsmelo-relay`: PORT (default 8787), BIND (default 127.0.0.1),
-//! GOOGLE_CLIENT_ID + RELAY_SECRET (optional Google sign-in).
+//! GOOGLE_CLIENT_ID + RELAY_SECRET (optional Google sign-in),
+//! TRUST_PROXY (none, cloudflare or forwarded-for; default none: forwarding headers are ignored).
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {

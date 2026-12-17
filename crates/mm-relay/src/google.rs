@@ -18,6 +18,12 @@ use tokio::sync::Mutex;
 pub const JWKS_URL: &str = "https://www.googleapis.com/oauth2/v3/certs";
 const ISSUERS: [&str; 2] = ["https://accounts.google.com", "accounts.google.com"];
 const JWKS_MAX_AGE: Duration = Duration::from_secs(3600);
+/// Google is asked for its keys at most this often, hit or miss, success or failure. A token with
+/// a made-up `kid` can therefore never make the relay call Google more than this.
+const JWKS_MIN_REFETCH: Duration = Duration::from_secs(60);
+
+type FetchFuture = std::pin::Pin<Box<dyn std::future::Future<Output = Result<JwkSet>> + Send>>;
+type Fetcher = Box<dyn Fn() -> FetchFuture + Send + Sync>;
 
 #[derive(Debug, Deserialize)]
 pub struct GoogleClaims {
@@ -62,12 +68,31 @@ pub fn derive(secret: &[u8], sub: &str) -> Derived {
 }
 
 /// Fetches and caches Google's signing keys.
-#[derive(Default)]
 pub struct Jwks {
-    cache: Mutex<Option<(Instant, JwkSet)>>,
+    state: Mutex<JwksState>,
+    fetcher: Fetcher,
+    min_refetch: Duration,
+}
+
+#[derive(Default)]
+struct JwksState {
+    set: Option<(Instant, JwkSet)>,
+    /// When Google was last asked (even if it failed).
+    last_attempt: Option<Instant>,
+}
+
+impl Default for Jwks {
+    fn default() -> Jwks {
+        Jwks::with_fetcher(Box::new(|| Box::pin(Jwks::fetch())), JWKS_MIN_REFETCH)
+    }
 }
 
 impl Jwks {
+    /// For tests: a fake Google and a short minimum gap.
+    pub fn with_fetcher(fetcher: Fetcher, min_refetch: Duration) -> Jwks {
+        Jwks { state: Mutex::new(JwksState::default()), fetcher, min_refetch }
+    }
+
     async fn fetch() -> Result<JwkSet> {
         let r = reqwest::Client::builder()
             .timeout(Duration::from_secs(10))
@@ -81,13 +106,22 @@ impl Jwks {
     }
 
     async fn key_for(&self, kid: &str) -> Result<DecodingKey> {
-        let mut c = self.cache.lock().await;
-        let fresh = matches!(&*c, Some((t, set)) if t.elapsed() < JWKS_MAX_AGE && set.find(kid).is_some());
+        let mut c = self.state.lock().await;
+        let fresh = matches!(&c.set, Some((t, set)) if t.elapsed() < JWKS_MAX_AGE && set.find(kid).is_some());
         if !fresh {
-            // Unknown kid or stale cache: refresh (Google rotates keys).
-            *c = Some((Instant::now(), Self::fetch().await?));
+            // Unknown kid or stale cache: Google rotates keys, so ask again, but never more often
+            // than `min_refetch` (a forged kid would otherwise cost one Google call per request).
+            if c.last_attempt.is_some_and(|t| t.elapsed() < self.min_refetch) {
+                if c.set.as_ref().is_some_and(|(_, set)| set.find(kid).is_none()) || c.set.is_none() {
+                    bail!("unknown signing key");
+                }
+            } else {
+                c.last_attempt = Some(Instant::now());
+                let set = (self.fetcher)().await?;
+                c.set = Some((Instant::now(), set));
+            }
         }
-        let (_, set) = c.as_ref().expect("just filled");
+        let (_, set) = c.set.as_ref().ok_or_else(|| anyhow!("signing keys are not available"))?;
         let jwk = set.find(kid).ok_or_else(|| anyhow!("unknown signing key"))?;
         Ok(DecodingKey::from_jwk(jwk)?)
     }
@@ -151,6 +185,60 @@ mod tests {
         let mut t = token(CID, "https://accounts.google.com", now() + 600);
         t.push('x'); // corrupt the signature
         assert!(verify_claims(&t, &key(), CID).is_err());
+    }
+
+    fn jwk_set(kid: &str) -> JwkSet {
+        use rsa::pkcs1::DecodeRsaPublicKey;
+        use rsa::traits::PublicKeyParts;
+        let public = rsa::RsaPublicKey::from_pkcs1_pem(&test_keys().1).unwrap();
+        let b64 = |b: Vec<u8>| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(b);
+        serde_json::from_value(json!({"keys": [{"kty": "RSA", "kid": kid, "use": "sig", "alg": "RS256",
+            "n": b64(public.n().to_bytes_be()), "e": b64(public.e().to_bytes_be())}]}))
+        .unwrap()
+    }
+
+    fn counting(fail: bool) -> (Jwks, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+        test_keys(); // make the (slow) test key before the clock starts
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let c = calls.clone();
+        let j = Jwks::with_fetcher(
+            Box::new(move || {
+                c.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Box::pin(async move { if fail { Err(anyhow!("Google is down")) } else { Ok(jwk_set("good")) } })
+            }),
+            Duration::from_millis(500),
+        );
+        (j, calls)
+    }
+
+    #[tokio::test]
+    async fn a_forged_kid_cannot_make_the_relay_call_google_again_and_again() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let (j, calls) = counting(false);
+        assert!(j.key_for("good").await.is_ok());
+        assert_eq!(calls.load(SeqCst), 1);
+        for i in 0..50 {
+            let e = j.key_for(&format!("forged-{i}")).await.unwrap_err().to_string();
+            assert!(e.contains("unknown signing key"), "{e}");
+        }
+        assert_eq!(calls.load(SeqCst), 1, "unknown kids inside the window never reach Google");
+        assert!(j.key_for("good").await.is_ok(), "known keys keep working from the cache");
+        // After the gap one more refresh is allowed (Google really did rotate).
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        assert!(j.key_for("forged").await.is_err());
+        assert_eq!(calls.load(SeqCst), 2);
+        assert!(j.key_for("forged-again").await.is_err());
+        assert_eq!(calls.load(SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn a_failing_google_is_not_hammered_either() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let (j, calls) = counting(true);
+        for _ in 0..20 {
+            assert!(j.key_for("x").await.is_err());
+        }
+        assert_eq!(calls.load(SeqCst), 1);
     }
 
     #[test]

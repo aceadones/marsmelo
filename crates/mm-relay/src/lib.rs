@@ -51,6 +51,34 @@ pub fn valid_proof(p: &str) -> bool {
     (40..=64).contains(&p.len()) && p.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
+/// Which forwarding header, if any, tells the relay the real client address. Anything a client
+/// can write itself (`X-Forwarded-For`) must never decide who counts against a limit unless a
+/// proxy the operator controls is known to be in front.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TrustProxy {
+    /// Every socket counts against the address it connected from (default). Behind a tunnel that
+    /// means all clients share the proxy's address.
+    #[default]
+    None,
+    /// Behind Cloudflare or cloudflared: trust `CF-Connecting-IP` (Cloudflare overwrites it).
+    Cloudflare,
+    /// Behind one reverse proxy that APPENDS the client to `X-Forwarded-For` (nginx, Caddy, Fly):
+    /// trust the last entry, the one that proxy added, never the first (a client can fake that).
+    ForwardedFor,
+}
+
+impl std::str::FromStr for TrustProxy {
+    type Err = String;
+    fn from_str(s: &str) -> Result<Self, String> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "" | "none" | "off" => Ok(TrustProxy::None),
+            "cloudflare" | "cf" => Ok(TrustProxy::Cloudflare),
+            "forwarded-for" | "xff" => Ok(TrustProxy::ForwardedFor),
+            other => Err(format!("TRUST_PROXY must be none, cloudflare or forwarded-for (got \"{other}\")")),
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct RelayConfig {
     /// Enables `/auth/google` when set.
@@ -61,13 +89,28 @@ pub struct RelayConfig {
     pub max_rooms: usize,
     /// Most sockets (joined or not) open at once.
     pub max_sockets: usize,
-    /// Most sockets from one client address (a local proxy's X-Forwarded-For counts).
+    /// Most sockets from one client address (see `trust_proxy` for what an address is).
     pub max_per_ip: usize,
+    /// Whether a proxy in front is trusted to name the client (default: no).
+    pub trust_proxy: TrustProxy,
+    /// `/auth/google` attempts allowed per client address per minute.
+    pub google_per_ip_per_min: u32,
+    /// `/auth/google` attempts allowed in total per minute.
+    pub google_per_min: u32,
 }
 
 impl Default for RelayConfig {
     fn default() -> RelayConfig {
-        RelayConfig { google_client_id: None, secret: Vec::new(), max_rooms: 256, max_sockets: 512, max_per_ip: 16 }
+        RelayConfig {
+            google_client_id: None,
+            secret: Vec::new(),
+            max_rooms: 256,
+            max_sockets: 512,
+            max_per_ip: 16,
+            trust_proxy: TrustProxy::None,
+            google_per_ip_per_min: 10,
+            google_per_min: 120,
+        }
     }
 }
 
@@ -79,6 +122,7 @@ impl std::fmt::Debug for RelayConfig {
             .field("max_rooms", &self.max_rooms)
             .field("max_sockets", &self.max_sockets)
             .field("max_per_ip", &self.max_per_ip)
+            .field("trust_proxy", &self.trust_proxy)
             .finish()
     }
 }
@@ -98,6 +142,9 @@ impl RelayConfig {
             max_rooms: num("MAX_ROOMS", d.max_rooms),
             max_sockets: num("MAX_SOCKETS", d.max_sockets),
             max_per_ip: num("MAX_PER_IP", d.max_per_ip),
+            trust_proxy: std::env::var("TRUST_PROXY").unwrap_or_default().parse().map_err(|e: String| anyhow::anyhow!(e))?,
+            google_per_ip_per_min: num("GOOGLE_PER_IP_PER_MIN", d.google_per_ip_per_min as usize) as u32,
+            google_per_min: num("GOOGLE_PER_MIN", d.google_per_min as usize) as u32,
         })
     }
 }
@@ -141,6 +188,34 @@ pub struct AppState {
     cfg: Arc<RelayConfig>,
     jwks: Arc<google::Jwks>,
     conns: Arc<Mutex<Conns>>,
+    google_limit: Arc<Mutex<MinuteLimit>>,
+}
+
+/// Attempts per client address and in total within the current minute (fixed window).
+#[derive(Default)]
+struct MinuteLimit {
+    started: Option<Instant>,
+    total: u32,
+    per_ip: HashMap<IpAddr, u32>,
+}
+
+impl MinuteLimit {
+    /// True when this attempt is allowed (and counts it).
+    fn allow(&mut self, ip: IpAddr, per_ip: u32, total: u32) -> bool {
+        if self.started.is_none_or(|t| t.elapsed() >= Duration::from_secs(60)) {
+            *self = MinuteLimit { started: Some(Instant::now()), ..Default::default() };
+        }
+        if self.total >= total {
+            return false;
+        }
+        let n = self.per_ip.entry(ip).or_insert(0);
+        if *n >= per_ip {
+            return false;
+        }
+        *n += 1;
+        self.total += 1;
+        true
+    }
 }
 
 #[derive(Default)]
@@ -300,25 +375,38 @@ impl Drop for Slot {
     }
 }
 
-/// The address a socket counts against: the peer, or (when the peer is a proxy
-/// on this machine, e.g. a tunnel) the address it forwards.
-fn client_ip(peer: SocketAddr, headers: &HeaderMap) -> IpAddr {
-    if peer.ip().is_loopback() {
-        let fwd = headers
-            .get("cf-connecting-ip")
-            .or_else(|| headers.get("x-forwarded-for"))
-            .and_then(|v| v.to_str().ok())
-            .and_then(|v| v.split(',').next())
-            .and_then(|v| v.trim().parse::<IpAddr>().ok());
-        if let Some(ip) = fwd {
-            return ip;
-        }
+/// Addresses a proxy of ours can plausibly have: this machine, a private LAN, a container or
+/// private network. A proxy header from anywhere else is never believed, whatever the config says.
+fn is_proxy_peer(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => v4.is_loopback() || v4.is_private() || v4.is_link_local(),
+        IpAddr::V6(v6) => v6.is_loopback() || (v6.segments()[0] & 0xfe00) == 0xfc00 || (v6.segments()[0] & 0xffc0) == 0xfe80,
     }
-    peer.ip()
+}
+
+/// The address a socket counts against. The peer itself, unless the operator said a proxy is in
+/// front (`TrustProxy`) AND the peer looks like that proxy: then the one header that proxy writes.
+fn client_ip(peer: SocketAddr, headers: &HeaderMap, trust: TrustProxy) -> IpAddr {
+    if !is_proxy_peer(peer.ip()) {
+        return peer.ip();
+    }
+    let fwd = match trust {
+        TrustProxy::None => None,
+        TrustProxy::Cloudflare => headers.get("cf-connecting-ip").and_then(|v| v.to_str().ok()).and_then(|v| v.trim().parse::<IpAddr>().ok()),
+        // The last entry of the last header line is what the nearest proxy appended.
+        TrustProxy::ForwardedFor => headers
+            .get_all("x-forwarded-for")
+            .iter()
+            .next_back()
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.rsplit(',').next())
+            .and_then(|v| v.trim().parse::<IpAddr>().ok()),
+    };
+    fwd.unwrap_or(peer.ip())
 }
 
 async fn ws_handler(State(st): State<AppState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, ws: WebSocketUpgrade) -> Response {
-    let guard = match ConnGuard::take(&st, client_ip(peer, &headers)) {
+    let guard = match ConnGuard::take(&st, client_ip(peer, &headers, st.cfg.trust_proxy)) {
         Ok(g) => g,
         Err(code) => return (code, "too many connections").into_response(),
     };
@@ -488,8 +576,13 @@ struct GoogleBody {
     id_token: String,
 }
 
-async fn auth_google(State(st): State<AppState>, Json(b): Json<GoogleBody>) -> Response {
+async fn auth_google(State(st): State<AppState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, Json(b): Json<GoogleBody>) -> Response {
     let Some(client_id) = &st.cfg.google_client_id else { return StatusCode::NOT_FOUND.into_response() };
+    // Each attempt can make the relay call Google, so attempts are limited per address and overall.
+    let ip = client_ip(peer, &headers, st.cfg.trust_proxy);
+    if !st.google_limit.lock().unwrap().allow(ip, st.cfg.google_per_ip_per_min, st.cfg.google_per_min) {
+        return (StatusCode::TOO_MANY_REQUESTS, "too many sign-in attempts, try again in a minute").into_response();
+    }
     match st.jwks.verify(&b.id_token, client_id).await {
         Ok(claims) => {
             let d = google::derive(&st.cfg.secret, &claims.sub);
@@ -500,7 +593,7 @@ async fn auth_google(State(st): State<AppState>, Json(b): Json<GoogleBody>) -> R
 }
 
 pub fn app_state(cfg: RelayConfig) -> AppState {
-    AppState { rooms: Default::default(), cfg: Arc::new(cfg), jwks: Default::default(), conns: Default::default() }
+    AppState { rooms: Default::default(), cfg: Arc::new(cfg), jwks: Default::default(), conns: Default::default(), google_limit: Default::default() }
 }
 
 pub fn router(cfg: RelayConfig) -> Router {

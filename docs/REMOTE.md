@@ -85,7 +85,7 @@ Put it behind https (Caddy, nginx, or your host's TLS). With Fly.io: `fly launch
 
 Then in Marsmelo: Settings, Phone, switch **Run the relay in Marsmelo** off, and set Relay to your https address.
 
-Without Docker: `cargo run --release -p mm-relay`. Environment: `PORT` (default 8787), `BIND` (default 127.0.0.1; the Docker image uses 0.0.0.0).
+Without Docker: `cargo run --release -p mm-relay`. Environment: `PORT` (default 8787), `BIND` (default 127.0.0.1; the Docker image uses 0.0.0.0), `TRUST_PROXY` (`none` by default). Per-address limits count the address a socket connects from; behind a proxy that means every client looks like the proxy until you say which header to trust: `TRUST_PROXY=cloudflare` (reads `CF-Connecting-IP`, for Cloudflare or cloudflared) or `TRUST_PROXY=forwarded-for` (reads the LAST `X-Forwarded-For` entry, the one your reverse proxy appended; use it for Caddy, nginx or Fly, never when clients can reach the relay directly). Headers are only believed from loopback or private-network peers. `GOOGLE_PER_IP_PER_MIN` (10) and `GOOGLE_PER_MIN` (120) limit Google sign-in attempts; Google's signing keys are fetched at most once a minute.
 
 ### (c) Google sign-in auto-pairing (optional, off by default)
 
