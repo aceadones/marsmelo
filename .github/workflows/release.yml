@@ -42,6 +42,16 @@ jobs:
             exit 1
           fi
 
+      # Updates and install.sh refuse a release that is not signed, so a build that trusts no key
+      # (or two different keys) would ship an app that can never update. Stop before the long build.
+      - name: Release signing key is set
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          if grep -q REPLACE_WITH_RELEASE_PUBLIC_KEY crates/mm-update/src/sign.rs scripts/install.sh; then
+            echo "The release public key is still the placeholder. Run scripts/release-keygen.sh --apply, commit, and tag again (docs/RELEASING.md)."
+            exit 1
+          fi
+
       - name: Install tauri-cli
         run: cargo install tauri-cli --version "^2" --locked
 
@@ -207,6 +217,19 @@ jobs:
         run: |
           sha256sum -- * > SHA256SUMS
           cat SHA256SUMS
+      # The signature is what the app and install.sh actually trust (SHA256SUMS alone only catches
+      # corruption). The private key is the repository secret RELEASE_SIGNING_KEY; it is never in the repo.
+      - name: Sign the checksums
+        env:
+          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+        run: |
+          if [ -z "$RELEASE_SIGNING_KEY" ]; then
+            echo "The secret RELEASE_SIGNING_KEY is not set, so this release cannot be signed and nobody could install it."
+            echo "See docs/RELEASING.md (Signing releases)."
+            exit 1
+          fi
+          ./scripts/sign-release.sh dist/SHA256SUMS
+          ls -l dist/SHA256SUMS dist/SHA256SUMS.sig
       # v0.3.0 -> normal release (becomes "latest"). v0.3.0-beta.1 (any tag with a hyphen) -> prerelease,
       # which Stable users never see; Beta users get it.
       - name: Stable or beta?
@@ -223,7 +246,9 @@ jobs:
           prerelease: ${{ steps.kind.outputs.prerelease == 'true' }}
           make_latest: ${{ steps.kind.outputs.latest }}
           body: |
-            Free, unsigned-by-Apple builds.
+            Free, unsigned-by-Apple builds. Every release is signed: `SHA256SUMS.sig` is an Ed25519
+            signature over `SHA256SUMS`, checked by the app and by `install.sh` before anything is
+            installed. To check it yourself, see "Signing releases" in docs/RELEASING.md.
 
             Install from Terminal (no sudo, checks SHA-256 for you):
 

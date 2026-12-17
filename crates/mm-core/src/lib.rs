@@ -130,6 +130,9 @@ pub struct Settings {
     pub relay_url: String,
     /// Run the relay inside this app (otherwise `relay_url` is an external relay).
     pub relay_embedded: bool,
+    /// Let phones on the same Wi-Fi reach the embedded relay. Off (default) keeps it on this Mac
+    /// only; on opens it on the LAN over plain http (anyone on that network can tamper with the phone page).
+    pub relay_lan: bool,
     /// Native notification when a task finishes or needs you while the window is in the background.
     pub notify: bool,
     /// Tidy memory (merge repeats, drop stale notes) when idle.
@@ -258,6 +261,7 @@ impl Default for Settings {
             remote_enabled: false,
             relay_url: "http://127.0.0.1:8787".into(),
             relay_embedded: true,
+            relay_lan: false,
             notify: true,
             dream: true,
             screen_diff: true,
@@ -1203,6 +1207,7 @@ mod tests {
     fn old_settings_json_gets_remote_defaults() {
         let s: Settings = serde_json::from_str(r#"{"provider":"demo"}"#).unwrap();
         assert!(!s.remote_enabled && s.relay_embedded);
+        assert!(!s.relay_lan, "the relay is on this Mac only unless the person opts in");
         assert_eq!(s.relay_url, "http://127.0.0.1:8787");
     }
 

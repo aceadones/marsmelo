@@ -199,12 +199,14 @@ pub struct Selected {
     pub app: Asset,
     pub archive: Archive,
     pub sums: Asset,
+    /// `SHA256SUMS.sig`: the owner's signature over `SHA256SUMS`.
+    pub sums_sig: Asset,
     pub cli: Option<Asset>,
 }
 
 /// Asset names come from `.github/workflows/release.yml`:
 /// `Marsmelo-<tag>-macos-<arch>.app.zip` (preferred) or `.app.tar.gz`,
-/// `marsmelo-cli-<tag>-macos-<arch>.tar.gz` and `SHA256SUMS`.
+/// `marsmelo-cli-<tag>-macos-<arch>.tar.gz`, `SHA256SUMS` and its signature `SHA256SUMS.sig`.
 pub fn select_assets(rel: &Release, arch: Arch) -> Result<Selected, UpdateError> {
     let w = arch.word();
     let find = |pred: &dyn Fn(&str) -> bool| rel.assets.iter().find(|a| pred(&a.name)).cloned();
@@ -217,8 +219,9 @@ pub fn select_assets(rel: &Release, arch: Arch) -> Result<Selected, UpdateError>
     };
     let sums = find(&|n| n == "SHA256SUMS")
         .ok_or_else(|| UpdateError::NoAsset(format!("{} has no SHA256SUMS, so it cannot be verified", rel.tag)))?;
+    let sums_sig = find(&|n| n == "SHA256SUMS.sig").ok_or_else(|| UpdateError::Unsigned(rel.tag.clone()))?;
     let cli = find(&|n| n.starts_with("marsmelo-cli-") && n.ends_with(&format!("-macos-{w}.tar.gz")));
-    Ok(Selected { app, archive, sums, cli })
+    Ok(Selected { app, archive, sums, sums_sig, cli })
 }
 
 /// What a Windows update downloads: the NSIS installer and its own checksum file.
@@ -226,17 +229,20 @@ pub fn select_assets(rel: &Release, arch: Arch) -> Result<Selected, UpdateError>
 pub struct WindowsSelected {
     pub installer: Asset,
     pub sums: Asset,
+    /// `SHA256SUMS-windows.txt.sig`: the owner's signature over the checksum file.
+    pub sums_sig: Asset,
 }
 
 /// Names come from `.github/workflows/release-windows.yml`:
-/// `Marsmelo-<tag>-windows-x64-setup.exe` and `SHA256SUMS-windows.txt`.
+/// `Marsmelo-<tag>-windows-x64-setup.exe`, `SHA256SUMS-windows.txt` and `SHA256SUMS-windows.txt.sig`.
 pub fn select_windows_assets(rel: &Release) -> Result<WindowsSelected, UpdateError> {
     let find = |pred: &dyn Fn(&str) -> bool| rel.assets.iter().find(|a| pred(&a.name)).cloned();
     let installer = find(&|n| n.starts_with("Marsmelo-") && n.ends_with("-windows-x64-setup.exe"))
         .ok_or_else(|| UpdateError::NoAsset(format!("no Windows installer in {}", rel.tag)))?;
     let sums = find(&|n| n == "SHA256SUMS-windows.txt")
         .ok_or_else(|| UpdateError::NoAsset(format!("{} has no SHA256SUMS-windows.txt, so it cannot be verified", rel.tag)))?;
-    Ok(WindowsSelected { installer, sums })
+    let sums_sig = find(&|n| n == "SHA256SUMS-windows.txt.sig").ok_or_else(|| UpdateError::Unsigned(rel.tag.clone()))?;
+    Ok(WindowsSelected { installer, sums, sums_sig })
 }
 
 #[cfg(test)]
@@ -245,7 +251,7 @@ mod tests {
 
     #[test]
     fn picks_the_windows_installer() {
-        let r = rel(&["Marsmelo-v0.2.0-macos-arm64.app.zip", "Marsmelo-v0.2.0-windows-x64-setup.exe", "SHA256SUMS", "SHA256SUMS-windows.txt"]);
+        let r = rel(&["Marsmelo-v0.2.0-macos-arm64.app.zip", "Marsmelo-v0.2.0-windows-x64-setup.exe", "SHA256SUMS", "SHA256SUMS-windows.txt", "SHA256SUMS-windows.txt.sig"]);
         let w = select_windows_assets(&r).unwrap();
         assert_eq!(w.installer.name, "Marsmelo-v0.2.0-windows-x64-setup.exe");
         assert_eq!(w.sums.name, "SHA256SUMS-windows.txt");
@@ -253,6 +259,8 @@ mod tests {
         assert!(matches!(select_windows_assets(&no_sums), Err(UpdateError::NoAsset(_))));
         let mac_only = rel(&["Marsmelo-v0.2.0-macos-arm64.app.zip", "SHA256SUMS-windows.txt"]);
         assert!(matches!(select_windows_assets(&mac_only), Err(UpdateError::NoAsset(_))));
+        let unsigned = rel(&["Marsmelo-v0.2.0-windows-x64-setup.exe", "SHA256SUMS-windows.txt"]);
+        assert!(matches!(select_windows_assets(&unsigned), Err(UpdateError::Unsigned(_))), "no .sig, no update");
     }
 
     fn rel(names: &[&str]) -> Release {
@@ -292,6 +300,7 @@ mod tests {
             "marsmelo-cli-v0.2.0-macos-arm64.tar.gz",
             "marsmelo-cli-v0.2.0-macos-x86_64.tar.gz",
             "SHA256SUMS",
+            "SHA256SUMS.sig",
             "install.sh",
         ]);
         let a = select_assets(&r, Arch::Arm64).unwrap();
@@ -304,11 +313,13 @@ mod tests {
 
     #[test]
     fn falls_back_to_tarball_and_refuses_without_sums_or_arch() {
-        let r = rel(&["Marsmelo-v0.2.0-macos-arm64.app.tar.gz", "SHA256SUMS"]);
+        let r = rel(&["Marsmelo-v0.2.0-macos-arm64.app.tar.gz", "SHA256SUMS", "SHA256SUMS.sig"]);
         assert_eq!(select_assets(&r, Arch::Arm64).unwrap().archive, Archive::TarGz);
         assert!(matches!(select_assets(&r, Arch::X86_64), Err(UpdateError::NoAsset(_))));
         let r = rel(&["Marsmelo-v0.2.0-macos-arm64.app.zip"]);
         assert!(matches!(select_assets(&r, Arch::Arm64), Err(UpdateError::NoAsset(_))));
+        let unsigned = rel(&["Marsmelo-v0.2.0-macos-arm64.app.zip", "SHA256SUMS"]);
+        assert!(matches!(select_assets(&unsigned, Arch::Arm64), Err(UpdateError::Unsigned(_))), "no .sig, no update");
     }
 
     #[test]

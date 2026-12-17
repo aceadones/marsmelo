@@ -95,11 +95,15 @@ struct Rig {
 }
 
 async fn rig() -> Rig {
+    rig_with(PairPolicy::default()).await
+}
+
+async fn rig_with(pair: PairPolicy) -> Rig {
     let (mock, url) = serve().await;
     let rt = practice_rt();
     let mirrored = Arc::new(StdMutex::new(vec![]));
     let m2 = mirrored.clone();
-    let cfg = Config { api_base: url, poll_secs: 1, step_interval: Duration::from_millis(50), max_age_secs: 600 };
+    let cfg = Config { api_base: url, poll_secs: 1, step_interval: Duration::from_millis(50), max_age_secs: 600, pair };
     let svc = TelegramService::with(rt.clone(), Arc::new(move |e| m2.lock().unwrap().push(e)), cfg, Box::new(|| Some(TOKEN.to_string())));
     svc.set_enabled(true).unwrap();
     Rig { mock, rt, svc, mirrored }
@@ -119,7 +123,7 @@ async fn pair(r: &Rig, chat: i64) {
     r.mock.say(chat, "/start");
     until("pairing code", || r.svc.status()["pairing"]["code"].is_string()).await;
     let code = r.svc.status()["pairing"]["code"].as_str().unwrap().to_string();
-    assert_eq!(code.len(), 6);
+    assert!(code.len() == 8 && code.bytes().all(|b| b.is_ascii_digit()), "8-digit code");
     r.mock.say(chat, &format!("/pair {code}"));
     until("paired", || !load_settings(&r.rt).chats.is_empty()).await;
 }
@@ -133,7 +137,7 @@ async fn pairing_needs_the_code_shown_on_the_mac() {
     let code = r.svc.status()["pairing"]["code"].as_str().unwrap().to_string();
     assert!(r.mock.texts().iter().all(|t| !t.contains(&code)), "{:?}", r.mock.texts());
     // A wrong code does not pair.
-    r.mock.say(42, "/pair 000000x");
+    r.mock.say(42, "/pair 0000000x");
     until("rejection", || r.mock.texts().iter().any(|t| t.contains("not right"))).await;
     assert!(load_settings(&r.rt).chats.is_empty());
     // A different chat cannot use this chat's code.
@@ -153,7 +157,7 @@ async fn strangers_are_ignored_and_start_a_run_never() {
     let r = rig().await;
     r.mock.say(99, "click New Message");
     r.mock.say(99, "/stop");
-    r.mock.say(99, "/pair 123456");
+    r.mock.say(99, "/pair 12345678");
     r.mock.say(7, "hello?");
     // Give the bridge time to see them all, then prove it did nothing and said nothing.
     tokio::time::sleep(Duration::from_millis(500)).await;
@@ -345,4 +349,90 @@ async fn removing_a_chat_mid_run_stops_that_run_and_frees_the_slot() {
     assert!(r.svc.shared.lock().unwrap().run.is_none());
     // A new task from this Mac can start straight away.
     assert!(r.rt.try_reserve().is_ok());
+}
+
+
+fn fast_policy() -> PairPolicy {
+    PairPolicy {
+        chat_lock: Duration::from_millis(400),
+        chat_lock_max: Duration::from_secs(10),
+        global_max_fails: 100,
+        window: Duration::from_secs(60),
+        global_lock: Duration::from_millis(400),
+    }
+}
+
+fn pending_for(r: &Rig, chat: i64) -> Option<String> {
+    r.svc.status()["pairings"].as_array().and_then(|a| a.iter().find(|p| p["chat_id"] == chat)).and_then(|p| p["code"].as_str().map(str::to_string))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn repeating_start_does_not_give_a_chat_fresh_guesses() {
+    let r = rig_with(fast_policy()).await;
+    r.mock.say(42, "/start");
+    until("code", || pending_for(&r, 42).is_some()).await;
+    let first = pending_for(&r, 42).unwrap();
+    for i in 0..MAX_PAIR_TRIES {
+        r.mock.say(42, &format!("/pair {:08}", i));
+    }
+    until("locked", || r.mock.texts().iter().any(|t| t.contains("locked for this chat"))).await;
+    assert!(pending_for(&r, 42).is_none(), "the challenge is gone");
+    // The old behaviour: /start straight away for a new code and 5 more tries. Now: silence, no code.
+    let before = r.mock.texts().len();
+    r.mock.say(42, "/start");
+    r.mock.say(42, &format!("/pair {first}"));
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    assert!(pending_for(&r, 42).is_none(), "no new challenge while locked");
+    assert_eq!(r.mock.texts().len(), before, "and nothing said");
+    assert!(load_settings(&r.rt).chats.is_empty(), "even the right old code does not pair");
+    let first_until = r.svc.shared.lock().unwrap().locks[&42].until;
+    // After the lock a new /start works again...
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    r.mock.say(42, "/start");
+    until("new code", || pending_for(&r, 42).is_some()).await;
+    // ...and using up the guesses again locks for twice as long.
+    for i in 0..MAX_PAIR_TRIES {
+        r.mock.say(42, &format!("/pair {:08}", i + 10));
+    }
+    until("locked again", || r.svc.shared.lock().unwrap().locks[&42].lockouts == 2).await;
+    let l = r.svc.shared.lock().unwrap();
+    let second = l.locks[&42].until.saturating_duration_since(Instant::now());
+    assert!(second > Duration::from_millis(450) && l.locks[&42].until > first_until, "second lock is longer ({second:?})");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn too_many_wrong_codes_pause_pairing_for_everyone() {
+    let r = rig_with(PairPolicy { global_max_fails: 4, ..fast_policy() }).await;
+    r.mock.say(42, "/start");
+    r.mock.say(43, "/start");
+    until("codes", || pending_for(&r, 42).is_some() && pending_for(&r, 43).is_some()).await;
+    let code42 = pending_for(&r, 42).unwrap();
+    // Two wrong guesses from each of two chats: 4 in total, below any single chat's limit of 5.
+    for chat in [42, 43] {
+        r.mock.say(chat, "/pair 00000000");
+        r.mock.say(chat, "/pair 00000001");
+    }
+    until("paused", || r.svc.status()["pairing_paused"].as_u64().is_some_and(|s| s > 0) || r.svc.shared.lock().unwrap().paused_until.is_some()).await;
+    assert!(r.svc.status()["pairings"].as_array().unwrap().is_empty(), "open challenges are dropped");
+    // The right code of an earlier challenge no longer works, and /start gets nothing.
+    r.mock.say(42, &format!("/pair {code42}"));
+    r.mock.say(44, "/start");
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(load_settings(&r.rt).chats.is_empty());
+    assert!(pending_for(&r, 44).is_none());
+    // When the pause is over, pairing works again.
+    tokio::time::sleep(Duration::from_millis(450)).await;
+    r.mock.say(44, "/start");
+    until("pairing resumes", || pending_for(&r, 44).is_some()).await;
+}
+
+#[test]
+fn codes_are_compared_whole_and_the_policy_has_sane_defaults() {
+    assert!(codes_equal("12345678", "12345678"));
+    assert!(!codes_equal("12345678", "12345679"));
+    assert!(!codes_equal("1234567", "12345678"));
+    assert!(!codes_equal("", "12345678"));
+    let p = PairPolicy::default();
+    assert!(p.chat_lock >= Duration::from_secs(600) && p.global_max_fails <= 30);
+    const _: () = assert!(MAX_PAIR_TRIES <= 5 && CODE_DIGITS >= 8);
 }

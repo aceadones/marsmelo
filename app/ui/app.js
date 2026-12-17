@@ -581,8 +581,10 @@ async function pSettings(){
     ${row('Control from your phone','Send tasks, approve risky actions and watch progress from your phone. Everything is encrypted end to end.',sw('remote_enabled',s.remote_enabled))}
     ${s.remote_enabled?`<div class="row"><div class="lbl"><b>Connection</b><small id="rm-txt">Checking…</small></div><span class="dot" id="rm-dot"></span></div>
     <div class="row" id="rm-warn" hidden><div class="lbl"><b style="color:var(--bad)">This address is plain http</b><small>Messages stay end-to-end encrypted, but anyone on the same network can alter the phone page while it loads, and that page holds your pairing. Use https instead: a Cloudflare Tunnel or <span class="mono">tailscale serve</span>, then paste its https address as the relay. Plain http is fine only on a network you trust.</small></div></div>
-    ${row('Relay','The address your phone opens. Leave it for your home Wi-Fi.',`<input class="input mono" data-s="relay_url" value="${esc(s.relay_url)}" style="width:230px" spellcheck="false" autocomplete="off">`)}
+    <div class="row" id="rm-local" hidden><div class="lbl"><b>Only this Mac can open the link right now</b><small>A phone cannot reach it yet. Paste an https address (tunnel) as the relay, or turn on “Let phones on my Wi-Fi connect” below.</small></div></div>
+    ${row('Relay','The address your phone opens. Leave it as it is unless you use an https tunnel address.',`<input class="input mono" data-s="relay_url" value="${esc(s.relay_url)}" style="width:230px" spellcheck="false" autocomplete="off">`)}
     ${row('Run the relay in Marsmelo','Turn off to use a relay you host yourself.',sw('relay_embedded',s.relay_embedded))}
+    ${s.relay_embedded?row('Let phones on my Wi-Fi connect','Off: the relay stays on this Mac only. On: everyone on your Wi-Fi can reach it over plain http (not https) and could change the phone page while it loads to steal your pairing. Turn on only on a network you trust, like home. An https tunnel is safer.',sw('relay_lan',!!s.relay_lan)):''}
     ${row('Let remote tasks use connectors','Off by default. On lets text from your phone or Telegram reach your connected services. Coding agents stay off for remote tasks either way.',sw('remote_can_use_connectors',!!s.remote_can_use_connectors))}
     <div class="row col" style="align-items:center;text-align:center"><div class="qr" id="rm-qr" hidden></div><div class="hint" style="color:var(--text-3);font-size:12.5px">Scan with your phone’s camera.</div>
       <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:center"><button class="btn sm" data-act="rm-copy">Copy link</button><button class="btn sm danger" data-act="rm-reset">New pairing (disconnects phones)</button></div></div>
@@ -618,7 +620,7 @@ async function pSettings(){
 function tgHtml(t){
   if(!t)return row('Telegram','Not available.','');
   const chats=(t.chats||[]).map(c=>`<div class="row"><div class="lbl"><b>${esc(c.name)}</b><small>Chat ${c.id}</small></div><button class="btn sm danger" data-act="tg-remove" data-id="${c.id}">Remove</button></div>`).join('');
-  const pair=(t.pairings&&t.pairings.length)?t.pairings.map(p=>`<div class="row col" style="align-items:center;text-align:center"><div class="hint" style="color:var(--text-3);font-size:12.5px">${esc(p.name)}${p.username?' (@'+esc(p.username)+')':''} · chat ${esc(p.chat_id)} asked to pair. Only if that is you, send in that chat:</div><div class="mono" style="font-size:22px;letter-spacing:.04em;user-select:all">/pair ${esc(p.code)}</div></div>`).join(''):(t.enabled&&t.has_token&&!(t.chats||[]).length?`<div class="row"><div class="lbl"><small>Open your bot in Telegram and send /start. A pairing code appears here.</small></div></div>`:'');
+  const pair=(t.pairings&&t.pairings.length)?t.pairings.map(p=>`<div class="row col" style="align-items:center;text-align:center"><div class="hint" style="color:var(--text-3);font-size:12.5px">${esc(p.name)}${p.username?' (@'+esc(p.username)+')':''} · chat ${esc(p.chat_id)} asked to pair. Only if that is you, send in that chat:</div><div class="mono" style="font-size:22px;letter-spacing:.04em;user-select:all">/pair ${esc(p.code)}</div></div>`).join(''):(t.enabled&&t.has_token&&!(t.chats||[]).length?`<div class="row"><div class="lbl"><small>Open your bot in Telegram and send /start. A pairing code appears here.</small></div></div>`:'')+(t.pairing_paused>0?`<div class="row"><div class="lbl"><b style="color:var(--bad)">Pairing is paused</b><small>Too many wrong codes were sent. It opens again in about ${Math.ceil(t.pairing_paused/60)} min.</small></div></div>`:'');
   return `${row('Control from Telegram','Send tasks to your Mac from a Telegram bot. Off by default. Risky steps always wait for a tap on Do it.',`<label class="switch"><input type="checkbox" data-chg="tg-toggle" ${t.enabled?'checked':''}><i></i></label>`)}
     ${row('Bot token',t.has_token?'Saved in your Mac’s Keychain.':'Create a bot with @BotFather and paste its token.',t.has_token?`<button class="btn sm danger" data-act="tg-token-remove">Remove</button>`:`<input class="input mono" id="tg-token" type="password" placeholder="123456:ABC…" style="width:210px" autocomplete="off" spellcheck="false"><button class="btn sm primary" data-act="tg-token-save">Save</button>`)}
     ${t.enabled?`<div class="row"><div class="lbl"><b>Status</b><small>${esc(t.error||(t.running?'Listening':'Not running'))}</small></div><span class="dot ${t.error?'bad':t.running?'ok':'warn'}"></span></div>`:''}
@@ -629,10 +631,11 @@ function paintPhone(rm){
   S.rm=rm;if(!rm||!S.settings.remote_enabled)return;
   const d=$('#rm-dot'),t=$('#rm-txt');
   if(d&&t){
-    const [cls,txt]=rm.error?['bad',rm.error]:rm.note?['bad',rm.note]:!rm.connected?['warn','Connecting to the relay…']:rm.phones>0?['ok',rm.phones+(rm.phones>1?' phones':' phone')+' connected']:['ok','Ready. Scan the code below with your phone.'];
+    const [cls,txt]=rm.error?['bad',rm.error]:rm.note?['bad',rm.note]:!rm.connected?['warn','Connecting to the relay…']:rm.phones>0?['ok',rm.phones+(rm.phones>1?' phones':' phone')+' connected']:['ok',rm.local_only?'Ready on this Mac only.':'Ready. Scan the code below with your phone.'];
     d.className='dot '+cls;t.textContent=txt;
   }
   const w=$('#rm-warn');if(w)w.hidden=!rm.insecure_http;
+  const lo=$('#rm-local');if(lo)lo.hidden=!rm.local_only;
   const q=$('#rm-qr');
   if(q&&q.dataset.link!==(rm.pairing_link||'')){q.dataset.link=rm.pairing_link||'';q.innerHTML=rm.qr_svg||'';q.hidden=!rm.qr_svg;}
 }
@@ -798,7 +801,7 @@ document.addEventListener('change',async e=>{
   if(el.dataset.chg==='conn-toggle'){const c=S.conn.stored.find(c=>c.id===Number(el.dataset.id));const r=await inv('save_connector',{connector:{...c,enabled:el.checked}});if(r!==ERR)renderMain();}
   if(el.dataset.s&&el.type==='checkbox'){
     const k=el.dataset.s;
-    if(k==='remote_enabled'||k==='relay_embedded'){S.settings[k]=el.checked;savePending=true;await flushSave();renderMain();return;}
+    if(k==='remote_enabled'||k==='relay_embedded'||k==='relay_lan'){S.settings[k]=el.checked;savePending=true;await flushSave();renderMain();return;}
     setSetting(k,el.checked,k==='practice');
   }
 });

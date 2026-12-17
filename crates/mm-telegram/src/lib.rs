@@ -22,6 +22,10 @@ const SETTING: &str = "telegram";
 const OFFSET: &str = "telegram_offset";
 const PAIR_TTL: Duration = Duration::from_secs(600);
 const MAX_PAIR_TRIES: u32 = 5;
+/// The pairing code is this many digits (1 in 100 million per guess).
+const CODE_DIGITS: u32 = 8;
+/// Remember at most this many chats that locked themselves out.
+const MAX_LOCK_ENTRIES: usize = 1000;
 /// At most this many chats may hold a pending challenge at once.
 const MAX_PENDING_PAIRINGS: usize = 5;
 
@@ -55,11 +59,47 @@ pub struct Config {
     pub step_interval: Duration,
     /// Messages older than this (seconds) are dropped, so a restart never replays old tasks.
     pub max_age_secs: i64,
+    /// How hard pairing guesses are slowed down.
+    pub pair: PairPolicy,
+}
+
+/// Pairing guesses are limited three ways: 5 wrong codes lock that chat out (longer each time it
+/// happens again), too many wrong codes from anyone pause pairing for everybody, and the code
+/// itself is 8 digits. Without this, repeating /start gave a fresh code and 5 fresh guesses forever.
+#[derive(Clone, Debug)]
+pub struct PairPolicy {
+    /// A chat that used up its guesses cannot start pairing again for this long; doubles each repeat.
+    pub chat_lock: Duration,
+    /// ...but never longer than this.
+    pub chat_lock_max: Duration,
+    /// This many wrong codes from all chats within `window` pause pairing for everyone.
+    pub global_max_fails: usize,
+    pub window: Duration,
+    /// How long that pause lasts.
+    pub global_lock: Duration,
+}
+
+impl Default for PairPolicy {
+    fn default() -> PairPolicy {
+        PairPolicy {
+            chat_lock: Duration::from_secs(15 * 60),
+            chat_lock_max: Duration::from_secs(24 * 3600),
+            global_max_fails: 20,
+            window: Duration::from_secs(3600),
+            global_lock: Duration::from_secs(3600),
+        }
+    }
 }
 
 impl Default for Config {
     fn default() -> Config {
-        Config { api_base: api::DEFAULT_BASE.into(), poll_secs: 25, step_interval: Duration::from_secs(5), max_age_secs: 600 }
+        Config {
+            api_base: api::DEFAULT_BASE.into(),
+            poll_secs: 25,
+            step_interval: Duration::from_secs(5),
+            max_age_secs: 600,
+            pair: PairPolicy::default(),
+        }
     }
 }
 
@@ -85,10 +125,22 @@ struct TgRun {
     aborts: Vec<tokio::task::AbortHandle>,
 }
 
+/// A chat that used up its pairing guesses.
+struct ChatLock {
+    lockouts: u32,
+    until: Instant,
+}
+
 #[derive(Default)]
 struct Shared {
     /// One pending challenge per chat.
     pairings: HashMap<i64, Pairing>,
+    /// Chats locked out of pairing (survives stopping and starting the bridge).
+    locks: HashMap<i64, ChatLock>,
+    /// When recent wrong codes were sent, from any chat.
+    fails: std::collections::VecDeque<Instant>,
+    /// Pairing is paused for everyone until then.
+    paused_until: Option<Instant>,
     run: Option<TgRun>,
     next_key: u64,
     last_error: Option<String>,
@@ -129,6 +181,20 @@ fn who(m: &Value) -> String {
     } else {
         c["username"].as_str().or(c["title"].as_str()).unwrap_or("Telegram chat").to_string()
     }
+}
+
+/// What a wrong pairing code led to.
+enum Lockout {
+    None,
+    /// This chat used up its guesses.
+    Chat,
+    /// Too many wrong codes overall: pairing is paused for everyone.
+    Everyone,
+}
+
+/// Compare codes without stopping at the first different character.
+fn codes_equal(a: &str, b: &str) -> bool {
+    a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0u8, |d, (x, y)| d | (x ^ y)) == 0
 }
 
 fn username(m: &Value) -> Option<String> {
@@ -249,8 +315,15 @@ impl Bridge {
 
     async fn handle_stranger(&self, m: &Value, chat_id: i64, cmd: &str, rest: &str) {
         let private = m["chat"]["type"].as_str() == Some("private");
+        if !private || !matches!(cmd, "/start" | "/pair") {
+            return; // strangers get nothing
+        }
+        // Locked out (this chat) or paused (everyone): silence. The Mac's Settings shows why.
+        if self.pairing_blocked(chat_id) {
+            return;
+        }
         match cmd {
-            "/start" if private => {
+            "/start" => {
                 let reply = {
                     let mut sh = self.shared.lock().unwrap();
                     let now = Instant::now();
@@ -260,32 +333,33 @@ impl Bridge {
                     } else if sh.pairings.len() >= MAX_PENDING_PAIRINGS {
                         Some("Pairing is busy right now. Try again in a few minutes.")
                     } else {
-                        let code = format!("{:06}", rand::thread_rng().gen_range(0..1_000_000));
+                        let code = format!("{:0width$}", rand::thread_rng().gen_range(0..10u64.pow(CODE_DIGITS)), width = CODE_DIGITS as usize);
                         sh.pairings.insert(chat_id, Pairing { code, chat_id, name: who(m), username: username(m), expires: now + PAIR_TTL, tries: 0 });
                         None
                     }
                 };
                 // The code is shown only in the Mac app.
-                let text = reply.unwrap_or("Hi! To pair this chat, open Marsmelo on your Mac (Settings, Telegram). It shows a 6-digit code next to this chat's name. Send it here as /pair 123456");
+                let text = reply.unwrap_or("Hi! To pair this chat, open Marsmelo on your Mac (Settings, Telegram). It shows an 8-digit code next to this chat's name. Send it here as /pair 12345678");
                 self.say(chat_id, text).await;
             }
-            "/pair" if private => {
+            _ => {
                 let outcome = {
                     let mut sh = self.shared.lock().unwrap();
                     let now = Instant::now();
                     // Only this chat's own challenge is looked at; others are untouched.
-                    match sh.pairings.get_mut(&chat_id) {
+                    let verdict = match sh.pairings.get_mut(&chat_id) {
                         Some(p) if p.expires > now && p.tries < MAX_PAIR_TRIES => {
                             p.tries += 1;
-                            if rest.trim() == p.code {
-                                let name = p.name.clone();
-                                sh.pairings.remove(&chat_id);
-                                Some(Ok(name))
-                            } else {
-                                Some(Err(p.tries >= MAX_PAIR_TRIES))
-                            }
+                            if codes_equal(rest.trim(), &p.code) { Ok(p.name.clone()) } else { Err(p.tries >= MAX_PAIR_TRIES) }
                         }
-                        _ => None,
+                        _ => return, // no /start from this chat first: ignore
+                    };
+                    match verdict {
+                        Ok(name) => {
+                            sh.pairings.remove(&chat_id);
+                            Some(Ok(name))
+                        }
+                        Err(out_of_tries) => Some(Err(self.record_wrong_code(&mut sh, chat_id, out_of_tries, now))),
                     }
                 };
                 match outcome {
@@ -297,15 +371,52 @@ impl Bridge {
                             self.say(chat_id, "Paired. Send me a task and I will do it on your Mac.").await;
                         }
                     }
-                    Some(Err(locked)) => {
-                        let msg = if locked { "Too many wrong codes. Send /start to get a new one." } else { "That code is not right." };
-                        self.say(chat_id, msg).await;
-                    }
-                    None => {} // no /start from this chat first: ignore
+                    Some(Err(Lockout::None)) => self.say(chat_id, "That code is not right.").await,
+                    Some(Err(Lockout::Chat)) => self.say(chat_id, "Too many wrong codes. Pairing is locked for this chat for a while.").await,
+                    Some(Err(Lockout::Everyone)) => {} // paused for everyone: stay silent
+                    None => {}
                 }
             }
-            _ => {} // strangers get nothing
         }
+    }
+
+    /// Is this chat locked out of pairing, or is pairing paused for everyone?
+    fn pairing_blocked(&self, chat_id: i64) -> bool {
+        let mut sh = self.shared.lock().unwrap();
+        let now = Instant::now();
+        if sh.paused_until.is_some_and(|t| t > now) {
+            return true;
+        }
+        sh.paused_until = None;
+        sh.locks.get(&chat_id).is_some_and(|l| l.until > now)
+    }
+
+    /// Count a wrong code against the chat and against everyone. Returns what that triggered.
+    fn record_wrong_code(&self, sh: &mut Shared, chat_id: i64, out_of_tries: bool, now: Instant) -> Lockout {
+        let pol = &self.cfg.pair;
+        while sh.fails.front().is_some_and(|t| now.duration_since(*t) > pol.window) {
+            sh.fails.pop_front();
+        }
+        sh.fails.push_back(now);
+        if sh.fails.len() >= pol.global_max_fails {
+            // Somebody is guessing: stop all pairing for a while and drop every open challenge.
+            sh.paused_until = Some(now + pol.global_lock);
+            sh.fails.clear();
+            sh.pairings.clear();
+            return Lockout::Everyone;
+        }
+        if out_of_tries {
+            if sh.locks.len() >= MAX_LOCK_ENTRIES {
+                sh.locks.retain(|_, l| l.until > now);
+            }
+            let lock = sh.locks.entry(chat_id).or_insert(ChatLock { lockouts: 0, until: now });
+            lock.lockouts = lock.lockouts.saturating_add(1);
+            let factor = 1u32.checked_shl(lock.lockouts.saturating_sub(1).min(16)).unwrap_or(u32::MAX);
+            lock.until = now + pol.chat_lock.saturating_mul(factor).min(pol.chat_lock_max);
+            sh.pairings.remove(&chat_id);
+            return Lockout::Chat;
+        }
+        Lockout::None
     }
 
     async fn handle_text(self: &Arc<Self>, chat_id: i64, text: &str) {
@@ -585,7 +696,9 @@ impl TelegramService {
         let pairings: Vec<Value> = live.iter().map(|p| json!({"chat_id": p.chat_id, "code": p.code, "name": p.name, "username": p.username, "expires_in": p.expires.saturating_duration_since(Instant::now()).as_secs()})).collect();
         // `pairing` is the oldest pending one, for older callers.
         let pairing = pairings.first().cloned();
-        json!({"enabled": s.enabled, "has_token": (self.token)().is_some(), "running": running, "error": sh.last_error, "pairing": pairing, "pairings": pairings, "chats": s.chats})
+        // Seconds pairing stays paused for everyone after too many wrong codes (0 = not paused).
+        let paused = sh.paused_until.map(|t| t.saturating_duration_since(Instant::now()).as_secs()).unwrap_or(0);
+        json!({"enabled": s.enabled, "has_token": (self.token)().is_some(), "running": running, "error": sh.last_error, "pairing": pairing, "pairings": pairings, "pairing_paused": paused, "chats": s.chats})
     }
 }
 

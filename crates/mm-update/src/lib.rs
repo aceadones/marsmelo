@@ -6,6 +6,7 @@
 
 pub mod install;
 pub mod release;
+pub mod sign;
 pub mod state;
 pub mod uninstall;
 pub mod verify;
@@ -53,6 +54,10 @@ pub enum UpdateError {
     Locked,
     NoAsset(String),
     MissingChecksum(String),
+    /// The release (tag) has no `.sig` file.
+    Unsigned(String),
+    /// The signature is missing, unreadable or not made by the owner's key.
+    BadSignature(String),
     ChecksumMismatch { name: String, expected: String, actual: String },
     BadArchive(String),
     NotNewer { latest: String, current: String },
@@ -67,6 +72,8 @@ impl std::fmt::Display for UpdateError {
             UpdateError::Locked => write!(f, "Another update is already running."),
             UpdateError::NoAsset(m) => write!(f, "{m}"),
             UpdateError::MissingChecksum(n) => write!(f, "SHA256SUMS has no entry for {n}, so it was not installed."),
+            UpdateError::Unsigned(tag) => write!(f, "{tag} is not signed, so it was not installed. Nothing was changed."),
+            UpdateError::BadSignature(m) => write!(f, "{m} Nothing was installed."),
             UpdateError::ChecksumMismatch { name, .. } => {
                 write!(f, "The download of {name} did not match its checksum, so it was discarded. Nothing was changed.")
             }
@@ -144,11 +151,25 @@ pub struct Updater {
     api_url: String,
     list_url: String,
     client: reqwest::Client,
+    /// The OpenSSH public key line releases must be signed with (the compiled-in one unless a test swaps it).
+    release_key: String,
     now: Arc<dyn Fn() -> i64 + Send + Sync>,
 }
 
 fn unix_now() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
+}
+
+/// Updates only come over https. Plain http is allowed for loopback only (tests, self-hosting on one machine).
+pub fn check_transport(url: &str) -> Result<(), UpdateError> {
+    let loopback = ["http://127.0.0.1", "http://localhost", "http://[::1]"]
+        .iter()
+        .any(|p| url.strip_prefix(p).is_some_and(|rest| rest.is_empty() || rest.starts_with([':', '/', '?'])));
+    if url.starts_with("https://") || loopback {
+        Ok(())
+    } else {
+        Err(UpdateError::Network(format!("refusing to use {url}: updates must come over https")))
+    }
 }
 
 fn net<E: std::fmt::Display>(e: E) -> UpdateError {
@@ -187,6 +208,7 @@ impl Updater {
             api_url,
             list_url,
             client: b.build()?,
+            release_key: sign::RELEASE_PUBLIC_KEY.to_string(),
             now: Arc::new(unix_now),
         })
     }
@@ -208,6 +230,12 @@ impl Updater {
 
     pub fn with_api_url(mut self, url: &str) -> Self {
         self.api_url = url.to_string();
+        self
+    }
+
+    /// Trust this OpenSSH public key line instead of the compiled-in one. For tests.
+    pub fn with_release_key(mut self, key_line: &str) -> Self {
+        self.release_key = key_line.to_string();
         self
     }
 
@@ -294,6 +322,7 @@ impl Updater {
     async fn fetch_latest(&self, st: &State) -> Result<Fetched, UpdateError> {
         let cache = st.cache(self.channel);
         let url = if self.channel == Channel::Beta { &self.list_url } else { &self.api_url };
+        check_transport(url)?;
         let mut req = self.client.get(url).header("Accept", "application/vnd.github+json").timeout(Duration::from_secs(20));
         // A conditional request only makes sense when we still hold the answer it refers to.
         if let (Some(etag), true) = (&cache.etag, cache.latest.is_some()) {
@@ -345,6 +374,7 @@ impl Updater {
     }
 
     async fn get_bytes(&self, url: &str) -> Result<Vec<u8>, UpdateError> {
+        check_transport(url)?;
         let r = self.client.get(url).timeout(Duration::from_secs(60)).send().await.map_err(net)?;
         if !r.status().is_success() {
             return Err(UpdateError::Network(format!("HTTP {} for {url}", r.status())));
@@ -352,8 +382,37 @@ impl Updater {
         Ok(r.bytes().await.map_err(net)?.to_vec())
     }
 
+    /// Small text assets (checksums, signatures): capped so a hostile server cannot make us read forever.
+    async fn get_small(&self, url: &str) -> Result<Vec<u8>, UpdateError> {
+        let b = self.get_bytes(url).await?;
+        if b.len() > 1 << 20 {
+            return Err(UpdateError::Other(format!("{url} is too large to be a checksum file")));
+        }
+        Ok(b)
+    }
+
+    /// Fetch the checksum file and its signature and check the signature BEFORE the checksums are
+    /// believed. Returns the parsed sums. Nothing else in an update is trusted until this passes.
+    async fn fetch_signed_sums(
+        &self,
+        sums: &release::Asset,
+        sig: &release::Asset,
+        tag: &str,
+    ) -> Result<std::collections::HashMap<String, String>, UpdateError> {
+        let sums_bytes = self.get_small(&sums.url).await?;
+        let sig_bytes = match self.get_small(&sig.url).await {
+            Err(UpdateError::Network(m)) if m.starts_with("HTTP 404") => return Err(UpdateError::Unsigned(tag.to_string())),
+            other => other?,
+        };
+        let key = sign::TrustedKey::parse(&self.release_key).map_err(|e| UpdateError::BadSignature(format!("{e}.")))?;
+        key.verify(&sums_bytes, &String::from_utf8_lossy(&sig_bytes))
+            .map_err(|e| UpdateError::BadSignature(format!("{e}.")))?;
+        Ok(verify::parse_sums(&String::from_utf8_lossy(&sums_bytes)))
+    }
+
     async fn download(&self, url: &str, dest: &Path, progress: &(dyn Fn(Progress) + Send + Sync)) -> Result<(), UpdateError> {
         use tokio::io::AsyncWriteExt;
+        check_transport(url)?;
         let mut r = self.client.get(url).send().await.map_err(net)?;
         if !r.status().is_success() {
             return Err(UpdateError::Network(format!("HTTP {} for {url}", r.status())));
@@ -391,7 +450,9 @@ impl Updater {
         if busy() {
             return Err(UpdateError::Busy);
         }
-        if !opts.force && !is_newer(&rel.version, &self.current.to_string()) {
+        // Never a downgrade, not even with `force` (which only allows reinstalling the same version).
+        let current = self.current.to_string();
+        if is_newer(&current, &rel.version) || (!opts.force && !is_newer(&rel.version, &current)) {
             return Err(UpdateError::NotNewer { latest: rel.version.clone(), current: self.current.to_string() });
         }
         let _lock = self.lock()?;
@@ -426,8 +487,12 @@ impl Updater {
         let _ = std::fs::remove_dir_all(&work);
         std::fs::create_dir_all(&work).map_err(io("could not make the download folder"))?;
 
-        let sums_text = String::from_utf8_lossy(&self.get_bytes(&sel.sums.url).await?).into_owned();
-        let sums = verify::parse_sums(&sums_text);
+        verify::check_asset_name(&sel.app.name, &rel.tag)?;
+        if let Some(cli) = &sel.cli {
+            verify::check_asset_name(&cli.name, &rel.tag)?;
+        }
+        // 1. The signature on SHA256SUMS, with the key compiled into this app. 2. The archive hash.
+        let sums = self.fetch_signed_sums(&sel.sums, &sel.sums_sig, &rel.tag).await?;
 
         let archive_path = work.join(&sel.app.name);
         self.download(&sel.app.url, &archive_path, progress).await?;
@@ -502,7 +567,8 @@ impl Updater {
         let work = self.dir.join("updates");
         let _ = std::fs::remove_dir_all(&work);
         std::fs::create_dir_all(&work).map_err(io("could not make the download folder"))?;
-        let sums = verify::parse_sums(&String::from_utf8_lossy(&self.get_bytes(&sel.sums.url).await?));
+        verify::check_asset_name(&sel.installer.name, &rel.tag)?;
+        let sums = self.fetch_signed_sums(&sel.sums, &sel.sums_sig, &rel.tag).await?;
         let path = work.join(&sel.installer.name);
         self.download(&sel.installer.url, &path, progress).await?;
         progress(Progress::Verifying);
@@ -590,4 +656,19 @@ impl Updater {
 enum Fetched {
     Unchanged,
     New { release: Option<Release>, etag: Option<String> },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_https_or_loopback_http() {
+        for ok in ["https://api.github.com/x", "http://127.0.0.1:8080/a", "http://localhost/a", "http://[::1]:1/a"] {
+            assert!(check_transport(ok).is_ok(), "{ok}");
+        }
+        for bad in ["http://example.com/a", "http://127.0.0.1.evil.com/a", "http://localhost.evil.com/", "ftp://x", "file:///etc/passwd", ""] {
+            assert!(check_transport(bad).is_err(), "{bad}");
+        }
+    }
 }
