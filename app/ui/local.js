@@ -3,7 +3,7 @@
    is needed. Loaded before app.js; app.js calls MMLocal.mount() in Settings. */
 (()=>{
 'use strict';
-const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const esc=MMEsc.esc; /* shared helper: esc.js */
 const errText=e=>typeof e==='string'?e:(e&&e.message)||JSON.stringify(e);
 const gb=b=>b?(b/1e9).toFixed(b>=1e10?0:1)+' GB':'';
 const nf=n=>{n=Number(n)||0;return n>=1e6?(n/1e6).toFixed(1).replace(/\.0$/,'')+'M':n>=1e3?Math.round(n/1e3)+'k':String(n);};

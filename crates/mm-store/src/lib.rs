@@ -11,11 +11,13 @@ use std::sync::{Arc, Mutex, MutexGuard};
 pub mod early;
 mod memory;
 pub mod schedule;
+pub mod secrets;
 pub mod timeline;
 mod text;
 mod trust;
 
 pub use schedule::Spec;
+pub use secrets::{SECRET_MARKER, SecretBackend};
 pub use trust::{AppRule, ModelRequest};
 pub use timeline::{PendingQuestion, RunFilter, StepRec, TimelineRun};
 
@@ -131,7 +133,7 @@ pub struct SpendSummary {
     pub tokens_out: i64,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Connector {
     pub id: i64,
     pub name: String,
@@ -142,6 +144,33 @@ pub struct Connector {
     pub env: BTreeMap<String, String>,
     pub enabled: bool,
     pub created_at: i64,
+}
+
+/// Never prints an env value: those are tokens.
+impl std::fmt::Debug for Connector {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Connector")
+            .field("id", &self.id)
+            .field("name", &self.name)
+            .field("kind", &self.kind)
+            .field("command", &self.command)
+            .field("args", &self.args)
+            .field("env_keys", &self.env.keys().collect::<Vec<_>>())
+            .field("enabled", &self.enabled)
+            .finish()
+    }
+}
+
+impl Connector {
+    /// The same connector with every env value blanked, safe to hand to the screen.
+    /// Saving it back keeps the stored secrets (an empty value means "keep what is saved").
+    pub fn redacted(&self) -> Connector {
+        let mut c = self.clone();
+        for v in c.env.values_mut() {
+            v.clear();
+        }
+        c
+    }
 }
 
 const MIGRATIONS: &[&str] = &[r#"
@@ -234,31 +263,64 @@ pub(crate) fn now_ts() -> i64 {
 #[derive(Clone)]
 pub struct Store {
     conn: Arc<Mutex<Connection>>,
+    /// Where connector tokens live (the Keychain). None keeps them in the database (tests only).
+    secrets: Option<Arc<dyn SecretBackend>>,
 }
 
 impl Store {
+    /// Open the database with connector tokens kept in the database itself (tests, tools).
     pub fn open(path: &std::path::Path) -> Result<Store> {
+        Self::open_inner(path, None)
+    }
+
+    /// Open the database with connector tokens kept in `secrets` (the Keychain). Tokens an older
+    /// version left in the database are moved there now.
+    pub fn open_with_secrets(path: &std::path::Path, secrets: Arc<dyn SecretBackend>) -> Result<Store> {
+        Self::open_inner(path, Some(secrets))
+    }
+
+    fn open_inner(path: &std::path::Path, secrets: Option<Arc<dyn SecretBackend>>) -> Result<Store> {
         if let Some(parent) = path.parent()
             && !parent.as_os_str().is_empty()
         {
             std::fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
         }
+        // The database is for this user only; SQLite gives its journal files the same mode.
+        mm_sys::fsperm::create_private_file(path)?;
         let conn = Connection::open(path).with_context(|| format!("opening {}", path.display()))?;
         conn.query_row("PRAGMA journal_mode=WAL", [], |r| r.get::<_, String>(0))?;
-        Self::init(conn)
+        for ext in ["db-wal", "db-shm", "sqlite-wal", "sqlite-shm"] {
+            let _ = mm_sys::fsperm::private_file(&path.with_extension(ext));
+        }
+        let mut wal = path.as_os_str().to_owned();
+        wal.push("-wal");
+        let mut shm = path.as_os_str().to_owned();
+        shm.push("-shm");
+        let _ = mm_sys::fsperm::private_file(std::path::Path::new(&wal));
+        let _ = mm_sys::fsperm::private_file(std::path::Path::new(&shm));
+        let store = Self::init(conn, secrets)?;
+        store.move_connector_secrets()?;
+        Ok(store)
     }
 
     pub fn open_in_memory() -> Result<Store> {
-        Self::init(Connection::open_in_memory()?)
+        Self::init(Connection::open_in_memory()?, None)
     }
 
-    fn init(mut conn: Connection) -> Result<Store> {
+    /// An in-memory store with its own secret backend (tests).
+    pub fn open_in_memory_with_secrets(secrets: Arc<dyn SecretBackend>) -> Result<Store> {
+        Self::init(Connection::open_in_memory()?, Some(secrets))
+    }
+
+    fn init(mut conn: Connection, secrets: Option<Arc<dyn SecretBackend>>) -> Result<Store> {
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
         conn.pragma_update(None, "foreign_keys", true)?;
+        // Deleted and replaced content is zeroed, so an old token does not linger in free pages.
+        conn.pragma_update(None, "secure_delete", true)?;
         migrate(&mut conn)?;
         trust::ensure(&conn)?;
         early::ensure_schema(&conn)?;
-        Ok(Store { conn: Arc::new(Mutex::new(conn)) })
+        Ok(Store { conn: Arc::new(Mutex::new(conn)), secrets })
     }
 
     pub(crate) fn lock(&self) -> MutexGuard<'_, Connection> {
@@ -597,43 +659,10 @@ impl Store {
 
     // ---------- connectors ----------
 
-    pub fn upsert_connector(&self, cn: &Connector) -> Result<Connector> {
-        if cn.name.trim().is_empty() {
-            bail!("connector name is empty");
-        }
-        let args = serde_json::to_string(&cn.args)?;
-        let env = serde_json::to_string(&cn.env)?;
-        let c = self.lock();
-        let id = if cn.id == 0 {
-            c.execute(
-                "INSERT INTO connectors(name,kind,command,args,env,enabled,created_at) VALUES(?1,?2,?3,?4,?5,?6,?7)
-                 ON CONFLICT(name) DO UPDATE SET kind=excluded.kind,command=excluded.command,
-                   args=excluded.args,env=excluded.env,enabled=excluded.enabled",
-                params![cn.name, cn.kind, cn.command, args, env, cn.enabled, now_ts()],
-            )?;
-            c.query_row("SELECT id FROM connectors WHERE name=?1", [&cn.name], |r| r.get::<_, i64>(0))?
-        } else {
-            let n = c.execute(
-                "UPDATE connectors SET name=?2,kind=?3,command=?4,args=?5,env=?6,enabled=?7 WHERE id=?1",
-                params![cn.id, cn.name, cn.kind, cn.command, args, env, cn.enabled],
-            )?;
-            if n == 0 {
-                bail!("connector {} not found", cn.id);
-            }
-            cn.id
-        };
-        Ok(c.query_row(&format!("{CONNECTOR_SELECT} WHERE id=?1"), [id], connector_row)?)
-    }
-
-    pub fn list_connectors(&self) -> Result<Vec<Connector>> {
-        let c = self.lock();
-        let mut st = c.prepare(&format!("{CONNECTOR_SELECT} ORDER BY id ASC"))?;
-        let rows = st.query_map([], connector_row)?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
-    }
-
     pub fn delete_connector(&self, id: i64) -> Result<()> {
+        let keys = self.stored_env_keys(id);
         self.lock().execute("DELETE FROM connectors WHERE id=?1", [id])?;
+        self.forget_connector_secrets(id, keys.iter().map(String::as_str));
         Ok(())
     }
 }

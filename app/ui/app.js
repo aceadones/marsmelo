@@ -4,7 +4,7 @@ const {invoke:_inv}=window.__TAURI__.core,{listen}=window.__TAURI__.event;
 const ERR=Symbol('err');
 const $=(s,r=document)=>r.querySelector(s);
 const $$=(s,r=document)=>[...r.querySelectorAll(s)];
-const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const esc=MMEsc.esc; /* shared helper: esc.js */
 const errText=e=>typeof e==='string'?e:(e&&e.message)||JSON.stringify(e);
 const inv=(c,a)=>_inv(c,a).catch(e=>{toast(errText(e),'err');return ERR;});
 
@@ -555,7 +555,7 @@ async function pSettings(){
   <h2>Model</h2><div class="card pad cm" id="cm"></div>
   <h2 class="sub-h">Manual setup</h2><div class="card rows">
     ${row('Provider','Where Marsmelo’s thinking comes from.',seg('provider',[['openrouter','OpenRouter'],['openai-compatible','Custom API'],['demo','Offline demo']],s.provider))}
-    ${s.provider!=='demo'?row('API key',st.has_key?'A key is saved in your Keychain.':'Paste a key to get started.',`<div style="display:flex;gap:8px;align-items:center"><input class="input" id="keyin" type="password" placeholder="${st.has_key?'••••••••••••':'sk-or-…'}" style="width:200px" autocomplete="off"><button class="btn sm primary" data-act="key-save">Save</button>${st.has_key?'<button class="btn sm" data-act="key-remove">Remove</button><button class="btn sm" data-act="key-test">Test</button>':''}</div>`)+`<div class="row" id="key-res" hidden></div>`:''}
+    ${s.provider!=='demo'?row('API key',st.key_notice?esc(st.key_notice):st.has_key?'A key is saved in your Keychain.':'Paste a key to get started.',`<div style="display:flex;gap:8px;align-items:center"><input class="input" id="keyin" type="password" placeholder="${st.has_key?'••••••••••••':'sk-or-…'}" style="width:200px" autocomplete="off"><button class="btn sm primary" data-act="key-save">Save</button>${st.has_key?'<button class="btn sm" data-act="key-remove">Remove</button><button class="btn sm" data-act="key-test">Test</button>':''}</div>`)+`<div class="row" id="key-res" hidden></div>`:''}
     ${s.provider==='openai-compatible'?row('Base URL','Any OpenAI-compatible endpoint.',`<input class="input mono" data-s="base_url" value="${esc(s.base_url)}" style="width:260px">`):''}
     ${s.provider!=='demo'?row('Brain model','The main model that decides what to do.',`<div style="display:flex;gap:8px"><input class="input mono" data-s="brain_model" id="brain" value="${esc(s.brain_model)}" style="width:240px"><button class="btn sm" data-act="browse-models">${ic('search')}Browse</button></div>`):''}
     ${row('Fast mode','Prefer speed over depth: fewer checks, quicker replies.',sw('fast_mode',s.fast_mode))}
@@ -775,7 +775,10 @@ document.addEventListener('click',async e=>{
       if(pe&&!pe.value.trim()){toast('Enter a folder path','err');break;}
       const env={};$$('[data-env]').forEach(i=>{if(i.value)env[i.dataset.env]=i.value;});
       const missing=(p.env_keys||[]).filter(k=>!env[k]);if(missing.length){toast('Missing '+missing.join(', '),'err');break;}
-      const conn={id:0,name:p.name,kind:'mcp-stdio',command:p.command,args:(p.args||[]).map(x=>x.replace('{path}',pe?pe.value.trim():'')),env,enabled:true,created_at:0};
+      const folder=pe?pe.value.trim():'';
+      /* The folder is handed to a program as an argument: a full path only (so it can never read as an option). */
+      if(pe&&!/^(\/|~\/)/.test(folder)){toast('Use the full folder path, starting with / or ~/','err');break;}
+      const conn={id:0,name:p.name,kind:'mcp-stdio',command:p.command,args:(p.args||[]).map(x=>x.replace('{path}',()=>folder)),env,enabled:true,created_at:0};
       const r=await inv('save_connector',{connector:conn});if(r!==ERR){closeModal();toast(p.name+' added');renderMain();}break;}
     case 'custom-save':{
       const name=$('#cc-name').value.trim(),command=$('#cc-cmd').value.trim();if(!name||!command){toast('Name and command are required','err');break;}

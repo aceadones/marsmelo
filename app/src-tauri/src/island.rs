@@ -109,6 +109,7 @@ pub fn island_hide(app: AppHandle) {
 pub fn island_resize(app: AppHandle, width: f64, height: f64) {
     let Some(w) = app.get_webview_window("island") else { return };
     let (ow, _) = window_size(&w);
+    let (width, height) = (crate::guard::finite(width, 320.0), crate::guard::finite(height, 120.0));
     let (nw, nh) = (width.clamp(160.0, 900.0), height.clamp(island::ISLAND_CARD_H + 2.0 * island::ISLAND_PAD, 400.0));
     let Some(x) = window_x(&w) else { return };
     let mon = monitor_for(&app, x + ow / 2.0);

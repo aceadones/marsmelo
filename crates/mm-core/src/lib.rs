@@ -17,6 +17,7 @@ pub mod early;
 pub mod events;
 pub mod instant;
 pub mod island;
+pub mod keyguard;
 pub mod live;
 pub mod locate;
 pub mod looping;
@@ -397,8 +398,19 @@ pub fn default_data_dir() -> PathBuf {
 
 impl Runtime {
     pub fn open(data_dir: &Path) -> Result<Arc<Runtime>> {
-        std::fs::create_dir_all(data_dir)?;
-        let store = Store::open(&data_dir.join("marsmelo.db"))?;
+        // Chats, step text and connector settings: for this user only.
+        // Only a folder Marsmelo made, or one that already holds its database, is locked down: MARSMELO_DATA
+        // may point anywhere, and a shared folder must keep its mode.
+        let ours = !data_dir.exists() || data_dir.join("marsmelo.db").exists();
+        if ours {
+            mm_sys::fsperm::private_dir(data_dir)?;
+        } else {
+            std::fs::create_dir_all(data_dir)?;
+        }
+        let store = Store::open_with_secrets(&data_dir.join("marsmelo.db"), Arc::new(keyguard::KeychainSecrets))?;
+        if ours {
+            let _ = mm_sys::fsperm::private_data_folder(data_dir);
+        }
         // A run older than 2 hours with no end was cut off by a crash or kill.
         let _ = store.close_stale_runs(2 * 3600);
         // A routine claimed by a ticker that was killed would otherwise look "running" forever.
@@ -468,7 +480,9 @@ impl Runtime {
 
     // ------------------------------------------------------------ secrets
 
-    /// The OpenRouter (or compatible) key: env var first, then the system secret store (Keychain / Credential Manager).
+    /// The saved key, whatever host it belongs to: env var first, then the system secret store
+    /// (Keychain / Credential Manager). To send it anywhere, use [`Runtime::api_key_for`], which
+    /// checks the host.
     pub fn api_key(&self) -> Option<String> {
         if let Some(k) = &self.env_key {
             return Some(k.clone());
@@ -491,14 +505,11 @@ impl Runtime {
         }
     }
 
+    /// Save (or forget) the key for the connection in use now. The key then goes only to that
+    /// host (see [`keyguard`]); use [`Runtime::set_api_key_for`] to name another address.
     pub fn set_api_key(&self, key: Option<&str>) -> Result<()> {
-        match key.map(str::trim).filter(|k| !k.is_empty()) {
-            Some(k) => mm_sys::secrets::set(KEYCHAIN_SERVICE, KEYCHAIN_OPENROUTER, k.as_bytes()),
-            None => {
-                mm_sys::secrets::delete(KEYCHAIN_SERVICE, KEYCHAIN_OPENROUTER);
-                Ok(())
-            }
-        }
+        let host = keyguard::settings_key_host(&self.settings());
+        self.write_key(key.map(str::trim).filter(|k| !k.is_empty()), &host)
     }
 
     // ------------------------------------------------------------ parts
@@ -511,16 +522,18 @@ impl Runtime {
         if s.provider == "openai-compatible" && privacy::is_local_url(&s.base_url) && mm_models::connect::kind_for_url(&s.base_url).is_local() {
             return (Arc::new(OpenAiCompat::new(&s.base_url, "", s.endpoint_label())), s.brain_model.clone());
         }
-        match self.api_key() {
-            Some(k) if s.provider == "openai-compatible" => {
-                (Arc::new(OpenAiCompat::new(&s.base_url, k, s.endpoint_label())), s.brain_model.clone())
-            }
-            Some(k) => (Arc::new(OpenAiCompat::openrouter(k)), s.brain_model.clone()),
+        let compat = s.provider == "openai-compatible";
+        match self.api_key_for_settings(s) {
+            keyguard::KeyUse::Key(k) if compat => (Arc::new(OpenAiCompat::new(&s.base_url, k, s.endpoint_label())), s.brain_model.clone()),
+            keyguard::KeyUse::Key(k) => (Arc::new(OpenAiCompat::openrouter(k)), s.brain_model.clone()),
             // Another server on this Mac (llama.cpp, LocalAI...) may or may not want a key.
-            None if s.provider == "openai-compatible" && privacy::is_local_url(&s.base_url) => {
+            keyguard::KeyUse::NoKey if compat && privacy::is_local_url(&s.base_url) => {
                 (Arc::new(OpenAiCompat::new(&s.base_url, "", s.endpoint_label())), s.brain_model.clone())
             }
-            None => (Arc::new(MockBrain), "offline-demo".into()),
+            // The saved key belongs to another host, or this address has no encryption: go without a key
+            // (the server answers 401) rather than hand it over.
+            blocked if blocked.is_blocked() && compat => (Arc::new(OpenAiCompat::new(&s.base_url, "", s.endpoint_label())), s.brain_model.clone()),
+            _ => (Arc::new(MockBrain), "offline-demo".into()),
         }
     }
 
@@ -909,7 +922,7 @@ impl Runtime {
     pub async fn usage(&self) -> serde_json::Value {
         let home = std::env::var("HOME").map(PathBuf::from).unwrap_or_default();
         let local = tokio::task::spawn_blocking(move || mm_usage::collect_local(&home)).await.unwrap_or_default();
-        let credits = match self.api_key() {
+        let credits = match self.api_key_for("openrouter.ai") {
             Some(k) => mm_usage::openrouter_credits(&k).await.ok(),
             None => None,
         };

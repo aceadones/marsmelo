@@ -63,13 +63,20 @@ fn host_of(base: &str) -> &str {
     base.split("://").nth(1).unwrap_or(base).split('/').next().unwrap_or(base)
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Transcriber {
     base: String,
     api_key: String,
     model: String,
     language: Option<String>,
     http: reqwest::Client,
+}
+
+/// Never prints the key.
+impl std::fmt::Debug for Transcriber {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Transcriber").field("base", &self.base).field("model", &self.model).field("has_key", &!self.api_key.is_empty()).finish()
+    }
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -82,7 +89,7 @@ pub struct TestReport {
 impl Transcriber {
     /// `key` may be empty (local servers need none).
     pub fn new(base_url: &str, model: &str, key: &str, language: Option<String>) -> Self {
-        let http = reqwest::Client::builder().connect_timeout(Duration::from_secs(3)).timeout(Duration::from_secs(180)).build().expect("http client");
+        let http = reqwest::Client::builder().connect_timeout(Duration::from_secs(3)).timeout(Duration::from_secs(180)).redirect(crate::connect::same_host_redirects()).build().expect("http client");
         Transcriber {
             base: api_base(base_url),
             api_key: key.trim().into(),

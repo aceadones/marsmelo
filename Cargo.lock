@@ -2674,6 +2674,7 @@ dependencies = [
  "mm-mcp",
  "mm-models",
  "mm-remote",
+ "mm-sys",
  "mm-telegram",
  "mm-update",
  "objc2",
@@ -2811,6 +2812,7 @@ dependencies = [
  "mm-instant",
  "mm-mcp",
  "mm-models",
+ "mm-sys",
  "mm-update",
  "serde_json",
  "tokio",
@@ -2885,6 +2887,7 @@ name = "mm-mcp"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "mm-sys",
  "serde",
  "serde_json",
  "tokio",
@@ -2950,6 +2953,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "chrono",
+ "mm-sys",
  "rusqlite",
  "serde",
  "serde_json",

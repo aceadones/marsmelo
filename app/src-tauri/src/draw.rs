@@ -35,7 +35,14 @@ pub fn has_shapes() -> bool {
 
 /// Called by the web layer whenever its set of x buttons changes.
 #[tauri::command]
-pub fn draw_hits(app: AppHandle, label: String, rects: Vec<[f64; 4]>, shapes: usize) {
+pub fn draw_hits(app: AppHandle, label: String, mut rects: Vec<[f64; 4]>, shapes: usize) {
+    // Only the overlay windows report here, with a bounded number of areas.
+    if !crate::guard::is_overlay_label(&label) {
+        return;
+    }
+    rects.truncate(256);
+    rects.retain(|r| r.iter().all(|v| v.is_finite()));
+    let shapes = shapes.min(100_000);
     {
         let mut h = hits().lock().unwrap();
         if rects.is_empty() {

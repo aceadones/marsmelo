@@ -1,0 +1,20 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "callpill",
+  "description": "Call pill: mute, end, expand.",
+  "windows": [
+    "callpill"
+  ],
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "core:window:allow-start-dragging",
+    "allow-app-state",
+    "allow-call-expand",
+    "allow-call-mute",
+    "allow-call-pill-reset",
+    "allow-call-pill-saved",
+    "allow-call-state",
+    "allow-call-stop"
+  ]
+}

@@ -4,6 +4,8 @@
 //!
 //! * [`secrets`]: keys and tokens in the system store (Keychain on a Mac, Credential
 //!   Manager on Windows).
+//! * [`redact`]: hide key-like text before it is shown or stored.
+//! * [`fsperm`]: the data folder and its database files are private to the signed-in user.
 //! * [`launch`]: "open Spotify" to something the Windows shell opens (built-in apps, then the Start menu).
 //! * [`startmenu`]: the Windows Start menu as an app list (plain file reading, tested everywhere).
 //! * [`display`]: Windows only. Marsmelo's coordinates are "points" on every OS; on Windows a
@@ -13,7 +15,9 @@
 //! * [`proc`]: Windows only. Which processes and windows exist, by name and id (the Mac has
 //!   `lsappinfo` and NSWorkspace for this).
 
+pub mod fsperm;
 pub mod launch;
+pub mod redact;
 pub mod secrets;
 pub mod startmenu;
 

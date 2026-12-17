@@ -1,5 +1,7 @@
 /* Dev-only fake of the Tauri backend so the UI can be previewed in a normal browser. */
 (()=>{
+/* Only for a normal browser: inside the app Tauri has already put the real thing there. */
+if(window.__TAURI__)return;
 const now=()=>Math.floor(Date.now()/1000);
 const L={};
 const emit=(ev,payload)=>(L[ev]||[]).slice().forEach(f=>{try{f({event:ev,payload})}catch(e){console.error(e)}});

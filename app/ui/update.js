@@ -6,7 +6,7 @@
 const T=window.__TAURI__;if(!T)return;
 const inv=(c,a)=>T.core.invoke(c,a);
 const $=(s,r=document)=>r.querySelector(s);
-const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const esc=MMEsc.esc; /* shared helper: esc.js */
 const errText=e=>typeof e==='string'?e:(e&&e.message)||JSON.stringify(e);
 
 let status=null,phase=null,busy=false,root=null;

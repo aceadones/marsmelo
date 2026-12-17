@@ -4,7 +4,7 @@
 (()=>{
 const {invoke}=window.__TAURI__.core,{listen}=window.__TAURI__.event;
 const $$=s=>[...document.querySelectorAll(s)];
-const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const esc=MMEsc.esc; /* shared helper: esc.js */
 const ICON='<svg class="i" viewBox="0 0 16 16"><path d="M2.5 6.5v3M5.25 4v8M8 2.5v11M10.75 5v6M13.5 6.5v3"/></svg>';
 
 /* ---------------- permissions ---------------- */

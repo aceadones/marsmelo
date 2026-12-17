@@ -14,7 +14,7 @@ pub async fn locate(rt: &Runtime, desktop: &dyn Desktop, description: &str) -> R
     if settings.provider == "openai-compatible" && crate::privacy::is_local_url(&settings.base_url) {
         return locate_local(rt, &settings, desktop, description).await;
     }
-    let key = rt.api_key().ok_or_else(|| anyhow!("finding things in screenshots needs an OpenRouter key, or a vision model running on this Mac (Settings, Local models)"))?;
+    let key = rt.api_key_for("openrouter.ai").ok_or_else(|| anyhow!("finding things in screenshots needs an OpenRouter key, or a vision model running on this Mac (Settings, Local models)"))?;
     let (data_url, rect, (pw, ph)) = desktop.screenshot()?;
     // A screenshot leaves the Mac here: log it, and refuse it when Local only is on.
     rt.guard_request("OpenRouter", "openrouter.ai", &rt.settings().locator_model, data_url.len(), &["text", "screenshot"])?;

@@ -236,6 +236,7 @@ impl OpenAiCompat {
         let http = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(connect))
             .timeout(Duration::from_secs(request_secs))
+            .redirect(connect::same_host_redirects())
             .build()
             .expect("http client");
         OpenAiCompat { base_url: base_url.trim_end_matches('/').to_string(), api_key: api_key.into(), http, label: label.into() }

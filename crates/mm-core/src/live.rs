@@ -94,7 +94,7 @@ impl Runtime {
         let Some(kind) = support.provider.filter(|_| support.available) else {
             bail!(support.reason.unwrap_or_else(|| "Live is not available.".into()));
         };
-        let key = self.api_key().ok_or_else(|| anyhow!("Add a Gemini or OpenAI key in Settings to use Live."))?;
+        let key = self.api_key_for_settings(&self.settings()).key().ok_or_else(|| anyhow!("Add a Gemini or OpenAI key in Settings to use Live."))?;
         let reservation = self.try_reserve()?;
         let settings = self.settings();
         let model = support.model.clone();

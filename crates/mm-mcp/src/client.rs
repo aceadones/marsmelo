@@ -15,6 +15,9 @@ type Writer = Arc<Mutex<ChildStdin>>;
 
 const STDERR_LINES: usize = 50;
 
+/// Keys Marsmelo may have in its environment; a connector does not inherit them.
+const INHERITED_SECRETS: &[&str] = &["MARSMELO_API_KEY", "OPENROUTER_API_KEY", "DEEPSEEK_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY", "ANTHROPIC_API_KEY"];
+
 pub struct McpClient {
     name: String,
     child: Mutex<Child>,
@@ -23,6 +26,8 @@ pub struct McpClient {
     next_id: AtomicU64,
     server_info: StdMutex<Option<Value>>,
     stderr_tail: Arc<StdMutex<VecDeque<String>>>,
+    /// The connector's own token values: never shown, even if the server prints them.
+    secrets: Vec<String>,
 }
 
 async fn write_line(writer: &Writer, v: &Value) -> std::io::Result<()> {
@@ -40,7 +45,14 @@ impl McpClient {
         args: &[String],
         env: &BTreeMap<String, String>,
     ) -> Result<McpClient> {
+        crate::validate_spawn(command, args, env).map_err(|e| anyhow!("{e}"))?;
         let mut cmd = Command::new(command);
+        // The model key in Marsmelo's own environment is not the connector's business.
+        for var in INHERITED_SECRETS {
+            if !env.contains_key(*var) {
+                cmd.env_remove(var);
+            }
+        }
         cmd.args(args)
             .envs(env)
             .stdin(Stdio::piped())
@@ -102,6 +114,7 @@ impl McpClient {
             next_id: AtomicU64::new(1),
             server_info: StdMutex::new(None),
             stderr_tail,
+            secrets: env.iter().filter(|(k, v)| v.len() >= 6 && mm_sys::redact::is_secret_env_name(k)).map(|(_, v)| v.clone()).collect(),
         };
 
         let init = client
@@ -141,8 +154,13 @@ impl McpClient {
     }
 
     /// Last lines the child wrote to stderr.
+    /// Key-like text and the connector's own token values are hidden.
     pub fn stderr_tail(&self) -> String {
-        self.stderr_tail.lock().unwrap().iter().cloned().collect::<Vec<_>>().join("\n")
+        let mut t = self.stderr_tail.lock().unwrap().iter().cloned().collect::<Vec<_>>().join("\n");
+        for s in &self.secrets {
+            t = t.replace(s.as_str(), "[hidden]");
+        }
+        mm_sys::redact::redact(&t)
     }
 
     async fn request_with_timeout(&self, method: &str, params: Value, dur: Duration) -> Result<Value> {
