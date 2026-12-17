@@ -85,7 +85,7 @@ function updateFoot(){
 }
 async function refreshState(){
   const s=await inv('app_state');if(s===ERR)return;
-  S.st=s;S.settings=s.settings;applyTheme();updateFoot();
+  S.st=s;if(!savePending)S.settings=s.settings;applyTheme();updateFoot();
   if(s.running&&!S.R)S.R=newR({run_id:0,chat_id:S.chatId,task:'',brain:s.settings.brain_model,desktop:'mac'});
 }
 
@@ -639,11 +639,21 @@ async function setChannel(v){
   if(window.MMUpdate)await window.MMUpdate.refresh();
   if(S.page==='settings'){const y=view.scrollTop;await renderMain();view.scrollTop=y;}
 }
-let saveT;
-function queueSave(){clearTimeout(saveT);saveT=setTimeout(async()=>{const r=await inv('save_settings',{settings:S.settings});if(r!==ERR)toast('Saved');updateFoot();},450);}
-function setSetting(k,v,rerender){
-  S.settings[k]=v;if(k==='theme')applyTheme();queueSave();
-  if(rerender){const y=view.scrollTop;renderMain().then(()=>{view.scrollTop=y;});}
+let saveT,savePending=false,saveMsg='Saved';
+function queueSave(msg){savePending=true;if(msg)saveMsg=msg;clearTimeout(saveT);saveT=setTimeout(flushSave,450);}
+async function flushSave(){
+  clearTimeout(saveT);if(!savePending)return;
+  const msg=saveMsg;saveMsg='Saved';
+  const r=await inv('save_settings',{settings:S.settings});
+  savePending=false;
+  if(r!==ERR)toast(msg);
+  updateFoot();
+}
+const SETTING_MSG={practice:on=>on?'Practice mode is on':'Practice mode is off'};
+async function setSetting(k,v,rerender){
+  S.settings[k]=v;if(k==='theme')applyTheme();
+  queueSave(SETTING_MSG[k]&&SETTING_MSG[k](v));
+  if(rerender){await flushSave();const y=view.scrollTop;await renderMain();view.scrollTop=y;}
 }
 async function openModels(){
   const m=modal(`<div class="modal-h">Choose a model</div><div class="modal-b" style="padding-bottom:6px"><input class="input" id="mq" placeholder="Search models…" autocomplete="off"><div class="model-list" id="ml"><div class="empty">Loading…</div></div></div><div class="modal-f"><span style="color:var(--text-3);font-size:12px">Prices per million tokens</span><span class="sp"></span><button class="btn" data-act="close-modal">Close</button></div>`,'wide');
@@ -691,7 +701,7 @@ document.addEventListener('click',async e=>{
     case 'perm-voice-check':await MMPerm.refresh(false);S.page==='settings'&&renderMain();break;
     case 'stop':inv('control',{c:{type:'stop'}});break;
     case 'chip':{const t=$('#cin');if(t){t.value=el.dataset.t;autogrow();updateSend();t.focus();}break;}
-    case 'toggle-practice':{S.settings.practice=!S.settings.practice;queueSave();renderMain();updateFoot();break;}
+    case 'toggle-practice':{S.settings.practice=!S.settings.practice;queueSave(SETTING_MSG.practice(S.settings.practice));flushSave();renderMain();updateFoot();break;}
     case 'approve':inv('control',{c:{type:'approve',id}});break;
     case 'cancel':inv('control',{c:{type:'cancel',id}});break;
     case 'answer':{const i=$('#ask-in');if(i&&i.value.trim()){const t=i.value.trim();await inv('control',{c:{type:'answer',text:t}});S.R.askEl&&S.R.askEl.remove();S.R.askEl=null;S.R.lines.push({k:'steer',text:t});paintRun();}break;}
@@ -764,7 +774,7 @@ document.addEventListener('change',async e=>{
   if(el.dataset.chg==='conn-toggle'){const c=S.conn.stored.find(c=>c.id===Number(el.dataset.id));const r=await inv('save_connector',{connector:{...c,enabled:el.checked}});if(r!==ERR)renderMain();}
   if(el.dataset.s&&el.type==='checkbox'){
     const k=el.dataset.s;
-    if(k==='remote_enabled'||k==='relay_embedded'){S.settings[k]=el.checked;clearTimeout(saveT);const r=await inv('save_settings',{settings:S.settings});if(r!==ERR)renderMain();return;}
+    if(k==='remote_enabled'||k==='relay_embedded'){S.settings[k]=el.checked;savePending=true;await flushSave();renderMain();return;}
     setSetting(k,el.checked,k==='practice');
   }
 });
@@ -813,7 +823,7 @@ window.MMApp={S,inv,ERR,toast,modal,closeModal,esc,ic,ago,when,money,dur,cap,nf,
 listen('mm',e=>onMM(e.payload||{}));
 Object.assign(MMX,{S,PAGES,TITLES,AFTER,inv,ERR,toast,modal,closeModal,esc,ic,money,nf,ago,sw,seg,row,setSetting,renderNav,renderMain,refreshState,view});
 listen('mm-error',e=>{toast(errText(e.payload),'err');if(S.R&&!S.R.fin){S.R.lines.push({k:'note',text:errText(e.payload)});paintRun();}});
-listen('settings',e=>{S.settings=e.payload;applyTheme();updateFoot();});
+listen('settings',e=>{if(!savePending)S.settings=e.payload;applyTheme();updateFoot();});
 (async()=>{
   await refreshState();await loadChats();
   // One ongoing conversation: open on it (unless it went idle or was closed).
