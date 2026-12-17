@@ -1,7 +1,7 @@
 // marsmelo-listen: on-device speech-to-text sidecar for Marsmelo.
 //
 // Protocol (line-delimited JSON on stdout):
-//   {"type":"ready"} {"type":"partial","text":...} {"type":"final","text":...}
+//   {"type":"ready"} {"type":"partial","text":...,"stable":bool} {"type":"final","text":...}
 //   {"type":"level","rms":0..1} {"type":"error","message":...}
 // Commands on stdin: "stop\n" (finish, emit final, exit) and "cancel\n" (exit quietly).
 // Args: --locale en-US (default: current locale).
@@ -185,7 +185,7 @@ final class AnalyzerBackend: Backend {
                 for try await r in t.results {
                     let text = String(r.text.characters)
                     let combined = self.ingest(text, final: r.isFinal)
-                    emit(["type": "partial", "text": combined])
+                    emit(["type": "partial", "text": combined, "stable": false])
                 }
             } catch {
                 emit(["type": "error", "message": "Speech recognition failed: \(error.localizedDescription)"])
@@ -304,7 +304,11 @@ final class LegacyBackend: Backend {
                 self.latest = result.bestTranscription.formattedString
                 let text = self.latest
                 self.lock.unlock()
-                if !result.isFinal { emit(["type": "partial", "text": text]) }
+                if !result.isFinal {
+                    // A word with a confidence is one the recogniser has settled on.
+                    let stable = (result.bestTranscription.segments.last?.confidence ?? 0) > 0
+                    emit(["type": "partial", "text": text, "stable": stable])
+                }
                 if result.isFinal { self.markDone() }
             } else if error != nil {
                 self.markDone()

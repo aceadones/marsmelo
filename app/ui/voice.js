@@ -97,6 +97,8 @@ function create(opts){
         const was=state;const mine=untouched();const same=here();
         setState('idle');endSession();
         if(was==='idle')break;
+        // Everything you said already ran while you were still talking: nothing left to send.
+        if(!text&&p.early_consumed){restore();break;}
         if(!text){restore();opts.onError&&opts.onError('I did not catch anything. Try again.');break;}
         const full=join(base,text);
         if(mine){write(full);lastSet=null;opts.onFinal&&opts.onFinal(full,text);break;}

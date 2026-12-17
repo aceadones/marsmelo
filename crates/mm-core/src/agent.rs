@@ -172,6 +172,10 @@ pub struct Agent {
     loop_state: Mutex<Option<crate::looping::LoopState>>,
     /// Show (point at things, click nothing) or Do; `None` until the wording or the model decides.
     intent: Mutex<Option<ModeIntent>>,
+    /// Tool calls that worked, as (tool, arguments), for instant learning.
+    calls: Mutex<Vec<(String, Value)>>,
+    /// A screen read ahead by the early start, used for the first look.
+    first_view: Mutex<Option<View>>,
 }
 
 /// Replace every full screen list in the history with a short note.
@@ -233,6 +237,8 @@ impl Agent {
             gate_ok: Mutex::new(HashSet::new()),
             loop_state: Mutex::new(None),
             intent: Mutex::new(None),
+            calls: Mutex::new(vec![]),
+            first_view: Mutex::new(None),
         }
     }
 
@@ -598,6 +604,7 @@ impl Agent {
                 self.emit(step(st, if r.ok { None } else { Some(r.text.clone()) }));
                 if r.ok && !matches!(call.name.as_str(), "say" | "remember" | "done" | "ask_user" | "wait" | "repeat" | "set_mode_intent") && !draw::is_draw_tool(&call.name) {
                     self.recipe.lock().unwrap().push(r.recipe.clone().unwrap_or_else(|| text.clone()));
+                    self.calls.lock().unwrap().push((call.name.clone(), call.arguments.clone()));
                 }
             }
             Err(e) => self.emit(step(StepStatus::Failed, Some(format!("{e:#}")))),
@@ -839,9 +846,16 @@ impl Agent {
         let finish = |status: RunStatus, summary: String, steps: u32, usage: Usage| Outcome { status, summary, steps, usage };
         self.desktop.reset_takeover();
 
-        let mut view = match self.look().await {
-            Ok(v) => v,
-            Err(e) => return finish(RunStatus::Failed, format!("{e:#}"), 0, usage),
+        let warm = self.first_view.lock().unwrap().take();
+        let mut view = match warm {
+            Some(v) => {
+                self.emit(Event::Screen { app: v.app.clone(), window: v.window.clone(), elements: v.nodes.len(), ms: 0 });
+                v
+            }
+            None => match self.look().await {
+                Ok(v) => v,
+                Err(e) => return finish(RunStatus::Failed, format!("{e:#}"), 0, usage),
+            },
         };
         // Earlier turns of this conversation, then the new request with the live screen.
         let mut messages = vec![Message::system(system)];
@@ -977,6 +991,16 @@ impl Agent {
         }
         let _ = started;
         finish(RunStatus::GaveUp, format!("I stopped after {} rounds without finishing.", self.settings.max_rounds), steps, usage)
+    }
+
+    /// Use this screen for the first look instead of reading it again.
+    pub fn set_first_view(&self, v: Option<View>) {
+        *self.first_view.lock().unwrap() = v;
+    }
+
+    /// The tool calls that worked, in order, with their arguments.
+    pub fn calls(&self) -> Vec<(String, Value)> {
+        self.calls.lock().unwrap().clone()
     }
 
     pub fn recipe(&self) -> Vec<String> {

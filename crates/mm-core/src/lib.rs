@@ -11,6 +11,7 @@ pub mod connectors;
 pub mod desktop;
 pub mod draw;
 pub mod dream;
+pub mod early;
 pub mod events;
 pub mod instant;
 pub mod island;
@@ -156,6 +157,9 @@ pub struct Settings {
     pub daily_cap_usd: f64,
     /// Away mode: routines still run, but steps that need someone watching are queued as questions.
     pub away: bool,
+    /// Start acting while the person is still talking: safe instant steps run as soon as the words
+    /// are clear, and the screen is read ahead for longer tasks.
+    pub early_start: bool,
 }
 
 impl Settings {
@@ -245,6 +249,7 @@ impl Default for Settings {
             local_only: false,
             daily_cap_usd: 0.0,
             away: false,
+            early_start: true,
         }
     }
 }
@@ -341,6 +346,7 @@ pub struct Runtime {
     events: tokio::sync::broadcast::Sender<Event>,
     /// When the last run ended (or the app opened): memory tidying waits for quiet.
     last_activity: Mutex<std::time::Instant>,
+    early: Mutex<early::EarlyState>,
 }
 
 /// ~/Library/Application Support/Marsmelo
@@ -370,6 +376,7 @@ impl Runtime {
             instant: Default::default(),
             events: tokio::sync::broadcast::channel(512).0,
             last_activity: Mutex::new(std::time::Instant::now()),
+            early: Default::default(),
         }))
     }
 
@@ -386,6 +393,7 @@ impl Runtime {
             instant: Default::default(),
             events: tokio::sync::broadcast::channel(512).0,
             last_activity: Mutex::new(std::time::Instant::now()),
+            early: Default::default(),
         }))
     }
 
@@ -610,6 +618,8 @@ impl Runtime {
         if let Some(cmd) = island::parse_speed_command(task) {
             return self.run_speed_command(reservation, cmd, task, chat_id, emit).await;
         }
+        // The first action of this run is timed (from the first spoken word when it began as speech).
+        let emit = self.timing_for_task(task, emit);
         // Simple requests run locally with no model call at all.
         if settings.instant_commands
             && let Some(plan) = self.plan_instant(task).await
@@ -677,6 +687,10 @@ impl Runtime {
         let agent = Agent::new(self.clone(), desktop, brain.clone(), model.clone(), settings.clone(), inbox, emit.clone(), run_id, tool_specs.iter().map(|t| t.name.clone())).with_origin(origin);
         agent.set_intent(intent);
         emit(Event::ModeIntent { intent: intent.unwrap_or(draw::ModeIntent::Do).as_str().into(), source: if intent.is_some() { "rule" } else { "default" }.into() });
+        // A screen read while the person was still talking, if what it was built on still holds.
+        if settings.early_start {
+            agent.set_first_view(self.take_warm(&early::prefix_key(&settings, &model, &history)));
+        }
         let mut out = agent.run(task, tool_specs, system, history).await;
 
         if out.status == RunStatus::Done {
@@ -688,6 +702,7 @@ impl Runtime {
             for r in &recipes {
                 let _ = self.store.record_skill_use(r.id, true);
             }
+            self.learn_instant(task, &agent.calls());
             if settings.learn && model != "offline-demo" {
                 let u = agent::reflect(self, &*brain, &model, task, &out.summary, &emit).await;
                 out.usage.add(&u);

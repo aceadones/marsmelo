@@ -43,6 +43,10 @@ impl Runtime {
         if text.split_whitespace().count() > 40 {
             return None;
         }
+        // Shortcuts the person saved match before everything else.
+        if let Some(i) = self.shortcut_for(text) {
+            return Some(i);
+        }
         let apps = self.app_index().await;
         let last = self.instant.lock().unwrap().last.clone();
         mm_instant::parse(text, &Ctx { apps: &apps, last: last.as_ref() })

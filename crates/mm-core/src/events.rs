@@ -50,6 +50,9 @@ pub enum Event {
     Blocked { code: String, reason: String },
     /// Away mode skipped a step that needs someone watching and saved a question for later.
     Queued { question: String, reason: String },
+    /// How fast the run started: ms from the first heard word (or the run start) to its first action.
+    /// `early` is set when the early-start path fired.
+    Timing { run_id: i64, time_to_first_action_ms: u64, early: bool },
     Finished { run_id: i64, status: RunStatus, summary: String, steps: u32, cost_usd: f64, ms: u64 },
 }
 

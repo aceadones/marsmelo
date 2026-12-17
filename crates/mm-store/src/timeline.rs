@@ -63,8 +63,6 @@ pub struct TimelineRun {
     pub origin: String,
     /// "show" | "do" | "" when unknown.
     pub mode_intent: String,
-    /// Started while the person was still talking.
-    pub early: bool,
     /// What the agent saw, one line per screen read (text only).
     pub saw: Vec<String>,
 }
@@ -93,7 +91,7 @@ fn like_escape(s: &str) -> String {
     s.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_")
 }
 
-const RUN_COLS: &str = "r.id,r.chat_id,r.task,r.provider,r.model,r.status,r.summary,r.steps,r.cost_usd,r.tokens_in,r.tokens_out,r.started_at,r.finished_at,r.origin,r.mode_intent,r.early,r.saw";
+const RUN_COLS: &str = "r.id,r.chat_id,r.task,r.provider,r.model,r.status,r.summary,r.steps,r.cost_usd,r.tokens_in,r.tokens_out,r.started_at,r.finished_at,r.origin,r.mode_intent,r.early,r.saw,(SELECT ttfa_ms FROM run_early WHERE run_id=r.id)";
 
 fn trun(r: &Row<'_>) -> rusqlite::Result<TimelineRun> {
     let saw: String = r.get(16)?;
@@ -112,10 +110,11 @@ fn trun(r: &Row<'_>) -> rusqlite::Result<TimelineRun> {
             tokens_out: r.get(10)?,
             started_at: r.get(11)?,
             finished_at: r.get(12)?,
+            time_to_first_action_ms: r.get(17)?,
+            early: r.get::<_, i64>(15)? != 0,
         },
         origin: r.get(13)?,
         mode_intent: r.get(14)?,
-        early: r.get::<_, i64>(15)? != 0,
         saw: saw.lines().filter(|l| !l.is_empty()).map(String::from).collect(),
     })
 }
@@ -194,12 +193,6 @@ impl Store {
 
     pub fn set_run_mode_intent(&self, run_id: i64, intent: &str) -> Result<()> {
         self.lock().execute("UPDATE runs SET mode_intent=?2 WHERE id=?1", params![run_id, intent])?;
-        Ok(())
-    }
-
-    /// Mark a run as one that started while the person was still talking.
-    pub fn set_run_early(&self, run_id: i64, early: bool) -> Result<()> {
-        self.lock().execute("UPDATE runs SET early=?2 WHERE id=?1", params![run_id, early as i64])?;
         Ok(())
     }
 
@@ -323,7 +316,7 @@ pub fn run_markdown(r: &TimelineRun, steps: &[StepRec]) -> String {
     if !r.mode_intent.is_empty() {
         o.push_str(&format!("- Mode: {}\n", if r.mode_intent == "show" { "Show me" } else { "Do it" }));
     }
-    if r.early {
+    if r.run.early {
         o.push_str("- Started early, while you were still speaking\n");
     }
     if !r.run.summary.trim().is_empty() {
@@ -391,7 +384,7 @@ mod tests {
         let r = s.timeline_run(1).unwrap().unwrap();
         assert_eq!(r.run.task, "old");
         assert_eq!(r.origin, "local");
-        assert!(r.mode_intent.is_empty() && !r.early && r.saw.is_empty());
+        assert!(r.mode_intent.is_empty() && !r.run.early && r.saw.is_empty());
         s.upsert_step(1, 1, "press", "Press OK", "ok", "").unwrap();
         drop(s);
         let s = Store::open(&path).unwrap();
@@ -491,10 +484,11 @@ mod tests {
                 tokens_out: 1,
                 started_at: 1_700_000_000,
                 finished_at: Some(1_700_000_018),
+                time_to_first_action_ms: Some(420),
+                early: true,
             },
             origin: "scheduled".into(),
             mode_intent: "do".into(),
-            early: true,
             saw: vec!["Mail - Inbox (42 elements)".into()],
         };
         let steps = vec![
