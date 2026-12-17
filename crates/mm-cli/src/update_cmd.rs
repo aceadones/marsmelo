@@ -62,6 +62,28 @@ pub fn stored_channel(data: &Path) -> Channel {
         .unwrap_or_default()
 }
 
+/// `marsmelo verify-release <SHA256SUMS> <SHA256SUMS.sig>`: check a release signature with the key
+/// compiled into this binary. `marsmelo verify-release --show-key` prints which key that is.
+/// install.sh runs it as a second check; it answers "does this build agree with the release?", not
+/// "was the release tampered with" (a replaced binary would answer yes), so install.sh also checks
+/// the signature with the system's ssh-keygen first.
+pub fn verify_release(args: &[String]) -> Result<()> {
+    if flag(args, "--show-key") {
+        let key = mm_update::sign::TrustedKey::release().map_err(|e| anyhow::anyhow!("{e}"))?;
+        println!("{}", key.fingerprint());
+        return Ok(());
+    }
+    let files: Vec<&String> = args.iter().skip(1).filter(|a| !a.starts_with("--")).collect();
+    let [sums, sig] = files[..] else {
+        bail!("usage: marsmelo verify-release <SHA256SUMS> <SHA256SUMS.sig>   (or --show-key)");
+    };
+    let sums = std::fs::read(sums).map_err(|e| anyhow::anyhow!("could not read {sums}: {e}"))?;
+    let sig = std::fs::read(sig).map_err(|e| anyhow::anyhow!("could not read {sig}: {e}"))?;
+    mm_update::sign::verify_release_sums(&sums, &sig).map_err(|e| anyhow::anyhow!("{e}"))?;
+    println!("signature ok");
+    Ok(())
+}
+
 pub async fn update(args: &[String], rt: &Runtime, data: &Path) -> Result<()> {
     if let Some(i) = args.iter().position(|a| a == "--channel") {
         let raw = args.get(i + 1).map(String::as_str).unwrap_or("");

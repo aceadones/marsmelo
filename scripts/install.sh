@@ -5,9 +5,22 @@
 #   curl -fsSL <url>/install.sh | sh -s -- --version v0.2.0
 #   curl -fsSL <url>/install.sh | sh -s -- --channel beta     # the newest prerelease (or newer stable)
 #
-# No sudo. Downloads the latest GitHub release, checks its SHA-256 against SHA256SUMS, installs the
-# app to /Applications (or ~/Applications when that is not writable) and the `marsmelo` command to
-# ~/.local/bin. `--from-source` builds from the repository instead (needs Xcode tools and Rust).
+# No sudo. Downloads the latest GitHub release, checks the signature on SHA256SUMS and then the
+# SHA-256 of each file, installs the app to /Applications (or ~/Applications when that is not
+# writable) and the `marsmelo` command to ~/.local/bin. `--from-source` builds from the repository
+# instead (needs Xcode tools and Rust).
+#
+# What the signature check does and does not give you (details: docs/RELEASING.md):
+#  - SHA256SUMS.sig is an Ed25519 signature made with the owner's release key. It is checked with
+#    macOS's own /usr/bin/ssh-keygen (`-Y verify`), not with anything from the download, against
+#    the public key written in RELEASE_PUBKEY below. A release whose files were swapped on GitHub
+#    (stolen token, hostile mirror) cannot pass, because the attacker does not have the key.
+#  - The key in this script comes with the script. If you got this script from the same release an
+#    attacker controls, they can swap the key too. So the first install is only as trustworthy as
+#    the place you fetched install.sh from (https from github.com) plus the key fingerprint, which
+#    this script prints and which you can compare with the one on the project website/README.
+#    Once installed, the app checks later updates against the key compiled into the app.
+#  - It cannot tell you the source code is honest, only that the owner of the key published it.
 #
 # Options:
 #   --version vX.Y.Z   install that release instead of the latest
@@ -26,6 +39,8 @@
 #   MARSMELO_APP_DIR       where Marsmelo.app goes         (default /Applications, else ~/Applications)
 #   MARSMELO_BIN_DIR       where the command goes          (default ~/.local/bin)
 #   MARSMELO_NO_TTY=1      never ask on the terminal (answers "no" unless --yes)
+#   MARSMELO_RELEASE_PUBKEY  use this OpenSSH public key line instead of RELEASE_PUBKEY (tests only;
+#                          the script says so out loud when it is set)
 #
 # The whole script is inside main(), called on the last line, so a download that is cut short
 # never runs half of it.
@@ -38,6 +53,11 @@ LATEST_URL="${MARSMELO_LATEST_URL:-https://github.com/$REPO/releases/latest}"
 LIST_URL="${MARSMELO_LIST_URL:-https://api.github.com/repos/$REPO/releases?per_page=20}"
 APP_NAME="Marsmelo.app"
 CERT_NAME="Marsmelo Local"
+
+# The public key every release is signed with. PLACEHOLDER: the owner replaces this line with the
+# one printed by scripts/release-keygen.sh before the first release (docs/RELEASING.md). While it
+# is a placeholder this script refuses to install, because it cannot tell a real release from a fake.
+RELEASE_PUBKEY="ssh-ed25519 REPLACE_WITH_RELEASE_PUBLIC_KEY"
 
 say() { printf '\n==> %s\n' "$*"; }
 note() { printf '    %s\n' "$*"; }
@@ -59,7 +79,7 @@ Marsmelo installer: curl -fsSL <url>/install.sh | sh -s -- [options]
   --help             this text
 
 No sudo. Installs Marsmelo.app to /Applications (or ~/Applications) and the marsmelo
-command to ~/.local/bin, after checking the download's SHA-256 against SHA256SUMS.
+command to ~/.local/bin, after checking the release signature and then the download's SHA-256.
 HELP
 }
 
@@ -89,8 +109,27 @@ detect_arch() {
   esac
 }
 
+# Downloads must be https. file:// and loopback http only exist for the tests; anything else is
+# refused. Call this in the main shell (not inside $(...)) so the refusal really stops the script.
+check_url() {
+  case "$1" in
+    https://* | file://* | http://127.0.0.1* | http://localhost*) ;;
+    *) die "Refusing $1: downloads must use https." ;;
+  esac
+}
+
+# Extra curl flags for a URL that passed check_url: https only (also across redirects), TLS 1.2+.
+net_flags() {
+  case "$1" in
+    https://*) echo "--proto =https --proto-redir =https --tlsv1.2" ;;
+    *) echo "" ;;
+  esac
+}
+
 fetch() { # fetch <url> <file>
-  curl -fsSL --retry 2 --connect-timeout 15 -o "$2" "$1" || die "Could not download $1"
+  check_url "$1"
+  # shellcheck disable=SC2046
+  curl -fsSL $(net_flags "$1") --retry 2 --connect-timeout 15 -o "$2" "$1" || die "Could not download $1"
 }
 
 # Newest tag by semantic version among the non-draft releases in the list API's JSON on stdin.
@@ -134,7 +173,9 @@ resolve_tag() {
     return
   fi
   if [ "$CHANNEL" = beta ]; then
-    json="$(curl -fsSL --connect-timeout 15 -H 'Accept: application/vnd.github+json' "$LIST_URL")" ||
+    check_url "$LIST_URL"
+    # shellcheck disable=SC2046
+    json="$(curl -fsSL $(net_flags "$LIST_URL") --connect-timeout 15 -H 'Accept: application/vnd.github+json' "$LIST_URL")" ||
       die "Could not read the release list at $LIST_URL (offline, rate limited, or no release has been published yet)."
     tag="$(printf '%s' "$json" | newest_tag)"
     [ -n "$tag" ] || die "No release found for the beta channel."
@@ -142,7 +183,9 @@ resolve_tag() {
     return
   fi
   # /releases/latest redirects to /releases/tag/<tag>; this needs no API call or rate limit.
-  url="$(curl -fsSL --connect-timeout 15 -o /dev/null -w '%{url_effective}' "$LATEST_URL")" ||
+  check_url "$LATEST_URL"
+  # shellcheck disable=SC2046
+  url="$(curl -fsSL $(net_flags "$LATEST_URL") --connect-timeout 15 -o /dev/null -w '%{url_effective}' "$LATEST_URL")" ||
     die "Could not reach $LATEST_URL (offline, or no release has been published yet)."
   tag="${url##*/}"
   case "$tag" in v[0-9]*) echo "$tag" ;; *) die "Could not tell which version is latest (got: $url)." ;; esac
@@ -159,6 +202,32 @@ verify() {
     die "Checksum mismatch for $2 (expected $want, got $got). The download was discarded and nothing was installed."
   fi
   note "SHA-256 ok: $2"
+}
+
+# verify_signature <SHA256SUMS> <SHA256SUMS.sig>
+# Uses macOS's own ssh-keygen (OpenSSH 8.1+, macOS 10.15+) to check an SSHSIG Ed25519 signature
+# against RELEASE_PUBKEY. The tool and the key are not part of the download. Fails closed.
+verify_signature() {
+  pub="$RELEASE_PUBKEY"
+  if [ -n "${MARSMELO_RELEASE_PUBKEY:-}" ]; then
+    pub="$MARSMELO_RELEASE_PUBKEY"
+    note "WARNING: using the signing key from MARSMELO_RELEASE_PUBKEY, not the one built into this script."
+  fi
+  case "$pub" in
+    *REPLACE_WITH_RELEASE_PUBLIC_KEY*) die "This installer has no release signing key set, so it cannot tell a real release from a fake one. Nothing was installed. (The project owner must set RELEASE_PUBKEY; see docs/RELEASING.md.)" ;;
+  esac
+  SSHK=/usr/bin/ssh-keygen
+  [ -x "$SSHK" ] || die "/usr/bin/ssh-keygen is needed to check the release signature (it ships with macOS 10.15 and later)."
+  printf '%s\n' "$pub" >"$TMP/release.pub"
+  printf 'marsmelo-release namespaces="marsmelo-release" %s\n' "$pub" >"$TMP/allowed_signers"
+  fp="$("$SSHK" -l -f "$TMP/release.pub" 2>/dev/null | awk '{print $2}')" || fp=""
+  [ -n "$fp" ] || die "The release signing key in this installer is not a valid OpenSSH public key."
+  if ! "$SSHK" -Y verify -f "$TMP/allowed_signers" -I marsmelo-release -n marsmelo-release -s "$2" <"$1" >"$TMP/sig.out" 2>&1; then
+    note "$(cat "$TMP/sig.out")"
+    die "The signature on SHA256SUMS is not valid for the Marsmelo release key. The download was discarded and nothing was installed."
+  fi
+  note "Signature ok: SHA256SUMS is signed by the release key $fp"
+  note "Compare that fingerprint with the one published on the project page if this is your first install."
 }
 
 choose_app_dir() {
@@ -197,12 +266,33 @@ install_release() {
 
   say "Downloading"
   fetch "$DL_BASE/$TAG/SHA256SUMS" "$TMP/SHA256SUMS"
+  check_url "$DL_BASE/$TAG/SHA256SUMS.sig"
+  # shellcheck disable=SC2046
+  curl -fsSL $(net_flags "$DL_BASE/$TAG/SHA256SUMS.sig") --retry 2 --connect-timeout 15 -o "$TMP/SHA256SUMS.sig" "$DL_BASE/$TAG/SHA256SUMS.sig" ||
+    die "$TAG has no SHA256SUMS.sig, so it is not a signed Marsmelo release. Nothing was installed."
+
+  # The signature first: until it passes, SHA256SUMS is just a file somebody uploaded.
+  say "Checking the release signature"
+  verify_signature "$TMP/SHA256SUMS" "$TMP/SHA256SUMS.sig"
+
   fetch "$DL_BASE/$TAG/$APP_ASSET" "$TMP/$APP_ASSET"
   fetch "$DL_BASE/$TAG/$CLI_ASSET" "$TMP/$CLI_ASSET"
 
   say "Checking SHA-256"
   verify "$TMP/$APP_ASSET" "$APP_ASSET" "$TMP/SHA256SUMS"
   verify "$TMP/$CLI_ASSET" "$CLI_ASSET" "$TMP/SHA256SUMS"
+
+  # Second check, before anything is moved into place: the command-line tool that was just
+  # unpacked must accept the same signature with the key compiled into it (the key the app will
+  # use for every later update). This only proves the build and the release agree; the independent
+  # check is the ssh-keygen one above.
+  mkdir -p "$TMP/cli"
+  tar -xzf "$TMP/$CLI_ASSET" -C "$TMP/cli" || die "Could not unpack $CLI_ASSET"
+  [ -f "$TMP/cli/marsmelo" ] || die "$CLI_ASSET does not contain marsmelo"
+  chmod 755 "$TMP/cli/marsmelo"
+  "$TMP/cli/marsmelo" verify-release "$TMP/SHA256SUMS" "$TMP/SHA256SUMS.sig" >/dev/null 2>&1 ||
+    die "The marsmelo tool in this release does not accept the release signature (its built-in key differs from the installer's). Nothing was installed."
+  note "marsmelo's own signature check agrees"
 
   if [ "$DRY_RUN" = 1 ]; then
     say "Dry run: nothing installed"
@@ -240,9 +330,6 @@ install_release() {
 
   say "Installing the marsmelo command"
   mkdir -p "$BIN_DIR" || die "Cannot create $BIN_DIR"
-  mkdir -p "$TMP/cli"
-  tar -xzf "$TMP/$CLI_ASSET" -C "$TMP/cli" || die "Could not unpack $CLI_ASSET"
-  [ -f "$TMP/cli/marsmelo" ] || die "$CLI_ASSET does not contain marsmelo"
   cp "$TMP/cli/marsmelo" "$BIN_DIR/.marsmelo.new"
   chmod 755 "$BIN_DIR/.marsmelo.new"
   mv -f "$BIN_DIR/.marsmelo.new" "$BIN_DIR/marsmelo"

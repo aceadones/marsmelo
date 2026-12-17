@@ -88,10 +88,10 @@ pub fn check_bundle(app: &Path, expected: &str) -> Result<(), UpdateError> {
         return Err(UpdateError::BadArchive("the downloaded app is incomplete".into()));
     }
     match bundle_version(app) {
-        Some(v) if v != expected.trim_start_matches('v') => Err(UpdateError::BadArchive(format!(
-            "the downloaded app says it is version {v}, not {expected}"
-        ))),
-        _ => Ok(()),
+        Some(v) if v == expected.trim_start_matches('v') => Ok(()),
+        Some(v) => Err(UpdateError::BadArchive(format!("the downloaded app says it is version {v}, not {expected}"))),
+        // A version that cannot be read is refused: it is what a replayed older build would hide behind.
+        None => Err(UpdateError::BadArchive("the downloaded app does not say which version it is".into())),
     }
 }
 
@@ -240,6 +240,9 @@ mod tests {
         check_bundle(&app, "0.2.0").unwrap();
         check_bundle(&app, "v0.2.0").unwrap();
         assert!(check_bundle(&app, "0.3.0").is_err(), "wrong version inside the zip");
+        let no_version = fake_app(&t.path().join("nv"), "0.2.0", "x");
+        std::fs::write(no_version.join("Contents/Info.plist"), "bplist00").unwrap();
+        assert!(check_bundle(&no_version, "0.2.0").is_err(), "unreadable version is refused");
         std::fs::remove_dir_all(app.join("Contents/MacOS")).unwrap();
         assert!(check_bundle(&app, "0.2.0").is_err(), "incomplete bundle");
     }

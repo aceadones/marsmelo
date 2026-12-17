@@ -35,6 +35,7 @@ USAGE:
   marsmelo stt [--url U] [--model M] [--save] [--mac]          Speech to text from a server (whisper.cpp, faster-whisper, LM Studio): test it, or use it
   marsmelo update [--check] [--yes] [--rollback]               Update Marsmelo from GitHub Releases
   marsmelo update --channel stable|beta                        Switch release channel (saved), then update
+  marsmelo verify-release <SHA256SUMS> <SHA256SUMS.sig>        Check a release signature with this build's key
   marsmelo uninstall [--yes] [--purge]                         Remove the app and this command (--purge: also your data)
   marsmelo --version                                           Show the version
 
@@ -133,6 +134,9 @@ async fn main() -> Result<()> {
     if matches!(cmd, "--version" | "-V" | "version") {
         println!("marsmelo {} ({})", env!("CARGO_PKG_VERSION"), update_cmd::stored_channel(&data_dir()).as_str());
         return Ok(());
+    }
+    if cmd == "verify-release" {
+        return update_cmd::verify_release(&args);
     }
     if cmd == "uninstall" {
         return update_cmd::uninstall(&args, &data_dir());

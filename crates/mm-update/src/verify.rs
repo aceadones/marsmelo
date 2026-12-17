@@ -42,6 +42,19 @@ pub fn parse_sums(text: &str) -> HashMap<String, String> {
     m
 }
 
+/// An asset name from the release JSON must be one plain file name for this tag: no folders, no
+/// `..`, and the tag in it, so old signed files cannot be replayed under a newer release.
+pub fn check_asset_name(name: &str, tag: &str) -> Result<(), UpdateError> {
+    let plain = !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\\', '\0']);
+    if !plain {
+        return Err(UpdateError::NoAsset(format!("the release lists a file with an unsafe name: {name:?}")));
+    }
+    if !name.contains(&format!("-{tag}-")) {
+        return Err(UpdateError::NoAsset(format!("{name} does not belong to release {tag}, so it was not installed")));
+    }
+    Ok(())
+}
+
 /// Compare a downloaded file with the expected hash for `name`.
 pub fn verify_file(path: &Path, name: &str, sums: &HashMap<String, String>) -> Result<(), UpdateError> {
     let expected = sums.get(name).ok_or_else(|| UpdateError::MissingChecksum(name.to_string()))?;
@@ -66,6 +79,16 @@ mod tests {
         assert_eq!(m.len(), 2);
         assert!(m["a.zip"].starts_with("ba78"));
         assert!(m.contains_key("b.zip"));
+    }
+
+    #[test]
+    fn asset_names_must_be_plain_and_match_the_tag() {
+        check_asset_name("Marsmelo-v0.2.0-macos-arm64.app.zip", "v0.2.0").unwrap();
+        for bad in ["../Marsmelo-v0.2.0-x.zip", "a/Marsmelo-v0.2.0-x.zip", "..", "", "x\\Marsmelo-v0.2.0-x"] {
+            assert!(check_asset_name(bad, "v0.2.0").is_err(), "{bad:?}");
+        }
+        // An older, genuinely signed file renamed into a newer release is not accepted.
+        assert!(check_asset_name("Marsmelo-v0.1.0-macos-arm64.app.zip", "v0.2.0").is_err());
     }
 
     #[test]

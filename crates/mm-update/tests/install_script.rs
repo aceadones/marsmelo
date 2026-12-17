@@ -2,12 +2,19 @@
 //! the real /Applications and ~/.local/bin are never touched, and nothing uses the network.
 #![cfg(target_os = "macos")]
 
+use mm_update::sign::sign_for_tests;
 use mm_update::verify::sha256_bytes;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 fn script() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/install.sh")
+}
+
+const SEED: [u8; 32] = [42; 32];
+
+fn test_pub() -> String {
+    sign_for_tests(SEED, b"").0
 }
 
 struct Fixture {
@@ -47,10 +54,26 @@ impl Fixture {
             .env("MARSMELO_LIST_URL", format!("file://{}", list.display()))
             .env("MARSMELO_APP_DIR", self.apps())
             .env("MARSMELO_BIN_DIR", self.bin())
+            .env("MARSMELO_RELEASE_PUBKEY", test_pub())
             .env("MARSMELO_NO_TTY", "1")
             .env("TMPDIR", &self.root)
             .output()
             .unwrap()
+    }
+    /// Like `run` but with the key left as the script ships it (a placeholder), or another key.
+    fn run_with_key(&self, args: &[&str], key: Option<&str>) -> Output {
+        let mut c = Command::new("/bin/sh");
+        c.arg(script())
+            .args(args)
+            .env("MARSMELO_DL_BASE", format!("file://{}", self.dl().display()))
+            .env("MARSMELO_APP_DIR", self.apps())
+            .env("MARSMELO_BIN_DIR", self.bin())
+            .env("MARSMELO_NO_TTY", "1")
+            .env("TMPDIR", &self.root);
+        if let Some(k) = key {
+            c.env("MARSMELO_RELEASE_PUBKEY", k);
+        }
+        c.output().unwrap()
     }
     fn run(&self, args: &[&str]) -> Output {
         Command::new("/bin/sh")
@@ -59,6 +82,7 @@ impl Fixture {
             .env("MARSMELO_DL_BASE", format!("file://{}", self.dl().display()))
             .env("MARSMELO_APP_DIR", self.apps())
             .env("MARSMELO_BIN_DIR", self.bin())
+            .env("MARSMELO_RELEASE_PUBKEY", test_pub())
             .env("MARSMELO_NO_TTY", "1")
             .env("TMPDIR", &self.root)
             .output()
@@ -99,6 +123,7 @@ fn make_release(root: &Path, tag: &str, good_sum: bool, marker: &str) {
             format!("{h}  {}\n", p.file_name().unwrap().to_string_lossy())
         })
         .collect::<String>();
+    std::fs::write(rel.join("SHA256SUMS.sig"), sign_for_tests(SEED, sums.as_bytes()).1).unwrap();
     std::fs::write(rel.join("SHA256SUMS"), sums).unwrap();
 }
 
@@ -234,4 +259,125 @@ fn bad_channel_fails_clearly() {
     let list = f.write_list(&[("v0.4.0", true, false)]);
     let o = f.run_env(&["--channel", "beta", "--dry-run"], &list);
     assert!(!o.status.success() && text(&o).contains("No release found"), "{}", text(&o));
+}
+
+
+fn tag_dir(f: &Fixture) -> PathBuf {
+    f.dl().join("v0.2.0")
+}
+
+fn assert_nothing_installed(f: &Fixture) {
+    assert!(!f.apps().join("Marsmelo.app").exists(), "no app");
+    assert!(!f.bin().join("marsmelo").exists(), "no command");
+}
+
+#[test]
+fn a_good_signature_is_checked_with_ssh_keygen_before_the_hashes() {
+    if !arm64() {
+        return;
+    }
+    let f = fixture(true, "new");
+    let o = f.run(&["--version", "v0.2.0", "--dry-run"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let t = text(&o);
+    let (sig, hash) = (t.find("Signature ok").expect("signature checked"), t.find("SHA-256 ok").unwrap());
+    assert!(sig < hash, "signature before hashes: {t}");
+    assert!(t.contains("SHA256:") && t.contains("marsmelo's own signature check agrees"), "{t}");
+    assert!(t.contains("WARNING: using the signing key from MARSMELO_RELEASE_PUBKEY"), "an override is never silent: {t}");
+}
+
+#[test]
+fn an_unsigned_release_installs_nothing() {
+    if !arm64() {
+        return;
+    }
+    let f = fixture(true, "new");
+    std::fs::remove_file(tag_dir(&f).join("SHA256SUMS.sig")).unwrap();
+    let o = f.run(&["--version", "v0.2.0", "--yes"]);
+    assert!(!o.status.success() && text(&o).contains("not a signed Marsmelo release"), "{}", text(&o));
+    assert_nothing_installed(&f);
+}
+
+#[test]
+fn a_signature_from_another_key_installs_nothing() {
+    if !arm64() {
+        return;
+    }
+    let f = fixture(true, "new");
+    let sums = std::fs::read(tag_dir(&f).join("SHA256SUMS")).unwrap();
+    std::fs::write(tag_dir(&f).join("SHA256SUMS.sig"), sign_for_tests([9; 32], &sums).1).unwrap();
+    let o = f.run(&["--version", "v0.2.0", "--yes"]);
+    assert!(!o.status.success() && text(&o).contains("signature on SHA256SUMS is not valid"), "{}", text(&o));
+    assert_nothing_installed(&f);
+}
+
+#[test]
+fn swapped_files_with_matching_hashes_but_no_new_signature_install_nothing() {
+    if !arm64() {
+        return;
+    }
+    let f = fixture(true, "new");
+    // The attacker replaces the zip and rewrites SHA256SUMS to match, but cannot sign it.
+    let dir = tag_dir(&f);
+    std::fs::write(dir.join("Marsmelo-v0.2.0-macos-arm64.app.zip"), b"evil").unwrap();
+    let mut sums = std::fs::read_to_string(dir.join("SHA256SUMS")).unwrap();
+    sums.push_str(&format!("{}  Marsmelo-v0.2.0-macos-arm64.app.zip\n", sha256_bytes(b"evil")));
+    std::fs::write(dir.join("SHA256SUMS"), sums).unwrap();
+    let o = f.run(&["--version", "v0.2.0", "--yes"]);
+    assert!(!o.status.success() && text(&o).contains("signature on SHA256SUMS is not valid"), "{}", text(&o));
+    assert_nothing_installed(&f);
+}
+
+#[test]
+fn the_key_shipped_in_the_script_does_not_trust_the_test_signature() {
+    if !arm64() {
+        return;
+    }
+    let f = fixture(true, "new");
+    let o = f.run_with_key(&["--version", "v0.2.0", "--yes"], None);
+    // The shipped key is a placeholder (refused as such) or the owner's real key (signature not valid).
+    let t = text(&o);
+    assert!(!o.status.success() && (t.contains("no release signing key set") || t.contains("signature on SHA256SUMS is not valid")), "{t}");
+    assert_nothing_installed(&f);
+}
+
+#[test]
+fn a_command_line_tool_that_rejects_the_signature_stops_the_install() {
+    if !arm64() {
+        return;
+    }
+    let f = fixture(true, "new");
+    // Same release, but the packed `marsmelo` says its built-in key does not match.
+    std::fs::write(f.root.join("built/marsmelo"), "#!/bin/sh\n[ \"$1\" = verify-release ] && exit 1\necho x\n").unwrap();
+    let dir = tag_dir(&f);
+    let tgz = dir.join("marsmelo-cli-v0.2.0-macos-arm64.tar.gz");
+    assert!(Command::new("/usr/bin/tar").arg("-czf").arg(&tgz).arg("-C").arg(f.root.join("built")).arg("marsmelo").status().unwrap().success());
+    let mut sums: String = std::fs::read_to_string(dir.join("SHA256SUMS"))
+        .unwrap()
+        .lines()
+        .filter(|l| !l.contains("marsmelo-cli"))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    sums.push_str(&format!("{}  marsmelo-cli-v0.2.0-macos-arm64.tar.gz\n", sha256_bytes(&std::fs::read(&tgz).unwrap())));
+    std::fs::write(dir.join("SHA256SUMS.sig"), sign_for_tests(SEED, sums.as_bytes()).1).unwrap();
+    std::fs::write(dir.join("SHA256SUMS"), sums).unwrap();
+    let o = f.run(&["--version", "v0.2.0", "--yes"]);
+    assert!(!o.status.success() && text(&o).contains("does not accept the release signature"), "{}", text(&o));
+    assert_nothing_installed(&f);
+}
+
+#[test]
+fn plain_http_downloads_are_refused() {
+    let f = fixture(true, "new");
+    let o = Command::new("/bin/sh")
+        .arg(script())
+        .args(["--version", "v0.2.0", "--dry-run"])
+        .env("MARSMELO_DL_BASE", "http://example.com/dl")
+        .env("MARSMELO_APP_DIR", f.apps())
+        .env("MARSMELO_NO_TTY", "1")
+        .env("TMPDIR", &f.root)
+        .output()
+        .unwrap();
+    assert!(!o.status.success() && text(&o).contains("must use https"), "{}", text(&o));
+    assert_nothing_installed(&f);
 }

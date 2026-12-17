@@ -2,6 +2,7 @@
 //! Never touches the real network, /Applications or the real data folder.
 
 use mm_update::release::Arch;
+use mm_update::sign::sign_for_tests;
 use mm_update::verify::sha256_bytes;
 use mm_update::{ApplyOptions, Progress, UpdateError, Updater};
 use std::collections::HashMap;
@@ -51,15 +52,38 @@ fn zip_app(app: &Path, out: &Path) -> Vec<u8> {
     std::fs::read(out).unwrap()
 }
 
-fn release_json(base: &str, version: &str, zip_name: &str) -> String {
+/// The key the mock releases are signed with (tests only; the app's real key is a placeholder).
+const SEED: [u8; 32] = [42; 32];
+const OTHER_SEED: [u8; 32] = [43; 32];
+
+fn test_pub() -> String {
+    sign_for_tests(SEED, b"").0
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Sig {
+    Good,
+    /// No SHA256SUMS.sig in the release at all.
+    Missing,
+    /// Signed by somebody else's valid key.
+    WrongKey,
+    /// Signed, then SHA256SUMS was changed (what a release-asset swap looks like).
+    SumsChangedAfterSigning,
+}
+
+fn release_json(base: &str, version: &str, zip_name: &str, with_sig: bool) -> String {
+    let mut assets = vec![
+        serde_json::json!({"name": zip_name, "browser_download_url": format!("{base}/{zip_name}"), "size": 1}),
+        serde_json::json!({"name": "SHA256SUMS", "browser_download_url": format!("{base}/SHA256SUMS"), "size": 1}),
+    ];
+    if with_sig {
+        assets.push(serde_json::json!({"name": "SHA256SUMS.sig", "browser_download_url": format!("{base}/SHA256SUMS.sig"), "size": 1}));
+    }
     serde_json::json!({
         "tag_name": format!("v{version}"), "name": format!("v{version}"),
         "body": "## What's new\n- faster", "html_url": "https://example.invalid/r",
         "published_at": "2026-12-16T00:00:00Z", "draft": false, "prerelease": false,
-        "assets": [
-            {"name": zip_name, "browser_download_url": format!("{base}/{zip_name}"), "size": 1},
-            {"name": "SHA256SUMS", "browser_download_url": format!("{base}/SHA256SUMS"), "size": 1}
-        ]
+        "assets": assets
     })
     .to_string()
 }
@@ -73,6 +97,10 @@ struct World {
 
 /// A mock release `version` whose zip holds a real fake app, and SHA256SUMS that is right or wrong.
 async fn world(version: &str, good_sum: bool, etag: bool) -> World {
+    world_with(version, good_sum, etag, Sig::Good).await
+}
+
+async fn world_with(version: &str, good_sum: bool, etag: bool, sig: Sig) -> World {
     let tmp = tempfile::tempdir().unwrap();
     let data = tmp.path().join("data");
     let apps = tmp.path().join("Applications");
@@ -81,17 +109,28 @@ async fn world(version: &str, good_sum: bool, etag: bool) -> World {
     let zip_name = format!("Marsmelo-v{version}-macos-arm64.app.zip");
     let zip = zip_app(&new_app, &tmp.path().join(&zip_name));
     let sum = if good_sum { sha256_bytes(&zip) } else { "0".repeat(64) };
-    let mock = serve_release(version, &zip_name, zip, format!("{sum}  {zip_name}\n"), etag).await;
+    let sums = format!("{sum}  {zip_name}\n");
+    let sig_text = match sig {
+        Sig::Good | Sig::SumsChangedAfterSigning => Some(sign_for_tests(SEED, sums.as_bytes()).1),
+        Sig::WrongKey => Some(sign_for_tests(OTHER_SEED, sums.as_bytes()).1),
+        Sig::Missing => None,
+    };
+    let sums = if sig == Sig::SumsChangedAfterSigning { format!("{sum}  {zip_name}\n{}  evil.zip\n", "1".repeat(64)) } else { sums };
+    let mock = serve_release(version, &zip_name, zip, sums, sig_text, etag).await;
     World { _tmp: tmp, data, apps, mock }
 }
 
-async fn serve_release(version: &str, zip_name: &str, zip: Vec<u8>, sums: String, etag: bool) -> Mock {
+async fn serve_release(version: &str, zip_name: &str, zip: Vec<u8>, sums: String, sig: Option<String>, etag: bool) -> Mock {
     serve(|base| {
-        vec![
-            ("/latest".to_string(), Route { body: release_json(base, version, zip_name).into_bytes(), etag: etag.then(|| "\"v1\"".to_string()) }),
+        let mut v = vec![
+            ("/latest".to_string(), Route { body: release_json(base, version, zip_name, sig.is_some()).into_bytes(), etag: etag.then(|| "\"v1\"".to_string()) }),
             (format!("/{zip_name}"), Route { body: zip, etag: None }),
             ("/SHA256SUMS".to_string(), Route { body: sums.into_bytes(), etag: None }),
-        ]
+        ];
+        if let Some(sig) = sig {
+            v.push(("/SHA256SUMS.sig".to_string(), Route { body: sig.into_bytes(), etag: None }));
+        }
+        v
     })
     .await
 }
@@ -148,7 +187,7 @@ async fn serve(routes: impl FnOnce(&str) -> Vec<(String, Route)>) -> Mock {
 }
 
 fn updater(w: &World, current: &str) -> Updater {
-    Updater::new(&w.data, current).unwrap().with_api_url(&format!("{}/latest", w.mock.base))
+    Updater::new(&w.data, current).unwrap().with_api_url(&format!("{}/latest", w.mock.base)).with_release_key(&test_pub())
 }
 
 fn opts(w: &World) -> ApplyOptions {
@@ -472,4 +511,110 @@ async fn an_old_update_json_becomes_the_stable_cache() {
     assert_eq!((c.last_ok, c.etag.as_deref(), c.latest.unwrap().version.as_str()), (123, Some("\"old\""), "0.2.0"));
     assert_eq!(st.skipped.as_deref(), Some("0.1.5"));
     assert!(st.cache(mm_update::Channel::Beta).latest.is_none());
+}
+
+
+// ---------------------------------------------------------------- signatures
+
+fn zip_hits(w: &World) -> usize {
+    w.mock.hits("/Marsmelo-v0.2.0-macos-arm64.app.zip")
+}
+
+#[tokio::test]
+async fn an_unsigned_release_is_refused_before_anything_is_downloaded() {
+    let w = world_with("0.2.0", true, false, Sig::Missing).await;
+    let app = fake_app(&w.apps, "0.1.0", "old");
+    let u = updater(&w, "0.1.0");
+    let rel = u.check(true).await.latest.unwrap();
+    let err = u.apply(&rel, &opts(&w), &|| false, &|_| {}).await.unwrap_err();
+    assert!(matches!(err, UpdateError::Unsigned(_)), "{err}");
+    assert!(err.to_string().contains("not signed"));
+    assert_eq!((marker(&app), zip_hits(&w)), ("old".to_string(), 0), "nothing changed, archive never fetched");
+    assert!(!u.state().last_receipt.unwrap().ok);
+}
+
+#[tokio::test]
+async fn a_signature_from_the_wrong_key_is_refused() {
+    let w = world_with("0.2.0", true, false, Sig::WrongKey).await;
+    let app = fake_app(&w.apps, "0.1.0", "old");
+    let u = updater(&w, "0.1.0");
+    let rel = u.check(true).await.latest.unwrap();
+    let err = u.apply(&rel, &opts(&w), &|| false, &|_| {}).await.unwrap_err();
+    assert!(matches!(err, UpdateError::BadSignature(_)), "{err}");
+    assert_eq!((marker(&app), zip_hits(&w)), ("old".to_string(), 0));
+    assert!(!mm_update::install::backup_path(&app).exists());
+}
+
+#[tokio::test]
+async fn swapped_checksums_with_a_valid_looking_archive_are_refused() {
+    // The attacker replaces the app and SHA256SUMS (so the hash matches) but cannot re-sign.
+    let w = world_with("0.2.0", true, false, Sig::SumsChangedAfterSigning).await;
+    let app = fake_app(&w.apps, "0.1.0", "old");
+    let u = updater(&w, "0.1.0");
+    let rel = u.check(true).await.latest.unwrap();
+    let err = u.apply(&rel, &opts(&w), &|| false, &|_| {}).await.unwrap_err();
+    assert!(matches!(err, UpdateError::BadSignature(_)), "{err}");
+    assert_eq!((marker(&app), zip_hits(&w)), ("old".to_string(), 0));
+}
+
+#[tokio::test]
+async fn a_build_that_does_not_trust_the_signing_key_installs_nothing() {
+    let w = world("0.2.0", true, false).await;
+    let app = fake_app(&w.apps, "0.1.0", "old");
+    // No with_release_key: the compiled-in key (a placeholder, or the owner's), never the test key.
+    let u = Updater::new(&w.data, "0.1.0").unwrap().with_api_url(&format!("{}/latest", w.mock.base));
+    let rel = u.check(true).await.latest.unwrap();
+    let err = u.apply(&rel, &opts(&w), &|| false, &|_| {}).await.unwrap_err();
+    assert!(matches!(err, UpdateError::BadSignature(_)), "{err}");
+    assert_eq!(marker(&app), "old");
+}
+
+#[tokio::test]
+async fn force_never_means_a_downgrade() {
+    let w = world("0.2.0", true, false).await;
+    let app = fake_app(&w.apps, "0.3.0", "newer");
+    let u = updater(&w, "0.3.0");
+    let rel = u.check(true).await.latest.unwrap();
+    let forced = ApplyOptions { force: true, ..opts(&w) };
+    let err = u.apply(&rel, &forced, &|| false, &|_| {}).await.unwrap_err();
+    assert!(matches!(err, UpdateError::NotNewer { .. }), "{err}");
+    assert_eq!(marker(&app), "newer");
+    // The same version can be reinstalled with force.
+    let w2 = world("0.3.0", true, false).await;
+    let app2 = fake_app(&w2.apps, "0.3.0", "same");
+    let u2 = updater(&w2, "0.3.0");
+    let rel2 = u2.check(true).await.latest.unwrap();
+    u2.apply(&rel2, &ApplyOptions { force: true, ..opts(&w2) }, &|| false, &|_| {}).await.unwrap();
+    assert_eq!(marker(&app2), "new");
+}
+
+#[tokio::test]
+async fn an_old_signed_archive_renamed_into_a_newer_release_is_refused() {
+    // Release JSON says v0.2.0 but lists a file that belongs to v0.1.0 (a replay of an old signed file).
+    let tmp = tempfile::tempdir().unwrap();
+    let old_zip = "Marsmelo-v0.1.0-macos-arm64.app.zip";
+    let sums = format!("{}  {old_zip}\n", "a".repeat(64));
+    let sig = sign_for_tests(SEED, sums.as_bytes()).1;
+    let mock = serve(|base| {
+        let body = serde_json::json!({
+            "tag_name": "v0.2.0", "name": "v0.2.0", "body": "", "html_url": "", "published_at": "", "draft": false, "prerelease": false,
+            "assets": [
+                {"name": old_zip, "browser_download_url": format!("{base}/{old_zip}"), "size": 1},
+                {"name": "SHA256SUMS", "browser_download_url": format!("{base}/SHA256SUMS"), "size": 1},
+                {"name": "SHA256SUMS.sig", "browser_download_url": format!("{base}/SHA256SUMS.sig"), "size": 1}]
+        });
+        vec![
+            ("/latest".into(), Route { body: body.to_string().into_bytes(), etag: None }),
+            (format!("/{old_zip}"), Route { body: b"zip".to_vec(), etag: None }),
+            ("/SHA256SUMS".into(), Route { body: sums.clone().into_bytes(), etag: None }),
+            ("/SHA256SUMS.sig".into(), Route { body: sig.clone().into_bytes(), etag: None }),
+        ]
+    })
+    .await;
+    let u = Updater::new(&tmp.path().join("data"), "0.0.9").unwrap().with_api_url(&format!("{}/latest", mock.base)).with_release_key(&test_pub());
+    let rel = u.check(true).await.latest.unwrap();
+    let o = ApplyOptions { arch: Arch::Arm64, app_path: tmp.path().join("Marsmelo.app"), cli_path: None, force: false };
+    let err = u.apply(&rel, &o, &|| false, &|_| {}).await.unwrap_err();
+    assert!(matches!(err, UpdateError::NoAsset(_)) && err.to_string().contains("does not belong"), "{err}");
+    assert_eq!(mock.hits(&format!("/{old_zip}")), 0);
 }
