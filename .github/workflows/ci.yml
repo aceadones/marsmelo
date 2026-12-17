@@ -33,3 +33,21 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Tests (tests marked #[ignore] are skipped)
         run: cargo test --workspace
+
+  # The Windows code is only compile-checked on a Mac, so this job builds it for real on every push.
+  # (Nothing here drives a real desktop: there is no one to look at the screen.)
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Phone web UI for the Android crate (embedded at compile time)
+        shell: bash
+        run: sh mobile/build-ui.sh
+      - name: Clippy (everything except the Tauri apps)
+        run: cargo clippy --workspace --exclude marsmelo-app --exclude marsmelo-remote --all-targets -- -D warnings
+      - name: Tests (neutral logic and the Windows backends that need no window)
+        run: cargo test -p mm-sys -p mm-ax -p mm-input -p mm-capture -p mm-instant -p mm-core -p mm-update
