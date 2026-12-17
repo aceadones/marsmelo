@@ -69,6 +69,9 @@ const DEEPSEEK: &[Pref] = &[
 ];
 
 const OPENAI: &[Pref] = &[
+    p(&["gpt-6.1-terra"], &["audio", "search"], "Fast, made for screen work, cheap while its cache is warm"),
+    p(&["gpt-6-luna"], &["audio", "search"], "OpenAI's cheapest, for simple jobs"),
+    p(&["gpt-6.2-sol"], &["audio", "search"], "Stronger and steadier, costs more"),
     p(&["gpt-5", "mini"], &["audio", "search"], "Small, quick, good tool calling"),
     p(&["gpt-4.1-mini"], &[], "Small, quick, good tool calling"),
     p(&["gpt-4o-mini"], &["audio", "search"], "Small, quick, good tool calling"),
@@ -98,6 +101,9 @@ pub const PRICES: &[(&[&str], f64, f64)] = &[
     (&["deepseek-chat"], 0.28, 0.42),
     (&["deepseek-reasoner"], 0.28, 0.42),
     (&["deepseek-v4", "flash"], 0.28, 0.42),
+    (&["gpt-6.1-terra"], 1.00, 5.00),
+    (&["gpt-6-luna"], 0.10, 0.50),
+    (&["gpt-6.2-sol"], 2.00, 10.00),
     (&["gpt-5", "nano"], 0.05, 0.40),
     (&["gpt-5", "mini"], 0.25, 2.00),
     (&["gpt-4.1-nano"], 0.10, 0.40),
@@ -388,6 +394,11 @@ mod tests {
     fn openai_mini_gemini_flash_and_ollama_biggest() {
         let oa = vec![m("gpt-9", 5.0, 15.0, None), m("gpt-4o-mini", 0.15, 0.6, None), m("text-embedding-3-small", 0.02, 0.0, None)];
         assert_eq!(recommend(ProviderKind::OpenAi, &oa, None).picks[0].id, "gpt-4o-mini");
+        // With Terra on the account it comes first, then Luna.
+        let oa2 = vec![m("gpt-6.2-sol", 2.0, 10.0, None), m("gpt-6-luna", 0.1, 0.5, None), m("gpt-6.1-terra", 1.0, 5.0, None), m("gpt-live-1.1", 0.0, 0.0, None), m("gpt-realtime-2.1", 0.0, 0.0, None)];
+        let r = recommend(ProviderKind::OpenAi, &oa2, None);
+        assert_eq!(r.picks[0].id, "gpt-6.1-terra");
+        assert!(r.picks.iter().all(|p| !p.id.contains("live") && !p.id.contains("realtime")));
         let ge = vec![m("gemini-2.5-pro", 1.0, 10.0, None), m("gemini-2.5-flash", 0.3, 2.5, None), m("gemini-2.5-flash-lite", 0.1, 0.4, None)];
         let r = recommend(ProviderKind::Gemini, &ge, None);
         assert_eq!(r.picks[0].id, "gemini-2.5-flash");

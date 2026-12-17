@@ -233,6 +233,11 @@ impl OpenAiCompat {
         self.base_url.contains("openrouter.ai")
     }
 
+    /// Talking straight to OpenAI with the user's own key.
+    fn is_openai(&self) -> bool {
+        self.base_url.contains("api.openai.com")
+    }
+
     fn post(&self, path: &str) -> reqwest::RequestBuilder {
         let mut r = self.http.post(format!("{}{}", self.base_url, path));
         if !self.api_key.is_empty() {
@@ -261,6 +266,22 @@ impl OpenAiCompat {
             );
             b["tool_choice"] = json!("auto");
             b["parallel_tool_calls"] = json!(true);
+        }
+        if self.is_openai() {
+            // OpenAI's newer models take max_completion_tokens and only the default temperature.
+            let id = req.model.to_lowercase();
+            if let Some(v) = b.as_object_mut().and_then(|o| o.remove("max_tokens")) {
+                b["max_completion_tokens"] = v;
+            }
+            if let Some(o) = b.as_object_mut().filter(|_| id.starts_with("gpt-5") || id.starts_with("gpt-6") || id.starts_with('o')) {
+                o.remove("temperature");
+            }
+            // The same long prompt prefix is sent on every step: keep it in one cache bucket.
+            b["prompt_cache_key"] = json!("marsmelo-agent");
+            // Terra and friends can run with no thinking, which is what a click loop wants.
+            if req.no_reasoning && id.starts_with("gpt-6") {
+                b["reasoning_effort"] = json!("none");
+            }
         }
         if self.is_openrouter() {
             b["usage"] = json!({"include": true});
@@ -498,6 +519,33 @@ mod tests {
         assert_eq!(t["tool_call_id"], "a");
         let img = Message::user_with_image("hi", "data:x".into()).to_wire();
         assert_eq!(img["content"][1]["type"], "image_url");
+    }
+
+    fn req(model: &str, no_reasoning: bool) -> ChatRequest {
+        ChatRequest { model: model.into(), messages: vec![Message::user("hi")], tools: vec![], max_tokens: 300, temperature: 0.2, no_reasoning }
+    }
+
+    #[test]
+    fn direct_openai_body_uses_new_params() {
+        let c = OpenAiCompat::new("https://api.openai.com/v1", "k", "OpenAI");
+        let b = c.body(&req("gpt-6.1-terra", true), true);
+        assert!(b.get("max_tokens").is_none());
+        assert_eq!(b["max_completion_tokens"], 300);
+        assert!(b.get("temperature").is_none());
+        assert_eq!(b["reasoning_effort"], "none");
+        assert_eq!(b["prompt_cache_key"], "marsmelo-agent");
+        // Thinking left on: no effort override.
+        assert!(c.body(&req("gpt-6.1-terra", false), true).get("reasoning_effort").is_none());
+        // Older chat models keep their temperature.
+        assert!(c.body(&req("gpt-4.1-mini", true), true).get("temperature").is_some());
+    }
+
+    #[test]
+    fn other_providers_keep_the_plain_body() {
+        let c = OpenAiCompat::new("https://api.deepseek.com", "k", "DeepSeek");
+        let b = c.body(&req("deepseek-chat", true), true);
+        assert_eq!(b["max_tokens"], 300);
+        assert!(b.get("prompt_cache_key").is_none() && b.get("reasoning_effort").is_none());
     }
 
     #[test]
