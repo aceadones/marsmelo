@@ -5,7 +5,8 @@
 /// A screen copy arrives as BGRA (or BGRX); JPEG wants RGB.
 pub fn bgra_to_rgb(bgra: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(bgra.len() / 4 * 3);
-    for px in bgra.chunks_exact(4) {
+    let (pixels, _) = bgra.as_chunks::<4>();
+    for px in pixels {
         out.extend_from_slice(&[px[2], px[1], px[0]]);
     }
     out
