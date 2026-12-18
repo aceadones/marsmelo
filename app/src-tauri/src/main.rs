@@ -382,7 +382,25 @@ async fn open_privacy(pane: String) -> R<()> {
 }
 
 fn open_privacy_blocking(pane: String) -> R<()> {
-    // Ask first, so Marsmelo is registered and shows up in the list when the pane opens.
+    // Let the system's first permission prompt remain visible before opening Settings.
+    // A second click opens the pane if the user still needs to change the permission.
+    #[cfg(target_os = "macos")]
+    {
+        static SCREEN_REQUESTED: AtomicBool = AtomicBool::new(false);
+        static ACCESS_REQUESTED: AtomicBool = AtomicBool::new(false);
+        if pane == "screen" && !mm_core::desktop::permissions().screen_recording
+            && !SCREEN_REQUESTED.swap(true, Ordering::SeqCst)
+        {
+            mac_permissions::request_screen_recording();
+            return Ok(());
+        }
+        if pane == "accessibility" && !mm_core::desktop::permissions().accessibility
+            && !ACCESS_REQUESTED.swap(true, Ordering::SeqCst)
+        {
+            mm_core::desktop::request_accessibility();
+            return Ok(());
+        }
+    }
     match pane.as_str() {
         "screen" => {
             #[cfg(target_os = "macos")]

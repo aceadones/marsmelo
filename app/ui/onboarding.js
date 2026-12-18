@@ -50,7 +50,7 @@ function micHelp(){
 function permRow(title,sub,key){
   const ok=permissions()[key];
   return `<div class="row ob-perm" data-perm="${key}" ${key==='mic'?`title="${A().esc(OB.mic)}"`:''}>
-    <div class="lbl"><b>${title}</b><small>${sub}</small><small class="ob-perm-help" ${ok?'hidden':''}>${key==='mic'?micHelp():'Switch Marsmelo on, then come back.'}${key==='mic'?'':finderHelp(ok)}</small></div>
+    <div class="lbl"><b>${title}</b><small>${sub}</small><small class="ob-perm-help" ${ok?'hidden':''}>${key==='mic'?micHelp():'Respond to the macOS prompt. If Settings does not open, click Grant again.'}${key==='mic'?'':finderHelp(ok)}</small></div>
     <span class="badge ob-status" aria-live="polite">${ok?'Granted':'Not granted'}</span>
     <button class="btn sm" data-ob="grant" data-k="${key}" aria-label="Grant ${title}" ${ok?'hidden':''}>Grant</button>
   </div>`;
