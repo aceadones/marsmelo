@@ -23,7 +23,79 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+#[cfg(unix)]
 use tokio::net::{UnixListener, UnixStream};
+#[cfg(windows)]
+use nosock::{UnixListener, UnixStream};
+
+/// Windows has no Unix sockets. Until the app link gets a named-pipe version, these stand-ins never
+/// connect and never listen, so every MCP step that needs a click in the app is refused ("the app is
+/// not running") instead of going ahead without one. That is the safe way to fail.
+#[cfg(windows)]
+mod nosock {
+    use std::io;
+    use std::path::Path;
+    use std::pin::Pin;
+    use std::task::{Context, Poll};
+    use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+
+    fn unsupported() -> io::Error {
+        io::Error::new(io::ErrorKind::Unsupported, "the app link is not available on Windows yet")
+    }
+
+    pub struct UnixStream(());
+    impl UnixStream {
+        pub async fn connect(_path: impl AsRef<Path>) -> io::Result<UnixStream> {
+            Err(unsupported())
+        }
+        pub fn into_split(self) -> (Half, Half) {
+            (Half, Half)
+        }
+    }
+    pub struct Half;
+    impl AsyncRead for Half {
+        fn poll_read(self: Pin<&mut Self>, _: &mut Context<'_>, _: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
+            Poll::Ready(Err(unsupported()))
+        }
+    }
+    impl AsyncWrite for Half {
+        fn poll_write(self: Pin<&mut Self>, _: &mut Context<'_>, _: &[u8]) -> Poll<io::Result<usize>> {
+            Poll::Ready(Err(unsupported()))
+        }
+        fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Poll::Ready(Err(unsupported()))
+        }
+        fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Poll::Ready(Err(unsupported()))
+        }
+    }
+    impl AsyncRead for UnixStream {
+        fn poll_read(self: Pin<&mut Self>, _: &mut Context<'_>, _: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
+            Poll::Ready(Err(unsupported()))
+        }
+    }
+    impl AsyncWrite for UnixStream {
+        fn poll_write(self: Pin<&mut Self>, _: &mut Context<'_>, _: &[u8]) -> Poll<io::Result<usize>> {
+            Poll::Ready(Err(unsupported()))
+        }
+        fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Poll::Ready(Err(unsupported()))
+        }
+        fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Poll::Ready(Err(unsupported()))
+        }
+    }
+
+    pub struct UnixListener(());
+    impl UnixListener {
+        pub fn bind(_path: impl AsRef<Path>) -> io::Result<UnixListener> {
+            Err(unsupported())
+        }
+        pub async fn accept(&self) -> io::Result<(UnixStream, ())> {
+            Err(unsupported())
+        }
+    }
+}
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
@@ -259,7 +331,7 @@ impl Runtime {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use crate::events::Control;

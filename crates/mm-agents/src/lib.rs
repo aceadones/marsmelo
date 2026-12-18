@@ -73,7 +73,7 @@ fn candidate_dirs() -> Vec<PathBuf> {
     }
     dirs.push("/opt/homebrew/bin".into());
     dirs.push("/usr/local/bin".into());
-    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+    if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from) {
         dirs.push(home.join(".local/bin"));
         dirs.push(home.join(".claude/local"));
         dirs.push(home.join(".npm-global/bin"));
@@ -81,11 +81,22 @@ fn candidate_dirs() -> Vec<PathBuf> {
     dirs
 }
 
+#[cfg(unix)]
 fn is_executable(p: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
     std::fs::metadata(p)
         .map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
         .unwrap_or(false)
+}
+
+/// Windows has no executable bit: a file is a candidate when it is a file with a launchable extension.
+#[cfg(not(unix))]
+fn is_executable(p: &Path) -> bool {
+    let launchable = p
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "exe" | "cmd" | "bat" | "com"));
+    launchable && std::fs::metadata(p).map(|m| m.is_file()).unwrap_or(false)
 }
 
 fn find_binary(name: &str) -> Option<PathBuf> {
@@ -574,7 +585,7 @@ pub fn run(
     Ok(RunHandle { cancel, join })
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
