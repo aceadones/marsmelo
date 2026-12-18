@@ -9,6 +9,7 @@ use std::io::IsTerminal;
 use std::sync::Arc;
 
 mod mcp_cmd;
+mod signing;
 mod update_cmd;
 
 const HELP: &str = "marsmelo — operate your Mac by typing what you want
@@ -236,8 +237,11 @@ async fn real_main() -> Result<()> {
         "doctor" => {
             let exe = std::env::current_exe()?.canonicalize()?;
             let r = mm_core::doctor::report(&rt, &exe).await;
+            let signing = signing::Signing::read();
             if flag(&args, "--json") {
-                println!("{}", serde_json::to_string_pretty(&r)?);
+                let mut report = serde_json::to_value(&r)?;
+                report["signing"] = signing.json();
+                println!("{}", serde_json::to_string_pretty(&report)?);
                 if !r.ok {
                     std::process::exit(1);
                 }
@@ -247,6 +251,7 @@ async fn real_main() -> Result<()> {
             let p = &r.permissions;
             println!("Accessibility:     {}", if p.accessibility { "allowed" } else { "NOT allowed (System Settings → Privacy & Security → Accessibility)" });
             println!("Screen Recording:  {}", if p.screen_recording { "allowed" } else { "not allowed (only needed for screenshots)" });
+            signing.print();
             println!("Model key:         {}", if rt.has_api_key() { "found" } else { "none (offline demo brain)" });
             println!("Brain:             {} via {}", s.brain_model, s.provider);
             println!("Mode:              {}", if s.practice { "practice (dry run)" } else { s.mode.as_str() });

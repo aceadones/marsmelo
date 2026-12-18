@@ -345,11 +345,21 @@ pub fn permissions() -> Permissions {
     Permissions { accessibility: mm_ax::is_trusted(false), screen_recording: mm_capture::screen_recording_allowed() }
 }
 
-pub fn request_permissions() -> Permissions {
-    mm_ax::is_trusted(true);
+pub fn request_accessibility() {
+    if !mm_ax::is_trusted(false) {
+        mm_ax::is_trusted(true);
+    }
+}
+
+pub fn request_screen_recording() {
     if !mm_capture::screen_recording_allowed() {
         mm_capture::request_screen_recording();
     }
+}
+
+pub fn request_permissions() -> Permissions {
+    request_accessibility();
+    request_screen_recording();
     permissions()
 }
 

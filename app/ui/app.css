@@ -432,6 +432,8 @@ kbd{font:11px var(--font);color:var(--text-3);letter-spacing:.04em}
 .ob-perm .lbl{flex:1;min-width:0}
 .ob-perm .lbl small{white-space:normal}
 .ob-perm .ob-perm-help{margin-top:4px}
+.perm-finder{display:block;margin-top:4px;color:var(--text-2);font-size:12px}
+.perm-finder-link{display:inline;padding:0;border:0;background:none;font:inherit;color:var(--text);text-decoration:underline;cursor:pointer}
 .ob-perm .ob-status{white-space:nowrap;color:var(--text-2)}
 .ob-link{padding:0;text-decoration:underline;font-weight:600;color:var(--text);cursor:pointer}
 .cm-ob{margin-top:14px}

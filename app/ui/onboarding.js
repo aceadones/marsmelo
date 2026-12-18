@@ -3,7 +3,7 @@
 'use strict';
 const A=()=>window.MMApp;
 const STEPS=(window.MMPlat&&MMPlat.win)?['welcome','connect','try']:['welcome','perms','connect','try'];
-const OB={step:0,mic:'unknown',poll:null,checking:false,connected:false,choice:null,finishing:false};
+const OB={step:0,mic:'unknown',micAsked:false,poll:null,checking:null,granting:false,connected:false,choice:null,finishing:false};
 
 const active=id=>!!document.querySelector('.ob-m')&&STEPS[OB.step]===id;
 const kbd=hk=>(window.MMPlat&&MMPlat.win)?String(hk||'Ctrl+Alt+Space'):String(hk||'Alt+Space').split('+').map(k=>({alt:'Option',option:'Option',cmd:'Command',ctrl:'Control'}[k.toLowerCase()]||k)).join(' + ');
@@ -14,34 +14,43 @@ const connected=()=>{
 };
 
 function open(){
-  OB.step=0;OB.mic='unknown';OB.connected=connected();OB.choice=null;OB.finishing=false;
+  OB.step=0;OB.mic='unknown';OB.micAsked=false;OB.connected=connected();OB.choice=null;OB.finishing=false;
   MMConnect.reset();
   document.getElementById('app').inert=true;
   render();
 }
 
 async function readPerms(){
-  if(OB.checking||!active('perms'))return;
-  OB.checking=true;
+  if(OB.checking||OB.granting||!active('perms'))return;
   const {inv,ERR,S,updateFoot}=A();
-  try{
+  OB.checking=(async()=>{
     const s=await inv('app_state');
     if(s!==ERR&&S.st)S.st.permissions=s.permissions;
     await MMPerm.refresh(false);
     OB.mic=MMPerm.state.mic;
     if(active('perms'))paintPerms();
     updateFoot();
-  }finally{OB.checking=false;}
+  })();
+  try{await OB.checking;}finally{OB.checking=null;}
 }
 
 function permissions(){
   const p=(A().S.st&&A().S.st.permissions)||{};
   return {accessibility:!!p.accessibility,screen:!!p.screen_recording,mic:OB.mic==='authorized'};
 }
+function finderHelp(ok){
+  if(window.MMPlat&&MMPlat.win)return '';
+  return `<span class="perm-finder" ${ok?'hidden':''}>Not in the list? Click + in System Settings, then drag Marsmelo from the Finder window that opens (or pick it from Applications). <button type="button" class="perm-finder-link" data-perm-reveal>Show Marsmelo in Finder</button></span>`;
+}
+function micHelp(){
+  if(OB.mic==='denied'||(OB.mic==='notDetermined'&&OB.micAsked))return 'Microphone is switched off for Marsmelo. If Marsmelo is not in the list, quit Marsmelo and open it again, or tell us: this is a bug.';
+  if(OB.mic==='restricted')return 'This Mac restricts microphone access.';
+  return 'Allow microphone access when macOS asks.';
+}
 function permRow(title,sub,key){
   const ok=permissions()[key];
-  return `<div class="row ob-perm" data-perm="${key}">
-    <div class="lbl"><b>${title}</b><small>${sub}</small><small class="ob-perm-help" ${ok?'hidden':''}>Switch Marsmelo on, then come back.</small></div>
+  return `<div class="row ob-perm" data-perm="${key}" ${key==='mic'?`title="${A().esc(OB.mic)}"`:''}>
+    <div class="lbl"><b>${title}</b><small>${sub}</small><small class="ob-perm-help" ${ok?'hidden':''}>${key==='mic'?micHelp():'Switch Marsmelo on, then come back.'}${key==='mic'?'':finderHelp(ok)}</small></div>
     <span class="badge ob-status" aria-live="polite">${ok?'Granted':'Not granted'}</span>
     <button class="btn sm" data-ob="grant" data-k="${key}" aria-label="Grant ${title}" ${ok?'hidden':''}>Grant</button>
   </div>`;
@@ -113,15 +122,36 @@ function paintPerms(){
     const ok=states[row.dataset.perm];
     const status=row.querySelector('.ob-status'),label=ok?'Granted':'Not granted';
     if(status.textContent!==label)status.textContent=label;
-    row.querySelector('[data-ob="grant"]').hidden=ok;
-    row.querySelector('.ob-perm-help').hidden=ok;
+    const btn=row.querySelector('[data-ob="grant"]'),help=row.querySelector('.ob-perm-help');
+    btn.hidden=ok;btn.disabled=OB.granting;
+    help.hidden=ok;
+    if(row.dataset.perm==='mic'){
+      row.title=OB.mic;
+      help.textContent=micHelp();
+    }else{
+      row.querySelector('.perm-finder').hidden=ok;
+    }
   });
 }
 
 async function grant(k){
+  if(OB.granting)return;
   const {inv}=A();
-  if(k==='mic')await MMPerm.refresh(true);
-  await inv('open_privacy',{pane:k});
+  OB.granting=true;
+  paintPerms();
+  try{
+    await OB.checking;
+    if(k==='mic'){
+      OB.micAsked=true;
+      OB.mic=(await MMPerm.refresh(true)).mic;
+      if(active('perms'))paintPerms();
+      if(OB.mic==='authorized')return;
+    }
+    await inv('open_privacy',{pane:k});
+  }finally{
+    OB.granting=false;
+    if(active('perms'))paintPerms();
+  }
   await readPerms();
 }
 
@@ -142,6 +172,7 @@ async function finish(){
 
 window.addEventListener('focus',readPerms);
 document.addEventListener('click',async e=>{
+  if(e.target.closest('[data-perm-reveal]')){await A().inv('reveal_app');return;}
   const el=e.target.closest('[data-ob]');if(!el||!active(STEPS[OB.step])||OB.finishing)return;
   switch(el.dataset.ob){
     case 'next':if(active('connect')){if(!OB.connected)return;OB.choice='connected';}OB.step++;render();break;
@@ -153,5 +184,5 @@ document.addEventListener('click',async e=>{
   }
 });
 
-window.MMOnboarding={open,render,steps:STEPS,goto:i=>{if(Number.isInteger(i)&&i>=0&&i<STEPS.length){OB.step=i;render();}}};
+window.MMOnboarding={open,render,steps:STEPS,finderHelp,goto:i=>{if(Number.isInteger(i)&&i>=0&&i<STEPS.length){OB.step=i;render();}}};
 })();

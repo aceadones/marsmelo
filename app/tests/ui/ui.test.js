@@ -214,3 +214,97 @@ test('delete all data requires typed confirmation for both click and Enter', asy
   assert.deepEqual(invoked, [['reset_everything', ' DELETE ']]);
   assert.equal(button.disabled, true);
 });
+
+// Exercise onboarding's real render, poll and delegated click handlers without a browser.
+function permissionPreview(permissions, micResult = 'authorized', initialMic = 'notDetermined') {
+  const vm = require('node:vm');
+  const invoked = [];
+  let mic = initialMic;
+  let clickListener;
+  let poll;
+  const rows = ['accessibility', 'screen', 'mic'].map(key => {
+    const elements = Object.fromEntries(['.ob-status', '[data-ob="grant"]', '.ob-perm-help', '.perm-finder'].map(s => [s, {}]));
+    return { dataset: { perm: key }, querySelector: s => elements[s], elements };
+  });
+  const modal = { innerHTML: '', setAttribute() {}, querySelector: () => ({ focus() {} }) };
+  const window = {
+    MMApp: {
+      S: { st: { permissions }, settings: {} }, esc,
+      inv: async (command, args) => {
+        invoked.push([command, args]);
+        if (command === 'app_state') return { permissions };
+      },
+      updateFoot() {},
+    },
+    addEventListener() {},
+  };
+  vm.runInNewContext(read(UI, 'onboarding.js'), {
+    window,
+    document: {
+      querySelector: () => modal,
+      querySelectorAll: () => rows,
+      addEventListener: (type, fn) => { if (type === 'click') clickListener = fn; },
+    },
+    MMPerm: {
+      state: { mic },
+      async refresh(request) {
+        invoked.push(['voice_permissions', request]);
+        if (request) mic = micResult;
+        this.state.mic = mic;
+        return this.state;
+      },
+    },
+    clearInterval() {},
+    setInterval: fn => { poll = fn; },
+  });
+  const click = (action, key) => clickListener({
+    target: { closest: s => s === (action === 'reveal' ? '[data-perm-reveal]' : '[data-ob]') ? { dataset: { ob: action, k: key } } : null },
+  });
+  window.MMOnboarding.goto(1);
+  return { rows, modal, invoked, click, poll, finderHelp: window.MMOnboarding.finderHelp };
+}
+
+test('Finder fallback is visible only for missing desktop permissions and invokes reveal_app', async () => {
+  const permissions = { accessibility: false, screen_recording: false };
+  const preview = permissionPreview(permissions);
+  await new Promise(setImmediate);
+  const [accessibility, screen, mic] = preview.rows;
+  assert.equal((preview.modal.innerHTML.match(/data-perm-reveal/g) || []).length, 2);
+  assert.equal(accessibility.elements['.perm-finder'].hidden, false);
+  assert.equal(screen.elements['.perm-finder'].hidden, false);
+  assert.match(preview.finderHelp(false), /class="perm-finder"\s*>/);
+  assert.match(preview.finderHelp(true), /class="perm-finder" hidden>/);
+  assert.match(read(UI, 'app.js'), /sub\+MMOnboarding\.finderHelp\(ok\)/, 'Settings uses the same fallback and visibility logic');
+  await preview.click('reveal');
+  assert.equal(preview.invoked.at(-1)[0], 'reveal_app');
+  permissions.accessibility = true;
+  await preview.poll();
+  assert.equal(accessibility.elements['.perm-finder'].hidden, true);
+  assert.equal(screen.elements['.perm-finder'].hidden, false);
+  permissions.screen_recording = true;
+  await preview.poll();
+  assert.equal(screen.elements['.perm-finder'].hidden, true);
+  assert.equal(mic.title, 'notDetermined');
+});
+
+test('microphone Grant awaits the helper, then grants or opens settings with diagnostic help', async () => {
+  for (const result of ['authorized', 'denied', 'notDetermined']) {
+    const preview = permissionPreview({ accessibility: true, screen_recording: true }, result);
+    await new Promise(setImmediate);
+    preview.invoked.length = 0;
+    await preview.click('grant', 'mic');
+    const mic = preview.rows[2];
+    assert.equal(preview.invoked[0][0], 'voice_permissions');
+    assert.equal(preview.invoked[0][1], true);
+    assert.equal(mic.title, result);
+    assert.equal(mic.elements['.ob-status'].textContent, result === 'authorized' ? 'Granted' : 'Not granted');
+    assert.equal(mic.elements['.ob-perm-help'].hidden, result === 'authorized');
+    if (result === 'authorized') {
+      assert.ok(!preview.invoked.some(([cmd]) => cmd === 'open_privacy'));
+    } else {
+      assert.equal(preview.invoked[1][0], 'open_privacy');
+      assert.equal(preview.invoked[1][1].pane, 'mic');
+      assert.match(mic.elements['.ob-perm-help'].textContent, /If Marsmelo is not in the list, quit Marsmelo and open it again, or tell us: this is a bug\./);
+    }
+  }
+});

@@ -80,14 +80,16 @@ if(/[?&]fresh=1/.test(location.search)){
   db.messages={};db.tl={qs:[],runs:[],steps:{}};db.tg={enabled:false,token:null,chats:[]};
 }
 // First-run previews: ?onboard&perms=missing|some|all&key=saved (default: missing, no key).
+// &mic=denied|notDetermined simulates a microphone prompt that cannot grant access.
 const firstRun=new URLSearchParams(location.search);
 const obPreview=firstRun.has('onboard');
 const persistPreview=obPreview&&firstRun.get('persist')==='1';
 let obMic='notDetermined';
+const obMicResult=firstRun.get('mic')||'authorized';
 if(obPreview){
   const perms=firstRun.get('perms');
   db.perms={accessibility:perms==='some'||perms==='all',screen_recording:perms==='all'};
-  obMic=perms==='all'?'authorized':'notDetermined';
+  obMic=perms==='all'?'authorized':obMicResult==='denied'?'denied':'notDetermined';
   db.has_key=firstRun.get('key')==='saved';
   db.chats=[];db.messages={};db.settings.custom_instructions='';
   if(persistPreview)try{const saved=sessionStorage.getItem('onboarding:'+location.search);
@@ -362,7 +364,7 @@ const H={
   voice_stop:()=>{const ev=o=>emit('voice',{...o,session:window.__vsid});clearInterval(window.__vi);setTimeout(()=>{ev({type:'final',text:'open Safari and go to apple dot com'});ev({type:'end'});},300);return true;},
   voice_cancel:()=>{const ev=o=>emit('voice',{...o,session:window.__vsid});clearTimeout(window.__vt);clearInterval(window.__vi);ev({type:'end'});return true;},hide_bar:()=>{console.log('[mock] hide_bar');return null;},
   /* call mode + permissions (?perm=denied|speech|ask|ok, ?call=1|muted|working|queued|speaking, ?callmin) */
-  voice_permissions:()=>{if(obPreview)return {mic:obMic,speech:obMic};const m=(/[?&]perm=(\w+)/.exec(location.search)||[0,'ok'])[1];return m==='denied'?{mic:'denied',speech:'authorized'}:m==='speech'?{mic:'authorized',speech:'denied'}:m==='both'?{mic:'denied',speech:'denied'}:m==='ask'?{mic:'notDetermined',speech:'notDetermined'}:{mic:'authorized',speech:'authorized'};},
+  voice_permissions:a=>{if(obPreview){if(a?.request&&obMic==='notDetermined')obMic=obMicResult;return {mic:obMic,speech:obMic};}const m=(/[?&]perm=(\w+)/.exec(location.search)||[0,'ok'])[1];return m==='denied'?{mic:'denied',speech:'authorized'}:m==='speech'?{mic:'authorized',speech:'denied'}:m==='both'?{mic:'denied',speech:'denied'}:m==='ask'?{mic:'notDetermined',speech:'notDetermined'}:{mic:'authorized',speech:'authorized'};},
   call_start:()=>{emit('call',{type:'ui',active:true,minimized:false,muted:false});return null;},
   call_stop:()=>{emit('call',{type:'ui',active:false,minimized:false,muted:false});emit('call',{type:'ended',reason:'ended'});return null;},
   // ---- trust (G5) ----
@@ -402,7 +404,8 @@ const H={
   live_mute:()=>null,
   live_interrupt:()=>null,
   call_state:()=>({active:/[?&]call/.test(location.search),minimized:false,muted:/call=muted/.test(location.search)}),
-  call_requeue:()=>null,call_pill_saved:()=>null,call_pill_reset:()=>null,open_privacy:a=>{console.log('[mock] open_privacy',a);if(obPreview){if(a.pane==='accessibility')db.perms.accessibility=true;if(a.pane==='screen')db.perms.screen_recording=true;if(a.pane==='mic')obMic='authorized';}return null;},
+  call_requeue:()=>null,call_pill_saved:()=>null,call_pill_reset:()=>null,open_privacy:a=>{console.log('[mock] open_privacy',a);if(a.pane==='accessibility')db.perms.accessibility=true;if(a.pane==='screen')db.perms.screen_recording=true;return null;},
+  reveal_app:()=>{console.log('[mock] reveal_app');return null;},
   island_hide:()=>null,island_resize:()=>null,island_saved:()=>null,island_reset:()=>null,
   set_action_speed:a=>{const o=['deliberate','balanced','fast'],cur=db.settings.action_speed||'balanced';const n=a&&a.speed?a.speed:o[(o.indexOf(cur)+1)%3];db.settings.action_speed=n;db.settings.confirm_seconds={deliberate:5,balanced:3,fast:2}[n];emit('settings',db.settings);return {speed:n,label:n,confirm_seconds:db.settings.confirm_seconds};},
   follow_up:a=>{if(!db.running)return {kind:'idle',queued:0};const t=String(a.text||'').trim();const k=/^(actually|no|wait|instead)\b/i.test(t)?'steer':/^stop|cancel$/i.test(t)?'stop':'queued';window.__mockQ=(window.__mockQ||0)+(k==='queued'?1:0);emit('island',{type:'queued',count:window.__mockQ});return {kind:k,queued:window.__mockQ};},

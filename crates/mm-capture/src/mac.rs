@@ -167,13 +167,31 @@ pub fn screen_recording_allowed() -> bool {
     unsafe { CGPreflightScreenCaptureAccess() }
 }
 
-/// Ask macOS to show its Screen Recording prompt.
+/// Attempt a real, in-process capture so macOS can register the app in its privacy list.
+/// The image is dropped immediately, even when capture access has already been granted.
+fn probe_screen_recording() {
+    use core_graphics::display::CGDisplay;
+    use core_graphics::geometry::{CGRect, CGSize};
+    use core_graphics::window as cgw;
+
+    let bounds = CGRect::new(&CGDisplay::main().bounds().origin, &CGSize::new(1.0, 1.0));
+    drop(cgw::create_image(
+        bounds,
+        cgw::kCGWindowListOptionOnScreenOnly,
+        cgw::kCGNullWindowID,
+        cgw::kCGWindowImageNominalResolution,
+    ));
+}
+
+/// Ask macOS to show its Screen Recording prompt and register the requesting app.
 pub fn request_screen_recording() -> bool {
     #[link(name = "CoreGraphics", kind = "framework")]
     unsafe extern "C" {
         fn CGRequestScreenCaptureAccess() -> bool;
     }
-    unsafe { CGRequestScreenCaptureAccess() }
+    unsafe { CGRequestScreenCaptureAccess() };
+    probe_screen_recording();
+    screen_recording_allowed()
 }
 
 #[cfg(test)]

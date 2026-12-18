@@ -69,6 +69,7 @@
     "allow-reset-everything",
     "allow-reset-permissions",
     "allow-restart-connector",
+    "allow-reveal-app",
     "allow-reveal-data-dir",
     "allow-reveal-skills-dir",
     "allow-rules-delete",

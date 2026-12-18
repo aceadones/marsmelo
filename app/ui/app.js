@@ -547,7 +547,7 @@ async function pSettings(){
   const ii=await _inv('instant_info').catch(()=>null)||{suggestions:[],shortcuts:[]};
   const instSec=instantSection(s,ii);
   const chanNote=ch==='beta'||(us&&us.note)?`<div class="row col chan-note">${ch==='beta'?'<p>You’re on the <b>Beta</b> channel. You’ll be offered prerelease builds, which can be rough around the edges. You can switch back any time; switching back never installs an older version.</p>':''}${us&&us.note?`<p>${esc(us.note)}</p>`:''}</div>`:'';
-  const perm=(ok,label,sub,key,pane)=>row(label,sub,`<span class="badge ${ok?'ok':'warn'}">${ok?'Granted':'Needed'}</span>${ok?'':`<button class="btn sm primary" data-act="perm-grant">Grant</button>`}<button class="btn sm" data-act="perm-open" data-pane="${pane}">Open Settings</button>`);
+  const perm=(ok,label,sub,pane)=>row(label,sub+MMOnboarding.finderHelp(ok),`<span class="badge ${ok?'ok':'warn'}">${ok?'Granted':'Needed'}</span>${ok?'':`<button class="btn sm primary" data-act="perm-grant" data-pane="${pane}">Grant</button>`}<button class="btn sm" data-act="perm-open" data-pane="${pane}">Open Settings</button>`);
   const vperm=(k,label,sub)=>{const v=MMPerm.state[k],ok=v==='authorized';return row(label,sub+(v==='restricted'?' This Mac restricts it.':''),`<span class="badge ${ok?'ok':'warn'}">${ok?'Granted':'Needed'}</span>${ok?'':`<button class="btn sm primary" data-act="perm-voice">${v==='notDetermined'||v==='unknown'?'Grant':'Try again'}</button>`}<button class="btn sm" data-act="perm-open" data-pane="${k}">Open Settings</button><button class="btn sm" data-act="perm-voice-check">Check again</button>`);};
   const agents=(st.agents||[]).map(a=>row(a.kind==='codex'?'Codex':'Claude Code',`${esc(a.path)}`,`<span class="badge">${esc(a.version||'')}</span><span class="badge ${a.signed_in?'ok':'warn'}">${a.signed_in?'Signed in':'Not signed in'}</span>`)).join('')||row('No agents found','Install Codex or Claude Code to let Marsmelo delegate coding work to them.','');
   return `<div class="page"><h1>Settings</h1><p class="sub">Changes save automatically.</p>
@@ -594,8 +594,8 @@ async function pSettings(){
   <div class="card rows" id="tg-conn">${row('Let remote tasks use connectors','Off by default. On lets text from your phone or Telegram reach your connected services. Coding agents stay off for remote tasks either way.',sw('remote_can_use_connectors',!!s.remote_can_use_connectors))}</div>
   <h2>Agents</h2><div class="card rows">${agents}${row('Let delegated agents edit files','Off means they can only read and report back.',sw('delegate_writes',s.delegate_writes))}</div>
   <h2>Permissions</h2><div class="card rows" id="perms">
-    ${perm(p.accessibility,'Accessibility','Lets Marsmelo click and type for you.','a','accessibility')}
-    ${perm(p.screen_recording,'Screen Recording','Lets Marsmelo see what is on screen. After switching it on, quit and reopen Marsmelo.','s','screen')}
+    ${perm(p.accessibility,'Accessibility','Lets Marsmelo click and type for you.','accessibility')}
+    ${perm(p.screen_recording,'Screen Recording','Lets Marsmelo see what is on screen. After switching it on, quit and reopen Marsmelo.','screen')}
     ${vperm('mic','Microphone','Lets Marsmelo hear you. Speech is turned into text on this Mac.')}
     ${vperm('speech','Speech Recognition','Turns what you say into text, on this Mac.')}
     ${row('Automation','Lets Marsmelo use Mail, Notes, Calendar, Music, Finder and other apps directly, without clicking. macOS asks the first time; switch each app on here. If it is off, Marsmelo falls back to clicking.',`<button class="btn sm" data-act="perm-open" data-pane="automation">Open Settings</button>`)}
@@ -736,9 +736,7 @@ document.addEventListener('click',async e=>{
     case 'close-modal':closeModal();break;
     case 'bots-beta':S.hlChannel=true;navigate('settings',null);break;
     case 'upd-check':window.MMUpdate&&window.MMUpdate.openSheet(true);break;
-    case 'perm-grant':{const r=await inv('request_permissions');if(r!==ERR){S.st.permissions=r;updateFoot();S.page==='settings'&&renderMain();
-      /* macOS shows its prompt only once. If something is still missing, take the user straight to the right Settings page. */
-      const miss=!r.accessibility?'accessibility':!r.screen_recording?'screen':null;if(miss){await inv('open_privacy',{pane:miss});toast(miss==='screen'?'Switch Marsmelo on under Screen & System Audio Recording, then restart it.':'Switch Marsmelo on under Accessibility.');}}break;}
+    case 'perm-grant':{const r=await inv('open_privacy',{pane:el.dataset.pane});if(r!==ERR&&S.page==='settings'){const y=view.scrollTop;await renderMain();view.scrollTop=y;}break;}
     case 'perm-open':inv('open_privacy',{pane:el.dataset.pane});break;
     case 'perm-reset':{await inv('reset_permissions');toast('Permissions reset. Press Grant to be asked again, then restart Marsmelo.');const r=await inv('request_permissions');if(r!==ERR){S.st.permissions=r;updateFoot();S.page==='settings'&&renderMain();}break;}
     case 'key-save':{const v=$('#keyin').value.trim();if(!v){toast('Paste a key first','err');break;}const r=await inv('set_api_key',{key:v});if(r!==ERR){toast('Key saved');renderMain();}break;}

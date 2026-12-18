@@ -337,8 +337,10 @@ async fn stt_test(st: State<'_, AppState>, url: String, model: Option<String>) -
 }
 
 #[tauri::command]
-fn request_permissions() -> Value {
-    json!(mm_core::desktop::request_permissions())
+async fn request_permissions() -> R<Value> {
+    tauri::async_runtime::spawn_blocking(|| json!(mm_core::desktop::request_permissions()))
+        .await
+        .map_err(err)
 }
 
 // Onboarding's fixed external link; no arbitrary URL is accepted from the webview.
@@ -348,23 +350,21 @@ fn open_openrouter_keys() -> R<()> {
 }
 
 #[tauri::command]
-fn open_privacy(pane: String) -> R<()> {
+async fn open_privacy(pane: String) -> R<()> {
+    tauri::async_runtime::spawn_blocking(move || open_privacy_blocking(pane))
+        .await
+        .map_err(err)?
+}
+
+fn open_privacy_blocking(pane: String) -> R<()> {
     // Ask first, so Marsmelo is registered and shows up in the list when the pane opens.
     match pane.as_str() {
-        "screen" => {
-            if !mm_core::desktop::permissions().screen_recording {
-                mm_core::desktop::request_permissions();
-            }
-        }
+        "screen" => mm_core::desktop::request_screen_recording(),
         // Microphone and Speech Recognition prompts come from the voice helper (voice_permissions).
         "mic" | "speech" => {}
         // Automation is asked per app the first time a bridge runs; nothing to request up front.
         "automation" => {}
-        _ => {
-            if !mm_core::desktop::permissions().accessibility {
-                mm_core::desktop::request_permissions();
-            }
-        }
+        _ => mm_core::desktop::request_accessibility(),
     }
     // Windows has no per-app privacy gate for what Marsmelo does, except the microphone.
     if cfg!(windows) {
@@ -386,6 +386,42 @@ fn open_privacy(pane: String) -> R<()> {
         std::process::Command::new("open").arg(&legacy).spawn().map_err(err)?;
     }
     Ok(())
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn app_bundle_path(exe: &std::path::Path) -> Option<&std::path::Path> {
+    exe.parent()?.ancestors().find(|p| p.extension().is_some_and(|ext| ext == "app"))
+}
+
+#[tauri::command]
+fn reveal_app() -> R<()> {
+    #[cfg(target_os = "macos")]
+    {
+        let exe = std::env::current_exe().map_err(err)?;
+        let bundle = app_bundle_path(&exe).ok_or("Marsmelo is not running inside an app bundle.")?;
+        let status = std::process::Command::new("/usr/bin/open").arg("-R").arg(bundle).status().map_err(err)?;
+        if status.success() {
+            return Ok(());
+        }
+        Err("Could not reveal Marsmelo in Finder.".into())
+    }
+    #[cfg(not(target_os = "macos"))]
+    Err("Finder is only available on macOS.".into())
+}
+
+#[cfg(test)]
+mod bundle_tests {
+    use super::app_bundle_path;
+    use std::path::Path;
+
+    #[test]
+    fn finds_the_running_app_bundle() {
+        for bundle in ["/Applications/Marsmelo.app", "/Users/amal/Downloads/Marsmelo Beta.app"] {
+            let exe = Path::new(bundle).join("Contents/MacOS/marsmelo-app");
+            assert_eq!(app_bundle_path(&exe), Some(Path::new(bundle)));
+        }
+        assert_eq!(app_bundle_path(Path::new("/tmp/target/debug/marsmelo-app")), None);
+    }
 }
 
 /// Forget Marsmelo's saved permission so macOS asks again. Fixes the "it is switched on but
@@ -1775,6 +1811,7 @@ fn main() {
             request_permissions,
             reset_permissions,
             open_privacy,
+            reveal_app,
             open_openrouter_keys,
             chats,
             messages,

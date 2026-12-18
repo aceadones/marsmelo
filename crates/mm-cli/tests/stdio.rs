@@ -82,8 +82,11 @@ fn doctor_json_is_machine_readable() {
     // Exit 1 only when a check failed (for example Accessibility not allowed to this terminal).
     let v: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(out.status.success(), v["ok"] == true);
-    for k in ["permissions", "keys", "models", "agents", "connectors", "checks", "mcp"] {
+    for k in ["permissions", "keys", "models", "agents", "connectors", "checks", "mcp", "signing"] {
         assert!(v.get(k).is_some(), "{k}");
     }
     assert!(v["checks"].as_array().unwrap().iter().any(|c| c["id"] == "accessibility"));
+    for k in ["hardened_runtime", "microphone_entitlement", "warning"] {
+        assert!(v["signing"].get(k).is_some(), "signing.{k}");
+    }
 }
