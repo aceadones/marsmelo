@@ -2664,7 +2664,7 @@ dependencies = [
 
 [[package]]
 name = "marsmelo-app"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "anyhow",
  "block2",
@@ -2693,7 +2693,7 @@ dependencies = [
 
 [[package]]
 name = "marsmelo-remote"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "tauri",
  "tauri-build",
@@ -2760,7 +2760,7 @@ dependencies = [
 
 [[package]]
 name = "mm-agents"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "anyhow",
  "serde",
@@ -2771,7 +2771,7 @@ dependencies = [
 
 [[package]]
 name = "mm-ax"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "anyhow",
  "core-foundation",
@@ -2782,14 +2782,14 @@ dependencies = [
 
 [[package]]
 name = "mm-bridge"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "mm-capture"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -2804,7 +2804,7 @@ dependencies = [
 
 [[package]]
 name = "mm-cli"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "anyhow",
  "mm-ax",
@@ -2823,7 +2823,7 @@ dependencies = [
 
 [[package]]
 name = "mm-core"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2852,7 +2852,7 @@ dependencies = [
 
 [[package]]
 name = "mm-input"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "anyhow",
  "core-graphics",
@@ -2866,7 +2866,7 @@ dependencies = [
 
 [[package]]
 name = "mm-instant"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "mm-sys",
  "plist",
@@ -2876,7 +2876,7 @@ dependencies = [
 
 [[package]]
 name = "mm-live"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2891,7 +2891,7 @@ dependencies = [
 
 [[package]]
 name = "mm-mcp"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "anyhow",
  "mm-sys",
@@ -2902,7 +2902,7 @@ dependencies = [
 
 [[package]]
 name = "mm-models"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2915,7 +2915,7 @@ dependencies = [
 
 [[package]]
 name = "mm-relay"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "anyhow",
  "axum",
@@ -2934,7 +2934,7 @@ dependencies = [
 
 [[package]]
 name = "mm-remote"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "aes-gcm",
  "anyhow",
@@ -2956,7 +2956,7 @@ dependencies = [
 
 [[package]]
 name = "mm-store"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "anyhow",
  "chrono",
@@ -2968,7 +2968,7 @@ dependencies = [
 
 [[package]]
 name = "mm-sys"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "anyhow",
  "rand 0.8.8",
@@ -2981,7 +2981,7 @@ dependencies = [
 
 [[package]]
 name = "mm-telegram"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "anyhow",
  "axum",
@@ -2997,7 +2997,7 @@ dependencies = [
 
 [[package]]
 name = "mm-update"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -3013,7 +3013,7 @@ dependencies = [
 
 [[package]]
 name = "mm-usage"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "anyhow",
  "chrono",

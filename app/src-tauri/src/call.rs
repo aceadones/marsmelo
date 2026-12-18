@@ -16,7 +16,7 @@
 //!   ended       {reason}
 
 use super::{AppState, R, err, sidecar_path};
-use mm_core::call::{CallQueue, CallUi, Endpointer, Intent, UiAction, classify, status_label};
+use mm_core::call::{CONTINUE_MS, CallQueue, CallUi, Endpointer, Intent, UiAction, classify_follow, status_label};
 use mm_core::events::Control;
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
@@ -260,8 +260,12 @@ fn on_sidecar(app: &AppHandle, live: &Arc<Live>, v: Value) {
             let shown = c.ep.text();
             if shown != c.last_text {
                 c.last_text = shown.clone();
+                // "Let me finish ...": nothing starts early until the person says they are done.
+                let held = c.ep.holding();
                 drop(c);
-                early_driver(app).partial(&shown);
+                if !held {
+                    early_driver(app).partial(&shown);
+                }
                 emit(app, json!({"type": "transcript", "text": shown}));
             }
         }
@@ -364,11 +368,12 @@ fn handle_utterance(app: &AppHandle, live: &Arc<Live>, text: &str) {
         emit(app, json!({"type": "utterance", "text": text, "action": "early"}));
         return;
     };
-    let (running, awaiting) = {
+    let (running, awaiting, joins) = {
         let c = live.core.lock().unwrap();
-        (st.rt.is_running() || now < c.last_send + 1500, c.awaiting)
+        let really_running = st.rt.is_running();
+        (really_running || now < c.last_send + 1500, c.awaiting, really_running && now < c.last_send + CONTINUE_MS)
     };
-    let intent = classify(text, running, awaiting);
+    let intent = classify_follow(text, running, awaiting, joins);
     let (action, shown) = match &intent {
         Intent::Ignore => ("ignored", text.to_string()),
         Intent::EndCall => ("end", text.to_string()),

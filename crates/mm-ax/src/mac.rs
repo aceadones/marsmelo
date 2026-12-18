@@ -233,9 +233,50 @@ pub fn focused_app() -> Result<(i32, Element)> {
         bail!("Accessibility permission is off for Marsmelo");
     }
     let sys = Element::system_wide();
-    let app = sys.attr_element("AXFocusedApplication").ok_or_else(|| anyhow!("no focused app"))?;
-    let pid = app.pid().ok_or_else(|| anyhow!("focused app has no pid"))?;
+    // Stage Manager (and a click on its strip) can leave nothing with keyboard focus; the
+    // front-most normal window is then the app the person means.
+    let pid = match sys.attr_element("AXFocusedApplication").and_then(|a| a.pid()) {
+        Some(pid) => pid,
+        None => topmost_window_pid().ok_or_else(|| anyhow!("no focused app"))?,
+    };
     Ok((pid, Element::application(pid)))
+}
+
+#[link(name = "CoreGraphics", kind = "framework")]
+unsafe extern "C" {
+    fn CGWindowListCopyWindowInfo(option: u32, relative_to: u32) -> CFArrayRef;
+}
+
+/// Owners whose windows are never the app the person is working in.
+const SYSTEM_OWNERS: &[&str] = &["WindowManager", "Dock", "Window Server", "Control Center", "SystemUIServer", "Notification Center"];
+
+/// Pid that owns the front-most ordinary on-screen window, other than Marsmelo's own.
+fn topmost_window_pid() -> Option<i32> {
+    use core_foundation::dictionary::CFDictionary;
+    // On-screen only (1), without desktop elements (16). The list is ordered front to back.
+    let raw = unsafe { CGWindowListCopyWindowInfo(1 | 16, 0) };
+    if raw.is_null() {
+        return None;
+    }
+    let list: CFArray<CFDictionary<CFString, CFType>> = unsafe { CFArray::wrap_under_create_rule(raw) };
+    let me = std::process::id() as i32;
+    let (k_layer, k_pid, k_owner) = (CFString::new("kCGWindowLayer"), CFString::new("kCGWindowOwnerPID"), CFString::new("kCGWindowOwnerName"));
+    for w in list.iter() {
+        let num = |k: &CFString| w.find(k).and_then(|v| v.downcast::<CFNumber>()).and_then(|n| n.to_i64());
+        if num(&k_layer) != Some(0) {
+            continue;
+        }
+        let Some(pid) = num(&k_pid).map(|p| p as i32) else { continue };
+        if pid == me {
+            continue;
+        }
+        let owner = w.find(&k_owner).and_then(|v| v.downcast::<CFString>()).map(|s| s.to_string()).unwrap_or_default();
+        if SYSTEM_OWNERS.contains(&owner.as_str()) {
+            continue;
+        }
+        return Some(pid);
+    }
+    None
 }
 
 /// Chromium and Electron apps only build their tree when asked.

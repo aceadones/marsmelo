@@ -17,6 +17,37 @@ pub const SILENCE_MS: u64 = 900;
 pub const VOICE_LEVEL: f64 = 0.35;
 /// Even without a quiet moment, an utterance is closed after this long.
 pub const MAX_UTTERANCE_MS: u64 = 45_000;
+/// A held utterance ("let me finish ...") may stay open this long waiting for "go ahead".
+pub const MAX_HOLD_MS: u64 = 120_000;
+/// Something said this soon after a task started, while it still runs, joins that task.
+pub const CONTINUE_MS: u64 = 8_000;
+
+/// Phrases that open an utterance and ask Marsmelo to wait until the person says they are done.
+/// They are deliberately not "wait" or "hold on" alone: those still mean "correct the run".
+const HOLD_STARTS: &[&str] = &[
+    "let me finish", "wait for me to finish", "wait until i finish", "wait until i'm done", "wait till i'm done",
+    "hold on until i finish", "hold on let me finish", "hold on i'm not done", "hold that thought", "i'm not done",
+    "wait for the whole thing", "wait for everything", "listen to everything", "hear me out",
+];
+
+/// Words that end a held utterance.
+const RELEASE_ENDS: &[&str] = &[
+    "go ahead", "i'm done", "i am done", "that's it", "that's all", "that is all", "that is it", "okay go", "ok go",
+    "now go", "go go", "done",
+];
+
+/// Does this (normalised) text open with a hold phrase? Returns its length in words.
+fn hold_prefix_words(norm: &str) -> Option<usize> {
+    HOLD_STARTS.iter().find(|p| starts_with_phrase(norm, p)).map(|p| p.split(' ').count())
+}
+
+/// Does this (normalised) text end with a release phrase? Returns its length in words.
+fn release_suffix_words(norm: &str) -> Option<usize> {
+    RELEASE_ENDS
+        .iter()
+        .find(|p| norm == **p || norm.strip_suffix(**p).is_some_and(|rest| rest.ends_with(' ')))
+        .map(|p| p.split(' ').count())
+}
 
 #[derive(Clone, Debug)]
 pub struct Endpointer {
@@ -96,10 +127,32 @@ impl Endpointer {
         }
     }
 
+    /// The person asked Marsmelo to wait for the whole thing and has not said they are done.
+    /// While true nothing may start early and a pause does not end the utterance.
+    pub fn holding(&self) -> bool {
+        let norm = normalize(&self.text());
+        hold_prefix_words(&norm).is_some() && release_suffix_words(&norm).is_none()
+    }
+
     /// Call often (about every 100 ms). Returns the finished utterance, if one just ended.
     pub fn tick(&mut self, now: u64) -> Option<String> {
         let text = self.text();
         if text.is_empty() {
+            return None;
+        }
+        let norm = normalize(&text);
+        if let Some(head) = hold_prefix_words(&norm) {
+            // A held utterance ends on "go ahead" / "I'm done" (after a short beat), or after the long cap.
+            let released = release_suffix_words(&norm);
+            let waited = now.saturating_sub(self.started) >= MAX_HOLD_MS;
+            let beat = now.saturating_sub(self.last_voice) >= 400;
+            if (released.is_some() && beat) || waited {
+                let words: Vec<&str> = norm.split(' ').collect();
+                let tail = released.unwrap_or(0).min(words.len().saturating_sub(head));
+                let body = words[head..words.len() - tail].join(" ");
+                self.reset();
+                return Some(body);
+            }
             return None;
         }
         let quiet = now.saturating_sub(self.last_voice) >= self.silence_ms;
@@ -224,6 +277,16 @@ pub fn classify(text: &str, running: bool, awaiting_answer: bool) -> Intent {
         return Intent::Ignore;
     }
     if running { Intent::Queue(clean) } else { Intent::Send(clean) }
+}
+
+/// Like [`classify`], plus continuation: `joins` is true when a task started moments ago and is
+/// still running. More instructions then go into that same task at once, instead of waiting in
+/// the queue to start a new one ("open Spotify" ... "go to my liked playlist").
+pub fn classify_follow(text: &str, running: bool, awaiting_answer: bool, joins: bool) -> Intent {
+    match classify(text, running, awaiting_answer) {
+        Intent::Queue(t) if joins => Intent::Steer(format!("Also, as part of the same request: {t}")),
+        other => other,
+    }
 }
 
 // ------------------------------------------------------------------ queue
@@ -409,6 +472,53 @@ mod tests {
         }
         let r = run(&ev, 50_000);
         assert!(!r.is_empty() && r[0].0 <= MAX_UTTERANCE_MS + 1200);
+    }
+
+    fn feed(ep: &mut Endpointer, t0: u64, text: &str) {
+        ep.partial(t0, text);
+    }
+
+    #[test]
+    fn hold_phrase_keeps_the_utterance_open_through_pauses() {
+        let mut ep = Endpointer::default();
+        feed(&mut ep, 0, "let me finish open spotify");
+        assert!(ep.holding());
+        // Far past the usual 0.9 s silence: still open.
+        assert_eq!(ep.tick(5_000), None);
+        feed(&mut ep, 6_000, "let me finish open spotify and play my liked songs");
+        assert_eq!(ep.tick(12_000), None);
+        feed(&mut ep, 13_000, "let me finish open spotify and play my liked songs go ahead");
+        assert!(!ep.holding());
+        assert_eq!(ep.tick(13_100), None, "waits a short beat first");
+        assert_eq!(ep.tick(13_500), Some("open spotify and play my liked songs".into()));
+        assert!(ep.is_empty());
+    }
+
+    #[test]
+    fn hold_ends_after_the_long_cap() {
+        let mut ep = Endpointer::default();
+        feed(&mut ep, 0, "i'm not done open mail");
+        assert_eq!(ep.tick(MAX_HOLD_MS - 1), None);
+        assert_eq!(ep.tick(MAX_HOLD_MS), Some("open mail".into()));
+    }
+
+    #[test]
+    fn plain_wait_or_hold_on_is_not_a_hold() {
+        let mut ep = Endpointer::default();
+        feed(&mut ep, 0, "wait use gmail instead");
+        assert!(!ep.holding());
+        assert_eq!(ep.tick(1_000), Some("wait use gmail instead".into()));
+    }
+
+    #[test]
+    fn follow_up_joins_a_task_that_just_started() {
+        let more = "go to my liked playlist";
+        assert_eq!(classify_follow(more, true, false, true), Intent::Steer(format!("Also, as part of the same request: {more}")));
+        assert_eq!(classify_follow(more, true, false, false), Intent::Queue(more.into()));
+        assert_eq!(classify_follow(more, false, false, true), Intent::Send(more.into()));
+        // A correction is still a correction, and stop still stops.
+        assert_eq!(classify_follow("no use gmail", true, false, true), Intent::Steer("no use gmail".into()));
+        assert_eq!(classify_follow("stop", true, false, true), Intent::Stop);
     }
 
     #[test]
