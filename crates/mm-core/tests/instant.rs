@@ -153,3 +153,43 @@ async fn it_is_stored_in_the_chat_and_is_fast() {
     assert_eq!(m.len(), 2);
     assert!(matches!(evs.lock().unwrap().last(), Some(Event::Finished { ms, .. }) if *ms < 100));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn untrusted_origins_do_not_auto_approve_risky_instant_commands() {
+    use mm_core::RunOrigin;
+    for origin in [RunOrigin::Webview, RunOrigin::Phone, RunOrigin::Telegram, RunOrigin::Mcp] {
+        let (rt, _) = runtime();
+        let (emit, events) = collect();
+        let running = rt.clone();
+        let task = tokio::spawn(async move { running.run_task_from(origin, "quit spotify", None, emit, None).await.unwrap() });
+        tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
+        assert!(!task.is_finished());
+        assert!(events.lock().unwrap().iter().any(|e| matches!(e, Event::Confirm { needs_click: true, .. })));
+        assert!(rt.practice_log().is_empty());
+        rt.control(Control::Stop);
+        assert_eq!(task.await.unwrap().status, RunStatus::Stopped);
+        let run = &rt.store.list_runs(1).unwrap()[0];
+        assert_eq!(rt.store.run_origin(run.id).unwrap(), origin.as_str());
+    }
+    let (rt, _) = runtime();
+    let (emit, events) = collect();
+    let out = rt.run_task_from(RunOrigin::Scheduled, "empty the trash", None, emit, None).await.unwrap();
+    assert_eq!(out.status, RunStatus::Stopped);
+    assert!(events.lock().unwrap().iter().any(|e| matches!(e, Event::Queued { .. })));
+    assert!(rt.practice_log().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rule_changed_during_instant_confirmation_is_rechecked() {
+    let (rt, _) = runtime();
+    let runtime = rt.clone();
+    let emit: Emit = Arc::new(move |event| {
+        if let Event::Confirm { id, .. } = event {
+            runtime.store.upsert_app_rule("com.spotify.client", "app", "never", "Spotify").unwrap();
+            runtime.control(Control::Approve { id });
+        }
+    });
+    let out = rt.run_task("quit spotify", None, emit).await.unwrap();
+    assert_eq!(out.status, RunStatus::Stopped);
+    assert!(rt.practice_log().is_empty());
+}

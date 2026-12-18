@@ -18,7 +18,7 @@ use sha2::{Digest, Sha256, Sha512};
 pub const PLACEHOLDER_MARK: &str = "REPLACE_WITH_RELEASE_PUBLIC_KEY";
 
 /// PLACEHOLDER. The owner replaces this with the public key line printed by
-/// `scripts/release-keygen.sh` (`ssh-ed25519 AAAA...`) before the first release. Until then a
+/// `scripts/signing-keygen.sh` (`ssh-ed25519 AAAA...`) before the first release. Until then a
 /// build refuses every update, because it cannot tell a real release from a fake one. The
 /// release workflow fails a tag build that still contains the placeholder.
 pub const RELEASE_PUBLIC_KEY: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKbhtvmHQMehV5eux1K0hapfZdxdQrfGS9xoLB+ad1S+";
@@ -328,14 +328,14 @@ dC/dS4U7rNLxT6FuGGiqJ+jqDrZKgr23ZoUxMC
     fn the_placeholder_key_refuses_everything() {
         let placeholder = format!("ssh-ed25519 {PLACEHOLDER_MARK}");
         assert_eq!(TrustedKey::parse(&placeholder).unwrap_err(), SignError::NotConfigured);
-        // Whatever the compiled-in key is (placeholder now, the owner's key after release-keygen.sh),
+        // Whatever the compiled-in key is (placeholder now, the owner's key after signing-keygen.sh),
         // a signature made with the test key must never pass.
         let err = verify_release_sums(TEST_MSG, TEST_SIG.as_bytes()).unwrap_err();
         if RELEASE_PUBLIC_KEY.contains(PLACEHOLDER_MARK) {
             assert_eq!(err, SignError::NotConfigured);
         } else {
             assert_eq!(err, SignError::Invalid);
-            assert!(TrustedKey::release().is_ok(), "the key set by release-keygen.sh must parse");
+            assert!(TrustedKey::release().is_ok(), "the key set by signing-keygen.sh must parse");
         }
     }
 

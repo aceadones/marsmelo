@@ -43,8 +43,14 @@ PLACEHOLDER=REPLACE_WITH_RELEASE_PUBLIC_KEY
 APP_PUB="$(sed -n 's/^pub const RELEASE_PUBLIC_KEY: &str = "\(ssh-ed25519 [^" ]*\).*/\1/p' "$ROOT/crates/mm-update/src/sign.rs")"
 SH_PUB="$(sed -n 's/^RELEASE_PUBKEY="\(ssh-ed25519 [^" ]*\).*/\1/p' "$ROOT/scripts/install.sh")"
 [ -n "$APP_PUB" ] && [ -n "$SH_PUB" ] || die "Could not read the public key from sign.rs and install.sh."
-case "$APP_PUB$SH_PUB" in *"$PLACEHOLDER"*) die "The public key in sign.rs / install.sh is still the placeholder. Run scripts/release-keygen.sh --apply and commit it first." ;; esac
+case "$APP_PUB$SH_PUB" in *"$PLACEHOLDER"*) die "The public key in sign.rs / install.sh is still the placeholder. Run scripts/signing-keygen.sh --apply and commit it first." ;; esac
 [ "$APP_PUB" = "$SH_PUB" ] || die "sign.rs and install.sh trust different public keys."
+PS_PUB="$(awk -F "'" '$1 ~ /ReleasePublicKey = $/ {print $2}' "$ROOT/scripts/install.ps1")"
+[ "$APP_PUB" = "$PS_PUB" ] || die "sign.rs and install.ps1 trust different public keys."
+printf '%s\n' "$APP_PUB" >"$WORK/release.pub"
+FP="$(ssh-keygen -l -E sha256 -f "$WORK/release.pub" | awk '{print $2}')"
+grep -Fq "RELEASE_FINGERPRINT=\"$FP\"" "$ROOT/scripts/install.sh" || die "install.sh fingerprint differs."
+grep -Fq "\$ReleaseFingerprint = '$FP'" "$ROOT/scripts/install.ps1" || die "install.ps1 fingerprint differs."
 
 MINE="$(ssh-keygen -y -f "$KEY" 2>/dev/null | awk '{print $1 " " $2}')" || MINE=""
 [ -n "$MINE" ] || die "Could not read the signing key (wrong format, or it has a passphrase; CI keys must not)."

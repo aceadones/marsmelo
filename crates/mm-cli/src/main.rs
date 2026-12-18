@@ -18,8 +18,8 @@ USAGE:
   marsmelo run \"<task>\" [--mode background|visual|practice] [--practice] [--demo] [--model <id>]   Do a task (streams steps)
   marsmelo instant --list | \"<text>\"                         Local commands (no AI): the table, or how a request parses
   marsmelo screen [--pid <pid>] [--json]                       Show the front window as Marsmelo sees it
-  marsmelo doctor [--json]                                     Permissions, keys, models, agents, connectors (--json: for coding agents)
-  marsmelo usage                                               AI usage on this Mac (Claude, Codex, Cursor, OpenRouter)
+  marsmelo doctor [--json] [--check-key]                                     Permissions, keys, models, agents, connectors (--json: for coding agents)
+  marsmelo usage [--check-key]                                 AI usage on this Mac (Claude, Codex, Cursor, OpenRouter)
   marsmelo memory [list | add <user|note> <text> | rm <id>]     What Marsmelo knows about you
   marsmelo skills [list | rm <id>]                             Routines Marsmelo learned
   marsmelo schedule [list | add <name> <spec> <task> | rm <id> | tick]
@@ -159,7 +159,8 @@ async fn real_main() -> Result<()> {
     if cmd == "mcp" && flag(&args, "--print-config") {
         return mcp_cmd::print_config(&std::env::current_exe()?.canonicalize()?, opt(&args, "--client").as_deref());
     }
-    let rt = Runtime::open(&data_dir())?;
+    let diagnostic = matches!(cmd, "doctor" | "usage");
+    let rt = if diagnostic { Runtime::open_for_diagnostics(&data_dir())? } else { Runtime::open(&data_dir())? };
     match cmd {
         "update" => update_cmd::update(&args, &rt, &data_dir()).await?,
         "run" => {
@@ -236,7 +237,7 @@ async fn real_main() -> Result<()> {
         }
         "doctor" => {
             let exe = std::env::current_exe()?.canonicalize()?;
-            let r = mm_core::doctor::report(&rt, &exe).await;
+            let r = mm_core::doctor::report_with_saved_key(&rt, &exe, flag(&args, "--check-key")).await;
             let signing = signing::Signing::read();
             if flag(&args, "--json") {
                 let mut report = serde_json::to_value(&r)?;
@@ -252,7 +253,7 @@ async fn real_main() -> Result<()> {
             println!("Accessibility:     {}", if p.accessibility { "allowed" } else { "NOT allowed (System Settings → Privacy & Security → Accessibility)" });
             println!("Screen Recording:  {}", if p.screen_recording { "allowed" } else { "not allowed (only needed for screenshots)" });
             signing.print();
-            println!("Model key:         {}", if rt.has_api_key() { "found" } else { "none (offline demo brain)" });
+            println!("Model key:         {}", if r.keys["model_key"]["present"] == true { "found" } else if flag(&args, "--check-key") { "none (offline demo brain)" } else { "no environment key (saved credentials not checked)" });
             println!("Brain:             {} via {}", s.brain_model, s.provider);
             println!("Mode:              {}", if s.practice { "practice (dry run)" } else { s.mode.as_str() });
             println!("Practice mode:     {}", s.practice);
@@ -265,7 +266,7 @@ async fn real_main() -> Result<()> {
             }
             println!("Data:              {}", rt.data_dir.display());
         }
-        "usage" => println!("{}", serde_json::to_string_pretty(&rt.usage().await)?),
+        "usage" => println!("{}", serde_json::to_string_pretty(&rt.usage_with_saved_key(flag(&args, "--check-key")).await)?),
         "memory" => match args.get(1).map(String::as_str).unwrap_or("list") {
             "add" => {
                 let kind: MemoryKind = args.get(2).map(String::as_str).unwrap_or("").parse()?;

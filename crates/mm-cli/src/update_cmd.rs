@@ -138,7 +138,7 @@ pub async fn update(args: &[String], rt: &Runtime, data: &Path) -> Result<()> {
     let app = install::default_app_path();
     if !app.exists() {
         bail!(
-            "No Marsmelo found at {}. Install it first:\n  curl -fsSL <site>/install.sh | sh  (Mac)\n  irm <site>/install.ps1 | iex  (Windows)",
+            "No Marsmelo found at {}. Install it first using the verified installer instructions in the Marsmelo README.",
             app.display()
         );
     }
@@ -198,6 +198,11 @@ pub fn uninstall(args: &[String], data: &Path) -> Result<()> {
         println!("Nothing to remove: no app, command or data found.");
         return Ok(());
     }
+    let home = mm_sys::data_reset::home()?;
+    if let Some(d) = &plan.data {
+        plan.data = Some(mm_sys::data_reset::checked_data_dir(d, &home)?);
+    }
+    let data_identity = plan.data.as_deref().map(mm_sys::data_reset::data_identity).transpose()?;
     println!("This will remove:");
     for a in &plan.apps {
         println!("  {}", a.display());
@@ -217,16 +222,33 @@ pub fn uninstall(args: &[String], data: &Path) -> Result<()> {
         println!("Left everything as it was.");
         return Ok(());
     }
-    if purge && let Some(d) = &plan.data {
-        plan.data = Some(mm_sys::data_reset::checked_data_dir(d, &mm_sys::data_reset::home()?)?);
-    }
     if cfg!(windows) {
         let _ = std::process::Command::new("taskkill").args(["/IM", "marsmelo-app.exe", "/F"]).output();
     } else {
         let _ = std::process::Command::new("/usr/bin/osascript").args(["-e", "if application \"Marsmelo\" is running then tell application \"Marsmelo\" to quit"]).output();
     }
     let _data_lock = plan.data.as_deref().map(mm_sys::data_reset::lock_for_wipe).transpose()?;
+    if let (Some(d), Some(lock)) = (plan.data.as_deref(), _data_lock.as_ref()) {
+        mm_sys::data_reset::checked_data_dir(d, &home)?;
+        mm_sys::data_reset::recheck_lock(d, lock)?;
+        if Some(mm_sys::data_reset::data_identity(d)?) != data_identity {
+            anyhow::bail!("Marsmelo data identity changed after confirmation");
+        }
+        mm_sys::data_reset::wipe_data(d, lock)?;
+        println!("Deleted data in {}", d.display());
+        plan.data = None;
+    }
     if purge {
+        #[cfg(target_os = "macos")]
+        {
+            if let Ok(status) = std::process::Command::new("/usr/bin/tccutil")
+                .args(["reset", "All", "app.marsmelo.desktop"])
+                .status()
+                && !status.success()
+            {
+                eprintln!("Could not reset privacy permissions. Remove Marsmelo in System Settings if it remains listed.");
+            }
+        }
         mm_sys::secrets::wipe_all()?;
         mm_sys::data_reset::wipe_webview(&mm_sys::data_reset::home()?)?;
         println!("Deleted saved keys, tokens and webview data.");

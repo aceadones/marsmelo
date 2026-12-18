@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
@@ -24,12 +24,12 @@ jobs:
           - arch: x86_64
             target: x86_64-apple-darwin
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           targets: ${{ matrix.target }}
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
 
       - name: Tag matches the app version
         if: startsWith(github.ref, 'refs/tags/v')
@@ -53,10 +53,10 @@ jobs:
           sh_key=$(sed -n 's/^RELEASE_PUBKEY="\(.*\)"$/\1/p' scripts/install.sh)
           case "$app_key" in
             "ssh-ed25519 "*) ;;
-            *) echo "The app's release public key is missing or still the placeholder. Run scripts/release-keygen.sh --apply, commit, and tag again (docs/RELEASING.md)."; exit 1 ;;
+            *) echo "The app's release public key is missing or still the placeholder. Run scripts/signing-keygen.sh --apply, commit, and tag again (docs/RELEASING.md)."; exit 1 ;;
           esac
           if [ "$app_key" != "$sh_key" ]; then
-            echo "The app and scripts/install.sh trust different release keys. Run scripts/release-keygen.sh --apply, commit, and tag again."
+            echo "The app and scripts/install.sh trust different release keys. Run scripts/signing-keygen.sh --apply, commit, and tag again."
             exit 1
           fi
 
@@ -66,7 +66,7 @@ jobs:
       - name: Build speech sidecar
         run: ./voice/build.sh ${{ matrix.arch }}
 
-      - name: Import optional self-signed certificate
+      - name: Import stable self-signed certificate
         id: cert
         env:
           MACOS_CERT_P12: ${{ secrets.MACOS_CERT_P12 }}
@@ -81,14 +81,17 @@ jobs:
             security set-keychain-settings -lut 3600 "$KC"
             security unlock-keychain -p "$KC_PASS" "$KC"
             security import "$RUNNER_TEMP/cert.p12" -k "$KC" -P "$MACOS_CERT_PASSWORD" -T /usr/bin/codesign
-            security set-key-partition-list -S apple-tool:,apple: -s -k "$KC_PASS" "$KC" >/dev/null
+            security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KC_PASS" "$KC" >/dev/null
             security list-keychains -d user -s "$KC" login.keychain-db
             rm -f "$RUNNER_TEMP/cert.p12"
             echo "identity=$MACOS_CERT_NAME" >> "$GITHUB_OUTPUT"
             echo "Signing with stable self-signed identity."
+          elif [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            echo "Stable Mac signing certificate is required for tagged releases."
+            exit 1
           else
             echo "identity=-" >> "$GITHUB_OUTPUT"
-            echo "No certificate secrets set: ad-hoc signing."
+            echo "Ad-hoc signing for an untagged build."
           fi
 
       - name: Build app (.app and .dmg)
@@ -96,6 +99,19 @@ jobs:
         env:
           APPLE_SIGNING_IDENTITY: ${{ steps.cert.outputs.identity }}
         run: cargo tauri build --target ${{ matrix.target }} --bundles app,dmg
+
+      - name: Verify signed app and voice helper
+        env:
+          SIGNING_IDENTITY: ${{ steps.cert.outputs.identity }}
+        run: |
+          APP="target/${{ matrix.target }}/release/bundle/macos/Marsmelo.app"
+          codesign --verify --deep --strict "$APP"
+          if [ "$SIGNING_IDENTITY" != "-" ]; then
+            for BIN in "$APP" "$APP/Contents/MacOS/marsmelo-listen"; do
+              codesign -d -r- "$BIN" 2>&1 | grep -iF "$SIGNING_IDENTITY"
+              codesign -d --entitlements :- "$BIN" 2>/dev/null | grep -q com.apple.security.device.audio-input
+            done
+          fi
 
       - name: Build CLI
         run: cargo build --release -p mm-cli --target ${{ matrix.target }}
@@ -111,7 +127,7 @@ jobs:
           tar -C "$T" -czf "out/marsmelo-cli-${VERSION}-macos-${{ matrix.arch }}.tar.gz" marsmelo
           ls -l out
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: mac-${{ matrix.arch }}
           path: out/*
@@ -120,20 +136,20 @@ jobs:
     name: Android APK
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Is there a mobile app on this ref?
         id: chk
         run: |
           if [ -d mobile/src-tauri ]; then echo "present=true" >> "$GITHUB_OUTPUT"; else echo "present=false" >> "$GITHUB_OUTPUT"; echo "No mobile/src-tauri here; skipping Android."; fi
 
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
         if: steps.chk.outputs.present == 'true'
         with:
           distribution: temurin
           java-version: "17"
 
-      - uses: android-actions/setup-android@v3
+      - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3
         if: steps.chk.outputs.present == 'true'
 
       - name: Install NDK and platform
@@ -143,11 +159,11 @@ jobs:
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
           echo "NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         if: steps.chk.outputs.present == 'true'
         with:
           targets: aarch64-linux-android,armv7-linux-androideabi,i686-linux-android,x86_64-linux-android
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         if: steps.chk.outputs.present == 'true'
         with:
           workspaces: mobile/src-tauri
@@ -201,7 +217,7 @@ jobs:
           fi
           ls -l out
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: steps.chk.outputs.present == 'true'
         with:
           name: android
@@ -209,12 +225,14 @@ jobs:
 
   release:
     name: GitHub Release
+    permissions:
+      contents: write
     needs: [mac, android]
     if: always() && needs.mac.result == 'success' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           path: dist
           merge-multiple: true
@@ -273,7 +291,7 @@ jobs:
           Verify any download against `SHA256SUMS`.
           EOF_BODY
           sed -i.bak "s#__REPO__#${GITHUB_REPOSITORY}#" release-body.md
-      - uses: softprops/action-gh-release@v2
+      - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           files: dist/*
           generate_release_notes: true

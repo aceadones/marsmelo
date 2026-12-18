@@ -471,7 +471,7 @@ fn proc_info(pid: i32) -> crate::rules::ProcInfo {
         .or_else(|| app.attr_element("AXMainWindow"))
         .and_then(|w| w.attr_string("AXTitle"))
         .filter(|t| !t.is_empty());
-    crate::rules::ProcInfo { name: mm_ax::app_name(pid).unwrap_or_default(), bundle_id: bundle, window }
+    crate::rules::ProcInfo { name: mm_ax::app_name(pid).unwrap_or_default(), pid: Some(pid), bundle_id: bundle, window }
 }
 
 /// The program's file name ("spotify.exe") stands in for a bundle id on Windows.
@@ -1035,7 +1035,7 @@ impl Desktop for PracticeDesktop {
         let s = self.state.lock().unwrap();
         let (name, bundle) = if s.url.is_some() { ("Safari", "com.apple.Safari") } else { (s.app.as_str(), "com.apple.mail") };
         crate::rules::FrontContext {
-            target: crate::rules::ProcInfo { name: name.into(), bundle_id: Some(bundle.into()), window: None },
+            target: crate::rules::ProcInfo { name: name.into(), pid: None, bundle_id: Some(bundle.into()), window: None },
             url: s.url.clone(),
             also_front: None,
             bridge_url: None,

@@ -2,10 +2,11 @@
 
 <img alt="MarsMelo. Say it. Your Mac does it. The MarsMelo cursor and command bar popping out of a dark stage." src="assets/readme/hero.png" width="100%">
 
-**Install in one line** (macOS 13+, Apple Silicon and Intel, opens with no security warning):
+**Install from the repository** (macOS 13+, Apple Silicon and Intel, opens with no security warning):
 
 ```bash
-curl -fsSL https://github.com/aceadones/marsmelo/releases/latest/download/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/aceadones/marsmelo/main/scripts/install.sh -o install.sh
+printf '%s  install.sh\n' '9ff471d9513cccee5bd28bc8c4fa536c8382d0578fd3d121a7236f98215914d1' | shasum -a 256 -c - && sh install.sh
 ```
 
 <sub>Prefer Homebrew: <code>brew install --cask aceadones/marsmelo/marsmelo</code> · or the <a href="#install">DMG and other ways</a></sub>
@@ -186,15 +187,23 @@ MarsMelo is free and open source. It is **not** signed with a paid Apple Develop
 (that costs money), so macOS treats apps downloaded in a browser as "unidentified". The code is
 public, so you can read it, or build it yourself and skip the warning entirely.
 
-**(a) One line in Terminal** (recommended: no sudo, no Gatekeeper prompt)
+**(a) Install in Terminal** (recommended: no sudo, no Gatekeeper prompt)
 
 ```bash
-curl -fsSL https://github.com/aceadones/marsmelo/releases/latest/download/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/aceadones/marsmelo/main/scripts/install.sh -o install.sh
+printf '%s  install.sh\n' '9ff471d9513cccee5bd28bc8c4fa536c8382d0578fd3d121a7236f98215914d1' | shasum -a 256 -c - && sh install.sh
 ```
+
+Before running either installer, verify its SHA-256 using the digests below. The release digest and fingerprint should also be published independently on the [project website](https://nextlayerlabs.pages.dev/marsmelo/). The release signing key fingerprint is `SHA256:TFrtZ87Qd9zqXIckrxe2QD8PpKIbaDS2YILsbERzTYw`. The installers pin this fingerprint and verify the Ed25519 signature on the checksum manifest before trusting any downloaded hash.
+
+Installer SHA-256 digests for v0.1.3:
+
+- `install.sh`: `9ff471d9513cccee5bd28bc8c4fa536c8382d0578fd3d121a7236f98215914d1`
+- `install.ps1`: `7b9bfc404699201a361d90ecd5077d264cfaefd6a9117984766e6b37230873fa`
 
 It picks the build for your Mac (Apple Silicon or Intel), checks the download's SHA-256 against the
 release's `SHA256SUMS`, installs `Marsmelo.app` to `/Applications` (or `~/Applications` if that is not
-writable) and the `marsmelo` command to `~/.local/bin`. Options go after `sh -s --`:
+writable) and the `marsmelo` command to `~/.local/bin`. Pass options to `sh install.sh`:
 `--version v0.2.0` for a specific release, `--yes` to replace an existing app without asking,
 `--dry-run` to download and verify without installing, `--from-source` to build it yourself.
 
@@ -214,7 +223,7 @@ Needs Xcode Command Line Tools and Rust. Optional: `./scripts/make-signing-cert.
 
 **(d) Android**: download the `.apk` from Releases and allow "Install unknown apps" for your browser or file manager when Android asks. A Play Store listing is optional later (one-time $25).
 
-**Beta channel.** New features land on the Beta channel first, and may have rough edges. Switch in Settings → About (Stable · Beta), or run `marsmelo update --channel beta`; for a fresh install add `--channel beta` to the one-liner. Stable stays the default, and switching back never downgrades you: you move over when a stable release passes your beta.
+**Beta channel.** New features land on the Beta channel first, and may have rough edges. Switch in Settings → About (Stable · Beta), or run `marsmelo update --channel beta`; for a fresh install add `--channel beta` to `sh install.sh`. Stable stays the default, and switching back never downgrades you: you move over when a stable release passes your beta.
 
 **Updating.** The app checks GitHub Releases when it opens and every 6 hours (switch it off in Settings → About). When there is a new version an "Update available" pill appears with the release notes; one click downloads, verifies, swaps the app and reopens it. It never updates in the middle of a task, and you can skip a version. From Terminal: `marsmelo update` (or `marsmelo update --check`); `marsmelo update --rollback` goes back to the previous version until the next one has launched. `marsmelo --version` shows what you have.
 
@@ -224,7 +233,8 @@ Needs Xcode Command Line Tools and Rust. Optional: `./scripts/make-signing-cert.
 ### Windows (first draft, untested on a real PC)
 
 ```powershell
-irm https://github.com/aceadones/marsmelo/releases/latest/download/install.ps1 | iex
+Invoke-WebRequest https://raw.githubusercontent.com/aceadones/marsmelo/main/scripts/install.ps1 -OutFile install.ps1
+if ((Get-FileHash -Algorithm SHA256 .\install.ps1).Hash -eq '7B9BFC404699201A361D90ECD5077D264CFAEFD6A9117984766E6B37230873FA') { .\install.ps1 } else { throw 'Installer checksum mismatch' }
 ```
 
 Unsigned, so a browser download shows SmartScreen: More info, then Run anyway. What works and what

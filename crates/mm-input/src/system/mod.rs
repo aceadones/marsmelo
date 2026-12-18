@@ -14,6 +14,8 @@ use mac as platform;
 use win as platform;
 
 pub use platform::{hide_app, media_key, open_url_in, quit_app, running_apps, set_muted, set_volume};
+#[cfg(target_os = "macos")]
+pub use mac::running_bundle_path;
 #[cfg(windows)]
 pub use win::{empty_recycle_bin, find_pid, toggle_zoom};
 

@@ -9,7 +9,7 @@ GitHub token or a swapped release file from putting a fake app on people's Macs)
 before the first tag. Details and limits are in [Signing releases](#signing-releases).
 
 ```bash
-scripts/release-keygen.sh --apply                    # key goes to ~/.marsmelo-release-key/ (never inside the repo)
+scripts/signing-keygen.sh --apply                    # key goes to ~/.marsmelo-release-key/ (never inside the repo)
 git diff                                             # sign.rs and install.sh now hold your PUBLIC key; commit it
 gh secret set RELEASE_SIGNING_KEY < ~/.marsmelo-release-key/marsmelo-release
 ```
@@ -77,7 +77,7 @@ feature branch  ->  beta  ->  (after testing)  ->  main
 | `Marsmelo-<tag>-macos-<arch>.app.zip` | `install.sh` and the in-app updater (made with `ditto`) |
 | `Marsmelo-<tag>-macos-<arch>.dmg` | people who download in a browser |
 | `marsmelo-cli-<tag>-macos-<arch>.tar.gz` | `install.sh` and `marsmelo update` (contains the `marsmelo` binary) |
-| `install.sh` | the one-liner: `curl -fsSL https://github.com/<owner>/<repo>/releases/latest/download/install.sh \| sh` |
+| `install.sh` | independently distribute the installer and publish its checksum on the project website and README |
 | `SHA256SUMS` | verified by `install.sh`, the app and `marsmelo update` before anything is installed |
 | `SHA256SUMS.sig` | the owner's Ed25519 signature over `SHA256SUMS`; checked first, before any hash is believed |
 
@@ -119,8 +119,8 @@ the whole release.
 
 | Key | Where | Purpose |
 |---|---|---|
-| Private key | the repository secret `RELEASE_SIGNING_KEY` and one offline copy. Never in git (`release-keygen.sh` refuses to write inside a repo) | signs the release in CI |
-| Public key | `RELEASE_PUBLIC_KEY` in `crates/mm-update/src/sign.rs` and `RELEASE_PUBKEY` in `scripts/install.sh` (both set by `release-keygen.sh --apply`, they must be identical) | what the app and installer trust |
+| Private key | the repository secret `RELEASE_SIGNING_KEY` and one offline copy. Never in git (`signing-keygen.sh` refuses to write inside a repo) | signs the release in CI |
+| Public key | `RELEASE_PUBLIC_KEY` in `crates/mm-update/src/sign.rs` and `RELEASE_PUBKEY` in `scripts/install.sh` (both set by `signing-keygen.sh --apply`, they must be identical) | what the app and installer trust |
 
 Both public-key constants are a marked placeholder in the repository. A build or installer that still
 has the placeholder refuses every update, and the release workflow fails on a tag until it is replaced.
@@ -153,7 +153,7 @@ marsmelo verify-release SHA256SUMS SHA256SUMS.sig      # same check, with the ke
   is not independent: a replaced binary could answer yes. The ssh-keygen check is the independent one.
 - It cannot protect you if the script itself is replaced. The key is inside `install.sh`, so an attacker who
   can swap `install.sh` on the release can swap the key. The first install therefore rests on fetching
-  `install.sh` over https from the real repository, plus you comparing the fingerprint it prints with the
+  `install.sh` from the separate repository branch or project website, checking its SHA-256 before running it, and comparing the fingerprint it prints with the
   one you published. After that, every update is checked against the key compiled into the app.
 - Shell and LibreSSL limits: macOS's `openssl` is LibreSSL and cannot verify Ed25519 files from the
   command line, so `install.sh` relies on `ssh-keygen`. On a Mac older than 10.15 it stops with an error
@@ -172,11 +172,11 @@ re-install from the website.
 
 | Secret | Effect |
 |---|---|
-| `RELEASE_SIGNING_KEY` (required, not optional) | The private key text from `scripts/release-keygen.sh`. Without it a tag build stops before publishing. |
+| `RELEASE_SIGNING_KEY` (required, not optional) | The private key text from `scripts/signing-keygen.sh`. Without it a tag build stops before publishing. |
 | `MACOS_CERT_P12`, `MACOS_CERT_PASSWORD`, `MACOS_CERT_NAME` | Sign the Mac app with your self-signed identity instead of ad-hoc, so users keep their privacy permissions across updates. |
 | `ANDROID_KEYSTORE_B64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD` | Sign the APK with your key. Without them the APK is debug-signed and named `...-android-debug.apk`. |
 
-Only `RELEASE_SIGNING_KEY` is required; the rest are optional.
+Tagged releases require `RELEASE_SIGNING_KEY` and all three `MACOS_CERT_*` secrets. Android signing secrets are optional.
 
 ## Self-signed Mac certificate
 
@@ -191,7 +191,7 @@ Export… → `.p12` with a password. Then:
 base64 -i MarsmeloLocal.p12 | pbcopy    # paste as MACOS_CERT_P12
 ```
 
-Set `MACOS_CERT_PASSWORD` to the password you chose and `MACOS_CERT_NAME` to `Marsmelo Local`.
+Set `MACOS_CERT_PASSWORD` to the password you chose and `MACOS_CERT_NAME` to the signing identity (certificate SHA-1 fingerprint or unique common name). Release builds use a dedicated `MarsMelo Release` certificate, separate from the local development identity.
 Keep the `.p12` private (it is gitignored); losing it means a new identity and one more re-grant for users.
 This does not remove the "Open Anyway" step on first install; only Apple's paid program does.
 

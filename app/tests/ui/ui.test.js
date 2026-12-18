@@ -308,3 +308,26 @@ test('microphone Grant awaits the helper, then grants or opens settings with dia
     }
   }
 });
+
+
+test('Windows dictation does not request Mac microphone permissions or open Settings', async () => {
+  const vm = require('node:vm');
+  const invoked = [];
+  const messages = [];
+  const window = {
+    MMPlat: { win: true },
+    addEventListener() {},
+    __TAURI__: { core: { invoke: async (cmd) => { invoked.push(cmd); return {}; } }, event: { listen() {} } },
+  };
+  vm.runInNewContext(read(UI, 'call.js'), {
+    window, MMEsc: { esc }, MMPerm: new Proxy({}, { get: (_, key) => window.MMPerm[key] }),
+    document: { querySelectorAll: () => [], addEventListener() {}, documentElement: { classList: { toggle() {} } } },
+  });
+  window.MMCall.init({ onMessage: message => messages.push(message) });
+  await window.MMPerm.refresh(true);
+  assert.equal(await window.MMPerm.gate(), false);
+  assert.equal(await window.MMCall.start(), false);
+  assert.equal(messages.length, 2);
+  assert.ok(messages.every(message => /not available on Windows/.test(message)));
+  assert.ok(!invoked.some(cmd => ['voice_permissions', 'open_privacy', 'voice_start', 'call_start'].includes(cmd)));
+});

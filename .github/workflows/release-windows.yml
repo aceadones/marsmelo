@@ -11,7 +11,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
@@ -21,12 +21,12 @@ jobs:
     name: Windows x64
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           targets: x86_64-pc-windows-msvc
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
 
       - name: Tag matches the app version
         if: startsWith(github.ref, 'refs/tags/v')
@@ -62,6 +62,7 @@ jobs:
           Copy-Item $setup.FullName "out/Marsmelo-$version-windows-x64-setup.exe"
           if ($msi) { Copy-Item $msi.FullName "out/Marsmelo-$version-windows-x64.msi" }
           Compress-Archive -Path "$t/marsmelo.exe" -DestinationPath "out/marsmelo-cli-$version-windows-x64.zip"
+          Copy-Item scripts/install.ps1 out/install.ps1
           $lines = Get-ChildItem out -File | Where-Object { $_.Name -ne 'SHA256SUMS-windows.txt' } | Sort-Object Name | ForEach-Object {
             "$((Get-FileHash -Algorithm SHA256 $_.FullName).Hash.ToLower())  $($_.Name)"
           }
@@ -70,24 +71,28 @@ jobs:
           Get-Content out/SHA256SUMS-windows.txt
           Get-ChildItem out | Format-Table Name, Length
 
-      # The in-app updater refuses a release without a signature on this checksum file too.
-      - name: Sign the checksums
-        if: startsWith(github.ref, 'refs/tags/v')
-        shell: bash
-        env:
-          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
-        run: |
-          if [ -z "$RELEASE_SIGNING_KEY" ]; then
-            echo "The secret RELEASE_SIGNING_KEY is not set, so the Windows files cannot be signed."
-            exit 1
-          fi
-          ./scripts/sign-release.sh out/SHA256SUMS-windows.txt
-          ls -l out/SHA256SUMS-windows.txt out/SHA256SUMS-windows.txt.sig
-
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: windows-x64
           path: out/*
+
+  publish:
+    name: Sign and publish Windows release
+    needs: windows
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: windows-x64
+          path: out
+      - name: Sign the checksums
+        env:
+          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+        run: ./scripts/sign-release.sh out/SHA256SUMS-windows.txt
 
       # release.yml creates the release (notes, prerelease flag, SHA256SUMS for the Mac files).
       # Wait for it, then add the Windows files, so the two workflows never race to create it.

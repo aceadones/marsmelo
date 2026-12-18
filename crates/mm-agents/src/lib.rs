@@ -144,6 +144,14 @@ fn codex_signed_in() -> Option<bool> {
     Some(present("tokens") || present("OPENAI_API_KEY"))
 }
 
+/// Find installed agent programs without executing them or inspecting authentication.
+pub fn detect_installed() -> Vec<AgentInfo> {
+    [AgentKind::Codex, AgentKind::ClaudeCode].into_iter().filter_map(|kind| {
+        let path = find_binary(kind.binary())?;
+        Some(AgentInfo { kind, path: path.to_string_lossy().into_owned(), version: None, signed_in: None })
+    }).collect()
+}
+
 /// Finds installed agent CLIs.
 pub async fn detect() -> Vec<AgentInfo> {
     let mut out = Vec::new();

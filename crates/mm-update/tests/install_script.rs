@@ -72,15 +72,28 @@ impl Fixture {
             .output()
             .unwrap()
     }
+    fn test_script(&self) -> PathBuf {
+        let src = std::fs::read_to_string(script()).unwrap();
+        let pubkey = test_pub();
+        let fingerprint = mm_update::sign::TrustedKey::parse(&pubkey).unwrap().fingerprint();
+        let text = src.lines().map(|line| {
+            if line.starts_with("RELEASE_PUBKEY=") { format!("RELEASE_PUBKEY=\"{pubkey}\"") }
+            else if line.starts_with("RELEASE_FINGERPRINT=") { format!("RELEASE_FINGERPRINT=\"{fingerprint}\"") }
+            else { line.to_string() }
+        }).collect::<Vec<_>>().join("\n") + "\n";
+        let path = self.root.join("fixture-install.sh");
+        std::fs::write(&path, text).unwrap();
+        path
+    }
     fn run_env(&self, args: &[&str], list: &Path) -> Output {
         Command::new("/bin/sh")
-            .arg(script())
+            .arg(self.test_script())
             .args(args)
             .env("MARSMELO_DL_BASE", format!("file://{}", self.dl().display()))
             .env("MARSMELO_LIST_URL", format!("file://{}", list.display()))
             .env("MARSMELO_APP_DIR", self.apps())
             .env("MARSMELO_BIN_DIR", self.bin())
-            .env("MARSMELO_RELEASE_PUBKEY", test_pub())
+            .env_remove("MARSMELO_RELEASE_PUBKEY")
             .env("MARSMELO_NO_TTY", "1")
             .env("MARSMELO_NO_OPEN", "1")
             .env_remove("SSH_CONNECTION")
@@ -113,12 +126,12 @@ impl Fixture {
     }
     fn run(&self, args: &[&str]) -> Output {
         Command::new("/bin/sh")
-            .arg(script())
+            .arg(self.test_script())
             .args(args)
             .env("MARSMELO_DL_BASE", format!("file://{}", self.dl().display()))
             .env("MARSMELO_APP_DIR", self.apps())
             .env("MARSMELO_BIN_DIR", self.bin())
-            .env("MARSMELO_RELEASE_PUBKEY", test_pub())
+            .env_remove("MARSMELO_RELEASE_PUBKEY")
             .env("MARSMELO_NO_TTY", "1")
             .env("MARSMELO_NO_OPEN", "1")
             .env_remove("SSH_CONNECTION")
@@ -371,7 +384,7 @@ fn a_good_signature_is_checked_with_ssh_keygen_before_the_hashes() {
     let (sig, hash) = (t.find("Signature ok").expect("signature checked"), t.find("SHA-256 ok").unwrap());
     assert!(sig < hash, "signature before hashes: {t}");
     assert!(t.contains("SHA256:") && t.contains("marsmelo's own signature check agrees"), "{t}");
-    assert!(t.contains("WARNING: using the signing key from MARSMELO_RELEASE_PUBKEY"), "an override is never silent: {t}");
+    assert!(t.contains("Pinned release key:"), "the pin is printed: {t}");
 }
 
 #[test]
@@ -426,6 +439,15 @@ fn the_key_shipped_in_the_script_does_not_trust_the_test_signature() {
     // The shipped key is a placeholder (refused as such) or the owner's real key (signature not valid).
     let t = text(&o);
     assert!(!o.status.success() && (t.contains("no release signing key set") || t.contains("signature on SHA256SUMS is not valid")), "{t}");
+    assert_nothing_installed(&f);
+}
+
+#[test]
+fn environment_key_override_is_refused() {
+    if !arm64() { return; }
+    let f = fixture(true, "new");
+    let o = f.run_with_key(&["--version", "v0.2.0", "--dry-run"], Some(&test_pub()));
+    assert!(!o.status.success() && text(&o).contains("environment overrides are refused"));
     assert_nothing_installed(&f);
 }
 

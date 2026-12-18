@@ -23,6 +23,8 @@ mod draw;
 mod guard;
 mod island;
 mod live;
+#[cfg(target_os = "macos")]
+mod mac_permissions;
 mod reset;
 mod trust;
 mod timeline;
@@ -105,6 +107,18 @@ fn save_settings(st: State<'_, AppState>, app: AppHandle, mut settings: Settings
     guard::check_http_url(&settings.relay_url, true)?;
     let old = st.rt.settings();
     settings.follow_speed_change(&old);
+    let sensitive_change = (old.always_ask && !settings.always_ask)
+        || (old.local_only && !settings.local_only)
+        || (!old.delegate_writes && settings.delegate_writes)
+        || (!old.remote_can_use_connectors && settings.remote_can_use_connectors)
+        || (!old.remote_enabled && settings.remote_enabled)
+        || (!old.relay_lan && settings.relay_lan)
+        || old.relay_url != settings.relay_url
+        || old.base_url != settings.base_url
+        || old.stt_base_url != settings.stt_base_url;
+    if sensitive_change && !mm_sys::native_confirm("Change security settings?", &format!("Confirm changes to Marsmelo's permissions or service destinations.\nModel: {}\nSpeech: {}\nRelay: {}", settings.base_url, settings.stt_base_url, settings.relay_url)) {
+        return Err("Settings change cancelled".into());
+    }
     st.rt.save_settings(&settings).map_err(aerr)?;
     let problems = if old.hotkey != settings.hotkey || old.push_to_talk_hotkey != settings.push_to_talk_hotkey || old.call_hotkey != settings.call_hotkey {
         reconcile_shortcuts(&app, &settings)
@@ -140,6 +154,7 @@ fn telegram_status(st: State<'_, AppState>) -> R<Value> {
 /// Save the bot token in the Keychain (never in settings). Empty removes it.
 #[tauri::command]
 async fn set_telegram_token(st: State<'_, AppState>, token: Option<String>) -> R<Value> {
+    if !tokio::task::spawn_blocking(|| mm_sys::native_confirm("Change Telegram bot token?", "Allow Marsmelo to change or remove the saved Telegram credential?")).await.unwrap_or(false) { return Err("Telegram token change cancelled".into()); }
     mm_telegram::api::set_keychain_token(token.as_deref()).map_err(aerr)?;
     let t = st.telegram()?;
     t.apply();
@@ -148,6 +163,7 @@ async fn set_telegram_token(st: State<'_, AppState>, token: Option<String>) -> R
 
 #[tauri::command]
 async fn set_telegram_enabled(st: State<'_, AppState>, enabled: bool) -> R<Value> {
+    if enabled && !tokio::task::spawn_blocking(|| mm_sys::native_confirm("Enable Telegram control?", "Allow authorized Telegram chats to send tasks to Marsmelo?")).await.unwrap_or(false) { return Err("Telegram control cancelled".into()); }
     let t = st.telegram()?;
     t.set_enabled(enabled).map_err(aerr)?;
     Ok(t.status())
@@ -163,22 +179,30 @@ fn remove_telegram_chat(st: State<'_, AppState>, id: i64) -> R<Value> {
 // ------------------------------------------------------------------ phone
 
 #[tauri::command]
-async fn remote_status(st: State<'_, AppState>) -> R<Value> {
+async fn remote_status(st: State<'_, AppState>, reveal: Option<bool>) -> R<Value> {
     let remote = st.remote()?.clone();
     let settings = st.rt.settings();
     // Read-only: settings are applied by the service's worker, never by a status poll.
-    Ok(json!(remote.status(&settings).await))
+    let reveal = reveal.unwrap_or(false);
+    if reveal && !tokio::task::spawn_blocking(|| mm_sys::native_confirm("Reveal phone pairing link?", "Anyone who has this link can control Marsmelo. Reveal the link and QR code in the app?")).await.unwrap_or(false) {
+        return Err("Pairing link disclosure cancelled".into());
+    }
+    let mut status = json!(remote.status(&settings).await);
+    if !reveal { status["pairing_link"] = Value::Null; status["qr_svg"] = Value::Null; }
+    Ok(status)
 }
 
 /// New room and secret: every phone paired so far stops working.
 #[tauri::command]
 async fn remote_reset_pairing(st: State<'_, AppState>) -> R<()> {
+    if !tokio::task::spawn_blocking(|| mm_sys::native_confirm("Reset phone pairing?", "Disconnect all paired phones and create a new pairing secret?")).await.unwrap_or(false) { return Err("Pairing reset cancelled".into()); }
     let remote = st.remote()?.clone();
     remote.reset_pairing(&st.rt.settings()).await.map_err(aerr)
 }
 
 #[tauri::command]
 fn set_api_key(st: State<'_, AppState>, key: Option<String>) -> R<bool> {
+    if !mm_sys::native_confirm("Change saved model key?", "Allow Marsmelo to change or remove the saved model credential?") { return Err("Key change cancelled".into()); }
     st.rt.set_api_key(key.as_deref()).map_err(aerr)?;
     Ok(st.rt.has_api_key())
 }
@@ -259,6 +283,7 @@ async fn connect_speed(st: State<'_, AppState>, key: Option<String>, base_url: S
 #[tauri::command]
 fn connect_save(st: State<'_, AppState>, app: AppHandle, key: Option<String>, openrouter: bool, provider_name: String, base_url: String, model: String) -> R<Value> {
     guard::check_http_url(&base_url, false)?;
+    if !mm_sys::native_confirm("Save model connection?", &format!("Use the model service at {base_url} and allow updating its saved credential?")) { return Err("Connection change cancelled".into()); }
     if let Some(k) = key.as_deref().map(str::trim).filter(|k| !k.is_empty()) {
         // The key belongs to the host it was just checked against.
         st.rt.set_api_key_for(Some(k), &base_url).map_err(aerr)?;
@@ -359,9 +384,20 @@ async fn open_privacy(pane: String) -> R<()> {
 fn open_privacy_blocking(pane: String) -> R<()> {
     // Ask first, so Marsmelo is registered and shows up in the list when the pane opens.
     match pane.as_str() {
-        "screen" => mm_core::desktop::request_screen_recording(),
-        // Microphone and Speech Recognition prompts come from the voice helper (voice_permissions).
-        "mic" | "speech" => {}
+        "screen" => {
+            #[cfg(target_os = "macos")]
+            mac_permissions::request_screen_recording();
+            #[cfg(not(target_os = "macos"))]
+            mm_core::desktop::request_screen_recording();
+        }
+        "mic" => {
+            #[cfg(target_os = "macos")]
+            mac_permissions::request_microphone();
+        }
+        "speech" => {
+            #[cfg(target_os = "macos")]
+            mac_permissions::request_speech();
+        }
         // Automation is asked per app the first time a bridge runs; nothing to request up front.
         "automation" => {}
         _ => mm_core::desktop::request_accessibility(),
@@ -1002,7 +1038,7 @@ fn hide_pill_ctl(app: &AppHandle) {
 fn spawn_run(app: AppHandle, rt: Arc<Runtime>, slot: mm_core::Reservation, task: String, chat_id: Option<i64>, schedule_id: Option<i64>) {
     let emit = emitter(&app, false);
     tauri::async_runtime::spawn(async move {
-        let res = rt.run_reserved(slot, &task, chat_id, emit.clone(), None).await;
+        let res = rt.run_reserved_from(mm_core::RunOrigin::Webview, slot, &task, chat_id, emit.clone(), None).await;
         if let Some(id) = schedule_id {
             let status = match &res {
                 Ok(o) => o.status.as_str().to_string(),
@@ -1196,6 +1232,10 @@ async fn connectors(st: State<'_, AppState>) -> R<Value> {
 async fn save_connector(st: State<'_, AppState>, connector: Connector) -> R<Value> {
     // What a connector may start is checked before anything is saved.
     guard::check_connector(&connector)?;
+    let message = mm_sys::redact::redact(&format!("Save connector {} and allow it to run this program?\n{}\nArguments: {:?}\nCredential names: {:?}", connector.name, connector.command, connector.args, connector.env.keys().collect::<Vec<_>>()));
+    if !tokio::task::spawn_blocking(move || mm_sys::native_confirm("Allow connector?", &message)).await.unwrap_or(false) {
+        return Err("Connector change cancelled".into());
+    }
     let c = st.rt.store.upsert_connector(&connector).map_err(aerr)?;
     if c.enabled {
         st.rt.connectors.restart(&c).await.map_err(aerr)?;

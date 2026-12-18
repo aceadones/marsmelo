@@ -321,6 +321,7 @@ pub fn chat_title(task: &str) -> String {
 pub enum RunOrigin {
     #[default]
     Local,
+    Webview,
     Scheduled,
     Phone,
     Telegram,
@@ -332,6 +333,7 @@ impl RunOrigin {
     pub fn as_str(self) -> &'static str {
         match self {
             RunOrigin::Local => "local",
+            RunOrigin::Webview => "webview",
             RunOrigin::Scheduled => "scheduled",
             RunOrigin::Phone => "phone",
             RunOrigin::Telegram => "telegram",
@@ -345,7 +347,7 @@ impl RunOrigin {
     /// Asked for by something other than the person at this Mac (a phone, a chat, or another
     /// agent): every risky step waits for a real click, never a countdown that runs out.
     pub fn needs_click(self) -> bool {
-        self.is_remote() || self == RunOrigin::Mcp
+        self.is_remote() || matches!(self, RunOrigin::Mcp | RunOrigin::Webview)
     }
 }
 
@@ -374,7 +376,7 @@ impl Drop for Reservation {
 pub struct Runtime {
     pub store: Store,
     // Declared after the store so the SQLite connection is dropped first.
-    _data_lock: Option<std::fs::File>,
+    _data_lock: Option<mm_sys::data_reset::DataLock>,
     pub data_dir: PathBuf,
     pub connectors: Connectors,
     agents_cache: tokio::sync::RwLock<Option<Vec<mm_agents::AgentInfo>>>,
@@ -400,22 +402,36 @@ pub fn default_data_dir() -> PathBuf {
 
 impl Runtime {
     pub fn open(data_dir: &Path) -> Result<Arc<Runtime>> {
+        Self::open_inner(data_dir, true)
+    }
+
+    /// Diagnostics do not migrate connector secrets or open the system credential store.
+    pub fn open_for_diagnostics(data_dir: &Path) -> Result<Arc<Runtime>> {
+        Self::open_inner(data_dir, false)
+    }
+
+    fn open_inner(data_dir: &Path, use_secrets: bool) -> Result<Arc<Runtime>> {
         if mm_sys::data_reset::has_pending(data_dir)? {
             bail!("Marsmelo has a pending reset. Open the desktop app to finish it.");
         }
         // Chats, step text and connector settings: for this user only.
         // Only a folder Marsmelo made, or one that already holds its database, is locked down: MARSMELO_DATA
         // may point anywhere, and a shared folder must keep its mode.
-        let ours = !data_dir.exists() || data_dir.join("marsmelo.db").exists();
+        mm_sys::data_reset::initialize_data_dir(data_dir)?;
+        let ours = data_dir.join(".marsmelo-data").is_file() || data_dir.join("marsmelo.db").exists();
         if ours {
             mm_sys::fsperm::private_dir(data_dir)?;
         } else {
             std::fs::create_dir_all(data_dir)?;
         }
         let data_lock = mm_sys::data_reset::lock_runtime(data_dir)?;
-        let store = Store::open_with_secrets(&data_dir.join("marsmelo.db"), Arc::new(keyguard::KeychainSecrets))?;
+        let db = data_dir.join("marsmelo.db");
+        let store = if use_secrets { Store::open_with_secrets(&db, Arc::new(keyguard::KeychainSecrets))? } else { Store::open(&db)? };
         if ours {
             let _ = mm_sys::fsperm::private_data_folder(data_dir);
+        }
+        if use_secrets && data_dir == default_data_dir() {
+            mm_sys::data_reset::enroll_legacy_default(data_dir, &mm_sys::data_reset::home()?, &data_lock)?;
         }
         // A run older than 2 hours with no end was cut off by a crash or kill.
         let _ = store.close_stale_runs(2 * 3600);
@@ -513,6 +529,13 @@ impl Runtime {
         }
     }
 
+    /// Key presence for diagnostics, with the system credential store opt-in only.
+    pub fn diagnostic_key_source(&self, check_saved_key: bool) -> Option<&'static str> {
+        if self.env_key.is_some() { Some("env") }
+        else if check_saved_key { self.api_key_source() }
+        else { None }
+    }
+
     /// Save (or forget) the key for the connection in use now. The key then goes only to that
     /// host (see [`keyguard`]); use [`Runtime::set_api_key_for`] to name another address.
     pub fn set_api_key(&self, key: Option<&str>) -> Result<()> {
@@ -586,7 +609,7 @@ impl Runtime {
     }
 
     pub async fn connector_status(&self) -> Vec<connectors::ConnectorStatus> {
-        let all = self.store.list_connectors().unwrap_or_default();
+        let all = self.store.list_connectors_redacted().unwrap_or_default();
         self.connectors.status(&all).await
     }
 
@@ -710,7 +733,7 @@ impl Runtime {
         if settings.instant_commands
             && let Some(plan) = self.plan_instant(task).await
         {
-            return self.run_instant(reservation, plan, task, chat_id, emit, settings).await;
+            return self.run_instant(reservation, plan, task, chat_id, emit, (settings, origin)).await;
         }
         let (brain, model) = self.brain(&settings);
         let desktop = self.desktop(&settings);
@@ -928,9 +951,14 @@ impl Runtime {
 
     /// Local AI usage plus Marsmelo's own spend and the OpenRouter balance.
     pub async fn usage(&self) -> serde_json::Value {
+        self.usage_with_saved_key(true).await
+    }
+
+    pub async fn usage_with_saved_key(&self, check_saved_key: bool) -> serde_json::Value {
         let home = std::env::var("HOME").map(PathBuf::from).unwrap_or_default();
         let local = tokio::task::spawn_blocking(move || mm_usage::collect_local(&home)).await.unwrap_or_default();
-        let credits = match self.api_key_for("openrouter.ai") {
+        let key = if check_saved_key { self.api_key_for("openrouter.ai") } else { self.env_key.clone() };
+        let credits = match key {
             Some(k) => mm_usage::openrouter_credits(&k).await.ok(),
             None => None,
         };

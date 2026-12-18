@@ -554,52 +554,20 @@ pub fn call_pill_reset(app: AppHandle) {
 
 // ------------------------------------------------------------------ permissions
 
-/// Precise microphone and speech-recognition state from the sidecar:
-/// {mic, speech} each notDetermined | denied | restricted | authorized.
-/// With `request`, the system prompts are triggered first (so Marsmelo shows in the Privacy lists).
+/// Request or check the responsible application's native microphone permissions on macOS.
 #[tauri::command]
 pub async fn voice_permissions(request: Option<bool>) -> Value {
-    tauri::async_runtime::spawn_blocking(move || permissions_blocking(request.unwrap_or(false)))
-        .await
-        .unwrap_or_else(|e| json!({"mic": "unknown", "speech": "unknown", "error": err(e)}))
-}
-
-fn permissions_blocking(request: bool) -> Value {
-    let unknown = |m: String| json!({"mic": "unknown", "speech": "unknown", "error": m});
-    let path = match sidecar_path() {
-        Ok(p) => p,
-        Err(e) => return unknown(e),
-    };
-    let mut cmd = Command::new(path);
-    cmd.arg(if request { "--request-permissions" } else { "--permissions" });
-    let Ok(mut child) = cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn() else {
-        return unknown("Could not start the voice helper.".into());
-    };
-    let out = child.stdout.take();
-    // A prompt can wait for the person; do not wait forever.
-    let waiter = {
-        let id = child.id();
-        std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_secs(if request { 90 } else { 8 }));
-            #[cfg(windows)]
-            let _ = Command::new("taskkill").args(["/PID", &id.to_string(), "/F"]).status();
-            #[cfg(not(windows))]
-            let _ = Command::new("kill").arg(id.to_string()).status();
-        })
-    };
-    let mut res = unknown("The voice helper did not answer.".into());
-    if let Some(o) = out {
-        for line in BufReader::new(o).lines().map_while(Result::ok) {
-            if let Ok(v) = serde_json::from_str::<Value>(&line)
-                && v["type"] == "permissions"
-            {
-                res = json!({"mic": v["mic"], "speech": v["speech"]});
-            }
-        }
+    #[cfg(target_os = "macos")]
+    {
+        tauri::async_runtime::spawn_blocking(move || super::mac_permissions::voice_permissions(request.unwrap_or(false)))
+            .await
+            .unwrap_or_else(|e| json!({"mic": "unknown", "speech": "unknown", "error": err(e)}))
     }
-    let _ = child.wait();
-    drop(waiter);
-    res
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = request;
+        json!({"mic": "unsupported", "speech": "unsupported"})
+    }
 }
 
 #[cfg(test)]

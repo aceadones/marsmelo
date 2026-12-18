@@ -586,8 +586,8 @@ async function pSettings(){
     ${row('Run the relay in Marsmelo','Turn off to use a relay you host yourself.',sw('relay_embedded',s.relay_embedded))}
     ${s.relay_embedded?row('Let phones on my Wi-Fi connect','Off: the relay stays on this Mac only. On: everyone on your Wi-Fi can reach it over plain http (not https) and could change the phone page while it loads to steal your pairing. Turn on only on a network you trust, like home. An https tunnel is safer.',sw('relay_lan',!!s.relay_lan)):''}
     ${row('Let remote tasks use connectors','Off by default. On lets text from your phone or Telegram reach your connected services. Coding agents stay off for remote tasks either way.',sw('remote_can_use_connectors',!!s.remote_can_use_connectors))}
-    <div class="row col" style="align-items:center;text-align:center"><div class="qr" id="rm-qr" hidden></div><div class="hint" style="color:var(--text-3);font-size:12.5px">Scan with your phone’s camera.</div>
-      <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:center"><button class="btn sm" data-act="rm-copy">Copy link</button><button class="btn sm danger" data-act="rm-reset">New pairing (disconnects phones)</button></div></div>
+    <div class="row col" style="align-items:center;text-align:center"><div class="qr" id="rm-qr" hidden></div><div class="hint" style="color:var(--text-3);font-size:12.5px">Reveal the pairing code, then scan with your phone’s camera.</div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:center"><button class="btn sm" data-act="rm-reveal">Reveal pairing code</button><button class="btn sm" data-act="rm-copy">Copy link</button><button class="btn sm danger" data-act="rm-reset">New pairing (disconnects phones)</button></div></div>
     <div class="row"><div class="lbl"><small>Away from home Wi-Fi? Use a Cloudflare Tunnel (<span class="mono">cloudflared tunnel --url http://127.0.0.1:8787</span>) or Tailscale, then paste its https address as the relay.</small></div></div>`:''}
   </div>
   <h2>Telegram</h2><div class="card rows" id="tg">${tgHtml(S.tg)}</div>
@@ -596,18 +596,17 @@ async function pSettings(){
   <h2>Permissions</h2><div class="card rows" id="perms">
     ${perm(p.accessibility,'Accessibility','Lets Marsmelo click and type for you.','accessibility')}
     ${perm(p.screen_recording,'Screen Recording','Lets Marsmelo see what is on screen. After switching it on, quit and reopen Marsmelo.','screen')}
-    ${vperm('mic','Microphone','Lets Marsmelo hear you. Speech is turned into text on this Mac.')}
-    ${vperm('speech','Speech Recognition','Turns what you say into text, on this Mac.')}
+    ${MMPerm.dictationSupported?vperm('mic','Microphone','Lets Marsmelo hear you. Speech is turned into text on this Mac.')+vperm('speech','Speech Recognition','Turns what you say into text, on this Mac.'):''}
     ${row('Automation','Lets Marsmelo use Mail, Notes, Calendar, Music, Finder and other apps directly, without clicking. macOS asks the first time; switch each app on here. If it is off, Marsmelo falls back to clicking.',`<button class="btn sm" data-act="perm-open" data-pane="automation">Open Settings</button>`)}
     ${row('Switched on but still says Needed?','This happens after an update. Reset Marsmelo’s permissions, press Grant, switch both on, then restart Marsmelo.',`<button class="btn sm" data-act="perm-reset">Reset permissions</button>`)}</div>
   <h2>Shortcut</h2><div class="card rows">${row('Command bar','Open the command bar from anywhere.',`<input class="input mono" data-s="hotkey" value="${esc(s.hotkey)}" style="width:150px">`)}</div>
   <h2>Voice</h2><div class="card rows">
-    ${row('Call shortcut','Press to start or end a hands-free call. Leave empty to turn it off.',`<input class="input mono" data-s="call_hotkey" value="${esc(s.call_hotkey||'')}" placeholder="Alt+Shift+C" style="width:150px">`)}
+    ${MMPerm.dictationSupported?`${row('Call shortcut','Press to start or end a hands-free call. Leave empty to turn it off.',`<input class="input mono" data-s="call_hotkey" value="${esc(s.call_hotkey||'')}" placeholder="Alt+Shift+C" style="width:150px">`)}
     ${row('Talk back during calls','Speak replies while on a call, even if “Speak replies” below is off.',sw('call_speak_replies',s.call_speak_replies!==false))}
     ${row('Send when I stop talking','Start the task as soon as push-to-talk finishes. Off means the words wait in the box for you.',sw('voice_auto_send',s.voice_auto_send!==false))}
     ${sttRows(s)}
     ${row('Language','Speech language, like en-US or de-DE. Leave empty to use your Mac’s language.',`<input class="input mono" data-s="voice_locale" value="${esc(s.voice_locale||'')}" placeholder="System language" style="width:150px">`)}
-    ${row('Push-to-talk shortcut','Hold to talk, let go to finish. Leave empty to turn it off.',`<input class="input mono" data-s="push_to_talk_hotkey" value="${esc(s.push_to_talk_hotkey||'')}" placeholder="Alt+Shift+Space" style="width:150px">`)}
+    ${row('Push-to-talk shortcut','Hold to talk, let go to finish. Leave empty to turn it off.',`<input class="input mono" data-s="push_to_talk_hotkey" value="${esc(s.push_to_talk_hotkey||'')}" placeholder="Alt+Shift+Space" style="width:150px">`)}`:row('Voice input','Dictation and hands-free calls are not available on Windows yet. Use typed commands.', '')}
     ${row('Speak replies','Short spoken answers with your Mac’s own voice. Nothing leaves your Mac. Esc or the talk shortcut silences it.',seg('speak_replies',[['off','Off'],['when_asked','When I use voice'],['always','Always']],s.speak_replies||'when_asked'))}
     ${row('Voice','Any voice installed on this Mac.',`<div style="display:flex;gap:8px"><select class="input" id="voice-sel" data-s="speech_voice" style="width:200px"><option value="">System default</option>${s.speech_voice?`<option value="${esc(s.speech_voice)}" selected>${esc(s.speech_voice)}</option>`:''}</select><button class="btn sm" data-act="speak-test">Try it</button></div>`)}
     ${row('Speaking speed','','<div style="display:flex;gap:10px;align-items:center"><input class="range" type="range" min="0.6" max="1.6" step="0.1" data-s="speech_rate" data-num="1" value="'+(s.speech_rate||1)+'"><b id="sr-v" style="width:36px">'+Number(s.speech_rate||1).toFixed(1)+'×</b></div>')}
@@ -629,6 +628,7 @@ function tgHtml(t){
 }
 function paintTg(t){S.tg=t;const b=$('#tg');if(b&&!document.activeElement.matches('#tg input'))b.innerHTML=tgHtml(t);}
 function paintPhone(rm){
+  if(rm&&!rm.pairing_link&&S.rm&&S.rm.pairing_link){rm={...rm,pairing_link:S.rm.pairing_link,qr_svg:S.rm.qr_svg};}
   S.rm=rm;if(!rm||!S.settings.remote_enabled)return;
   const d=$('#rm-dot'),t=$('#rm-txt');
   if(d&&t){
@@ -725,7 +725,7 @@ document.addEventListener('click',async e=>{
     case 'speak-test':inv('speak_test',{voice:S.settings.speech_voice||'',rate:Number(S.settings.speech_rate)||1});break;
     case 'mic':inv('speak_stop');if(V.active)V.toggle();else MMPerm.gate().then(ok=>{if(ok)V.toggle();});break;
     case 'call':MMCall.toggle();break;
-    case 'perm-voice':{await MMPerm.gate();await MMPerm.refresh(true);const st=MMPerm.state;const miss=st.mic!=='authorized'?'mic':st.speech!=='authorized'?'speech':null;if(miss){await inv('open_privacy',{pane:miss});toast(miss==='mic'?'Switch Marsmelo on under Microphone, then restart it.':'Switch Marsmelo on under Speech Recognition, then restart it.');}S.page==='settings'&&renderMain();break;}
+    case 'perm-voice':{if(!MMPerm.dictationSupported)break;await MMPerm.gate();await MMPerm.refresh(true);const st=MMPerm.state;const miss=st.mic!=='authorized'?'mic':st.speech!=='authorized'?'speech':null;if(miss){await inv('open_privacy',{pane:miss});toast(miss==='mic'?'Switch Marsmelo on under Microphone, then restart it.':'Switch Marsmelo on under Speech Recognition, then restart it.');}S.page==='settings'&&renderMain();break;}
     case 'perm-voice-check':await MMPerm.refresh(false);S.page==='settings'&&renderMain();break;
     case 'stop':inv('control',{c:{type:'stop'}});break;
     case 'chip':{const t=$('#cin');if(t){t.value=el.dataset.t;autogrow();updateSend();t.focus();}break;}
@@ -784,9 +784,10 @@ document.addEventListener('click',async e=>{
       const args=$('#cc-args').value.trim().split(/\s+/).filter(Boolean),env={};
       $('#cc-env').value.split('\n').forEach(l=>{const i=l.indexOf('=');if(i>0)env[l.slice(0,i).trim()]=l.slice(i+1).trim();});
       const r=await inv('save_connector',{connector:{id:0,name,kind:'mcp-stdio',command,args,env,enabled:true,created_at:0}});if(r!==ERR){toast('Connector added');renderMain();}break;}
+    case 'rm-reveal':{const r=await inv('remote_status',{reveal:true});if(r!==ERR)paintPhone(r);break;}
     case 'rm-copy':{const l=S.rm&&S.rm.pairing_link;if(!l){toast('No link yet','err');break;}
       try{await navigator.clipboard.writeText(l);toast('Link copied');}catch(_){const t=document.createElement('textarea');t.value=l;document.body.appendChild(t);t.select();document.execCommand('copy');t.remove();toast('Link copied');}break;}
-    case 'rm-reset':{
+    case 'rm-reset':{S.rm=null;
       if(el.dataset.arm!=='1'){el.dataset.arm='1';setTimeout(()=>{el.dataset.arm='';},2600);toast('Click again to disconnect all phones and make a new code');break;}
       const r=await inv('remote_reset_pairing');if(r!==ERR){toast('New pairing ready');renderMain();}break;}
     case 'reveal-data':{await inv('reveal_data_dir');break;}

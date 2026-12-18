@@ -1,9 +1,10 @@
 #!/bin/sh
 # Marsmelo installer.
 #
-#   curl -fsSL https://github.com/aceadones/marsmelo/releases/latest/download/install.sh | sh
-#   curl -fsSL <url>/install.sh | sh -s -- --version v0.2.0
-#   curl -fsSL <url>/install.sh | sh -s -- --channel beta     # the newest prerelease (or newer stable)
+#   curl -fsSL https://raw.githubusercontent.com/aceadones/marsmelo/main/scripts/install.sh -o install.sh
+#   sh install.sh
+#   sh install.sh --version v0.2.0
+#   sh install.sh --channel beta     # the newest prerelease (or newer stable)
 #
 # No sudo. Downloads the latest GitHub release, checks the signature on SHA256SUMS and then the
 # SHA-256 of each file, installs the app to /Applications (or ~/Applications when that is not
@@ -41,8 +42,6 @@
 #   MARSMELO_BIN_DIR       where the command goes          (default ~/.local/bin)
 #   MARSMELO_NO_OPEN=1     do not open the app after installation
 #   MARSMELO_NO_TTY=1      never ask on the terminal (answers "no" unless --yes)
-#   MARSMELO_RELEASE_PUBKEY  use this OpenSSH public key line instead of RELEASE_PUBKEY (tests only;
-#                          the script says so out loud when it is set)
 #
 # The whole script is inside main(), called on the last line, so a download that is cut short
 # never runs half of it.
@@ -57,9 +56,10 @@ APP_NAME="Marsmelo.app"
 CERT_NAME="Marsmelo Local"
 
 # The public key every release is signed with. PLACEHOLDER: the owner replaces this line with the
-# one printed by scripts/release-keygen.sh before the first release (docs/RELEASING.md). While it
+# one printed by scripts/signing-keygen.sh before the first release (docs/RELEASING.md). While it
 # is a placeholder this script refuses to install, because it cannot tell a real release from a fake.
 RELEASE_PUBKEY="ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKbhtvmHQMehV5eux1K0hapfZdxdQrfGS9xoLB+ad1S+"
+RELEASE_FINGERPRINT="SHA256:TFrtZ87Qd9zqXIckrxe2QD8PpKIbaDS2YILsbERzTYw"
 
 say() { printf '\n==> %s\n' "$*"; }
 note() { printf '    %s\n' "$*"; }
@@ -70,7 +70,7 @@ die() {
 
 usage() {
   cat <<'HELP'
-Marsmelo installer: curl -fsSL <url>/install.sh | sh -s -- [options]
+Marsmelo installer: sh install.sh [options]
 
   --version vX.Y.Z   install that release instead of the latest
   --channel beta     install the newest release by version, prereleases included
@@ -212,10 +212,7 @@ verify() {
 # against RELEASE_PUBKEY. The tool and the key are not part of the download. Fails closed.
 verify_signature() {
   pub="$RELEASE_PUBKEY"
-  if [ -n "${MARSMELO_RELEASE_PUBKEY:-}" ]; then
-    pub="$MARSMELO_RELEASE_PUBKEY"
-    note "WARNING: using the signing key from MARSMELO_RELEASE_PUBKEY, not the one built into this script."
-  fi
+  [ -z "${MARSMELO_RELEASE_PUBKEY:-}" ] || die "The release signing key is pinned; environment overrides are refused."
   case "$pub" in
     *REPLACE_WITH_RELEASE_PUBLIC_KEY*) die "This installer has no release signing key set, so it cannot tell a real release from a fake one. Nothing was installed. (The project owner must set RELEASE_PUBKEY; see docs/RELEASING.md.)" ;;
   esac
@@ -224,13 +221,14 @@ verify_signature() {
   printf '%s\n' "$pub" >"$TMP/release.pub"
   printf 'marsmelo-release namespaces="marsmelo-release" %s\n' "$pub" >"$TMP/allowed_signers"
   fp="$("$SSHK" -l -f "$TMP/release.pub" 2>/dev/null | awk '{print $2}')" || fp=""
-  [ -n "$fp" ] || die "The release signing key in this installer is not a valid OpenSSH public key."
+  [ "$fp" = "$RELEASE_FINGERPRINT" ] || die "Release key fingerprint mismatch. Nothing was installed."
+  note "Pinned release key: $RELEASE_FINGERPRINT"
   if ! "$SSHK" -Y verify -f "$TMP/allowed_signers" -I marsmelo-release -n marsmelo-release -s "$2" <"$1" >"$TMP/sig.out" 2>&1; then
     note "$(cat "$TMP/sig.out")"
     die "The signature on SHA256SUMS is not valid for the Marsmelo release key. The download was discarded and nothing was installed."
   fi
   note "Signature ok: SHA256SUMS is signed by the release key $fp"
-  note "Compare that fingerprint with the one published on the project page if this is your first install."
+  note "Verified against the pinned fingerprint published in the Marsmelo README."
 }
 
 choose_app_dir() {

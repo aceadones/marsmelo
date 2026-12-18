@@ -60,11 +60,13 @@ impl Runtime {
         task: &str,
         chat_id: Option<i64>,
         emit: Emit,
-        settings: Settings,
+        context: (Settings, crate::RunOrigin),
     ) -> Result<Outcome> {
+        let (settings, origin) = context;
         let desktop = self.desktop(&settings);
         let inbox = reservation.inbox.clone();
         let run_id = self.store.start_run(chat_id, task, "instant", "instant")?;
+        self.store.set_run_origin(run_id, origin.as_str())?;
         if let Some(a) = self.active.lock().unwrap().as_mut() {
             a.run_id = run_id;
             a.chat_id = chat_id;
@@ -92,103 +94,105 @@ impl Runtime {
         let mut status = RunStatus::Done;
         let mut summary = plan.reply.clone();
 
-        // One confirm for the whole plan, through the same rules as the agent's own actions.
-        let reason = plan.risk.clone().or_else(|| {
-            plan.actions.iter().find_map(|a| {
-                let (tool, args) = a.tool();
-                tools::risk(tool, &args, None)
-            })
-        });
-        let mut approved = true;
-        let confirmed = reason.is_some();
-        if let Some(reason) = reason {
-            let secs = settings.confirm_seconds.max(1);
-            emit(step(1, &plan.actions[0], StepStatus::Running, None));
-            let action = crate::pill::confirm_action(&reason);
-            inbox.expect(1);
-            emit(Event::Confirm { id: 1, reason, seconds: secs, needs_click: settings.always_ask, action });
-            approved = inbox.countdown(1, secs, settings.always_ask).await;
-            emit(Event::ConfirmResolved { id: 1, approved });
-            if !approved {
-                emit(step(1, &plan.actions[0], StepStatus::Cancelled, Some("cancelled by you".into())));
+        let n = plan.actions.len();
+        for (i, action) in plan.actions.iter().enumerate() {
+            let index = i as u32 + 1;
+            if inbox.stopped() {
+                emit(step(index, action, StepStatus::Cancelled, None));
                 status = RunStatus::Stopped;
-                summary = "Cancelled.".into();
+                summary = "Stopped.".into();
+                break;
             }
-        }
-
-        if approved {
-            let n = plan.actions.len();
-            let rules = self.app_rules();
-            let mut ok_keys: std::collections::HashSet<String> = Default::default();
-            for (i, action) in plan.actions.iter().enumerate() {
-                let index = i as u32 + 1;
-                if inbox.stopped() {
-                    emit(step(index, action, StepStatus::Cancelled, None));
-                    status = RunStatus::Stopped;
-                    summary = "Stopped.".into();
+            let (tool, args) = action.tool();
+            let gated = crate::rules::gate_seen(&desktop, self.app_rules(), tool, &args, None).await;
+            let gate_reason = match &gated.verdict {
+                crate::rules::Verdict::Allow => None,
+                crate::rules::Verdict::Block { reason, code } => {
+                    emit(Event::Blocked { code: (*code).into(), reason: reason.clone() });
+                    emit(step(index, action, StepStatus::Failed, Some(reason.clone())));
+                    status = RunStatus::Failed;
+                    summary = reason.clone();
                     break;
                 }
-                // The same gate as the agent's own steps, checked just before each action
-                // (so "open Terminal, then type" is judged against Terminal, not what was in front).
-                let (gate_tool, gate_args) = action.tool();
-                match crate::rules::gate(&desktop, rules.clone(), gate_tool, &gate_args, None).await {
-                    crate::rules::Verdict::Allow => {}
-                    crate::rules::Verdict::Block { reason, code } => {
-                        emit(Event::Blocked { code: code.into(), reason: reason.clone() });
-                        emit(step(index, action, StepStatus::Failed, Some(reason.clone())));
-                        status = RunStatus::Failed;
-                        summary = reason;
-                        break;
-                    }
-                    crate::rules::Verdict::Ask { reason, key, once } => {
-                        if once || !ok_keys.contains(&key) {
-                            let secs = settings.confirm_seconds.max(1);
-                            let cid = 100 + index;
-                            emit(Event::Confirm { id: cid, reason: if once { reason } else { format!("{reason}. Allow this?") }, seconds: secs, needs_click: settings.always_ask, action: "Going ahead".into() });
-                            let go = inbox.countdown(cid, secs, settings.always_ask).await;
-                            emit(Event::ConfirmResolved { id: cid, approved: go });
-                            if !go {
-                                emit(step(index, action, StepStatus::Cancelled, Some("cancelled by you".into())));
-                                status = RunStatus::Stopped;
-                                summary = "Cancelled.".into();
-                                break;
-                            }
-                            if !once {
-                                ok_keys.insert(key);
-                            }
-                        }
-                    }
-                }
-                if !(i == 0 && confirmed) {
-                    emit(step(index, action, StepStatus::Running, None));
-                }
-                // Drawings are the overlay's business, not the desktop's.
-                if let Action::System { op } = action
-                    && let Some(ev) = crate::draw::instant_event(op)
-                {
-                    emit(ev);
-                    done += 1;
-                    emit(step(index, action, StepStatus::Ok, None));
+                crate::rules::Verdict::Ask { reason, .. } => Some(reason.clone()),
+            };
+            let risk = plan.risk.clone().or_else(|| tools::risk(tool, &args, None)).or_else(|| match action {
+                Action::System { op } if op == "empty_recycle_bin" => Some("This empties the Recycle Bin".into()),
+                Action::Key { combo } if matches!(combo.as_str(), "delete" | "shift+delete") => Some("This shortcut deletes".into()),
+                _ => None,
+            }).or(gate_reason);
+            match crate::away::decide(settings.away, origin, tool, risk.as_deref(), &args) {
+                crate::away::Decision::Run => {},
+                crate::away::Decision::Skip { reason } => {
+                    emit(step(index, action, StepStatus::Skipped, Some(reason)));
                     continue;
                 }
-                let d = desktop.clone();
-                let a = action.clone();
-                let res = tokio::task::spawn_blocking(move || run_action(&*d, &a)).await.map_err(|e| anyhow!("{e}")).and_then(|r| r);
-                match res {
-                    Ok(()) => {
-                        done += 1;
-                        emit(step(index, action, StepStatus::Ok, None));
-                        // Give a freshly opened app a moment to come to the front.
-                        if i + 1 < n && matches!(action, Action::OpenApp { .. } | Action::OpenUrl { .. }) && desktop.kind() == "mac" {
-                            tokio::time::sleep(std::time::Duration::from_millis(450)).await;
-                        }
+                crate::away::Decision::Queue { question, reason } => {
+                    self.store.add_pending_question(Some(run_id), &question, &reason)?;
+                    emit(Event::Queued { question, reason: reason.clone() });
+                    emit(step(index, action, StepStatus::Skipped, Some(reason.clone())));
+                    status = RunStatus::Stopped;
+                    summary = reason;
+                    break;
+                }
+            }
+            emit(step(index, action, StepStatus::Running, None));
+            if let Some(reason) = risk {
+                let secs = settings.confirm_seconds.max(1);
+                let needs_click = settings.always_ask || origin.needs_click();
+                let approved = if origin.needs_click() && desktop.kind() != "practice" {
+                    // The webview and remote callers cannot simulate this OS dialog's answer.
+                    let message = format!("{} request: {}\n{}", origin.as_str(), action.describe(), reason);
+                    tokio::task::spawn_blocking(move || mm_sys::native_confirm("Approve Marsmelo action?", &message)).await.unwrap_or(false)
+                } else {
+                    inbox.expect(index);
+                    let verb = crate::pill::confirm_action(&reason);
+                    emit(Event::Confirm { id: index, reason, seconds: secs, needs_click, action: verb });
+                    let approved = inbox.countdown(index, secs, needs_click).await;
+                    emit(Event::ConfirmResolved { id: index, approved });
+                    approved
+                };
+                if !approved || inbox.stopped() {
+                    emit(step(index, action, StepStatus::Cancelled, Some("cancelled by you".into())));
+                    status = RunStatus::Stopped;
+                    summary = "Cancelled.".into();
+                    break;
+                }
+                let again = crate::rules::gate_seen(&desktop, self.app_rules(), tool, &args, None).await;
+                if again.seen != gated.seen || again.verdict != gated.verdict {
+                    let reason = "The target or rules changed while you were deciding.".to_string();
+                    emit(step(index, action, StepStatus::Cancelled, Some(reason.clone())));
+                    status = RunStatus::Stopped;
+                    summary = reason;
+                    break;
+                }
+            }
+            // Drawings are the overlay's business, not the desktop's.
+            if let Action::System { op } = action
+                && let Some(ev) = crate::draw::instant_event(op)
+            {
+                emit(ev);
+                done += 1;
+                emit(step(index, action, StepStatus::Ok, None));
+                continue;
+            }
+            let d = desktop.clone();
+            let a = action.clone();
+            let res = tokio::task::spawn_blocking(move || run_action(&*d, &a)).await.map_err(|e| anyhow!("{e}")).and_then(|r| r);
+            match res {
+                Ok(()) => {
+                    done += 1;
+                    emit(step(index, action, StepStatus::Ok, None));
+                    // Give a freshly opened app a moment to come to the front.
+                    if i + 1 < n && matches!(action, Action::OpenApp { .. } | Action::OpenUrl { .. }) && desktop.kind() == "mac" {
+                        tokio::time::sleep(std::time::Duration::from_millis(450)).await;
                     }
-                    Err(e) => {
-                        emit(step(index, action, StepStatus::Failed, Some(format!("{e:#}"))));
-                        status = RunStatus::Failed;
-                        summary = format!("That did not work: {e:#}");
-                        break;
-                    }
+                }
+                Err(e) => {
+                    emit(step(index, action, StepStatus::Failed, Some(format!("{e:#}"))));
+                    status = RunStatus::Failed;
+                    summary = format!("That did not work: {e:#}");
+                    break;
                 }
             }
         }

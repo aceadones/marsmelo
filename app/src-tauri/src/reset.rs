@@ -33,7 +33,14 @@ pub fn before_store(data: &Path) -> anyhow::Result<()> {
         return Ok(());
     }
     let home = data_reset::home()?;
-    data_reset::finish_pending(data, &home, secrets::wipe_all, || {
+    use std::io::Read;
+    let mut nonce = String::new();
+    if std::env::args_os().any(|arg| arg == "--reset-successor") {
+        std::io::stdin().take(65).read_to_string(&mut nonce)?;
+    } else {
+        return data_reset::discard_pending(data, &home, |path| mm_sys::native_confirm("Discard interrupted reset?", &format!("A reset marker was found in {} without a live reset authorization. Discard the marker and open Marsmelo?", path.display())));
+    }
+    data_reset::finish_pending(data, &home, &nonce, |path| mm_sys::native_confirm("Delete all Marsmelo data?", &format!("Permanently delete saved keys, tokens, webview storage and data in {}?", path.display())), secrets::wipe_all, || {
         data_reset::wipe_webview(&home)
     })?;
     Ok(())
@@ -41,7 +48,7 @@ pub fn before_store(data: &Path) -> anyhow::Result<()> {
 
 pub fn report_startup_error(error: anyhow::Error) {
     let message = format!(
-        "Marsmelo could not finish the reset. Open Marsmelo again to retry.\n{}",
+        "Marsmelo could not finish the reset. Reopen Marsmelo to discard an interrupted reset safely.\n{}",
         aerr(error)
     );
     eprintln!("{message}");
@@ -56,29 +63,32 @@ pub fn report_startup_error(error: anyhow::Error) {
 #[tauri::command]
 pub async fn reset_everything(confirm: String, app: AppHandle, st: State<'_, AppState>) -> R<()> {
     let home = data_reset::home().map_err(aerr)?;
-    let marker = data_reset::prepare(&confirm, &st.rt.data_dir, &home).map_err(aerr)?;
-    // LaunchServices can discard environment overrides. Relaunch directly for a
-    // custom data directory, retaining MARSMELO_DATA and the current directory.
-    let custom = std::env::var_os("MARSMELO_DATA").is_some();
-    if custom {
-        let child = std::env::current_exe().and_then(|exe| {
-            std::process::Command::new(exe)
-                .args(std::env::args_os().skip(1))
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .spawn()
-        });
-        if let Err(e) = child {
-            drop(marker);
-            std::fs::remove_file(st.rt.data_dir.join("reset.pending")).map_err(crate::err)?;
-            return Err(crate::err(e));
-        }
+    if !confirm.trim().eq_ignore_ascii_case("delete") { return Err("Type delete to confirm".into()); }
+    let data = data_reset::checked_data_dir(&st.rt.data_dir, &home).map_err(aerr)?;
+    let identity = data_reset::data_identity(&data).map_err(aerr)?;
+    let message = format!("Restart Marsmelo and permanently delete saved data in {} and saved keys?", data.display());
+    if !tokio::task::spawn_blocking(move || mm_sys::native_confirm("Reset Marsmelo?", &message)).await.unwrap_or(false) {
+        return Err("Reset cancelled".into());
     }
-    // Keep the marker locked until process exit, not merely until this command returns.
-    PENDING
-        .set(marker)
-        .map_err(|_| "A reset is already pending".to_string())?;
+    if data_reset::checked_data_dir(&st.rt.data_dir, &home).map_err(aerr)? != data || data_reset::data_identity(&data).map_err(aerr)? != identity {
+        return Err("Data directory changed during confirmation".into());
+    }
+    let intent = data_reset::prepare(&confirm, &st.rt.data_dir, &home).map_err(aerr)?;
+    // The successor receives the ephemeral nonce; the marker alone cannot authorize it.
+    let child = std::env::current_exe().and_then(|exe| {
+        use std::io::Write;
+        let mut child = std::process::Command::new(exe)
+            .args(std::env::args_os().skip(1).filter(|arg| arg != "--reset-successor"))
+            .arg("--reset-successor")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()?;
+        child.stdin.take().ok_or_else(|| std::io::Error::other("Reset successor pipe unavailable"))?.write_all(intent.nonce.as_bytes())?;
+        Ok(child)
+    });
+    if let Err(e) = child { return Err(crate::err(e)); }
+    PENDING.set(intent.marker).map_err(|_| "A reset is already pending".to_string())?;
 
     st.rt.control(mm_core::events::Control::Stop);
     st.rt.watch_stop_all();
@@ -104,11 +114,7 @@ pub async fn reset_everything(confirm: String, app: AppHandle, st: State<'_, App
     // Return to the UI so it can display the confirmation before the process exits.
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(Duration::from_millis(950)).await;
-        if custom {
-            app.exit(0);
-        } else {
-            app.request_restart();
-        }
+        app.exit(0);
     });
     Ok(())
 }

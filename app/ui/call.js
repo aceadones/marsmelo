@@ -10,6 +10,8 @@ const ICON='<svg class="i" viewBox="0 0 16 16"><path d="M2.5 6.5v3M5.25 4v8M8 2.
 /* ---------------- permissions ---------------- */
 const P={mic:'unknown',speech:'unknown',asked:false,role:'main'};
 const NAMES={mic:'Microphone',speech:'Speech Recognition'};
+const dictationSupported=!window.MMPlat?.win;
+const windowsMicHelp='Open Settings → Privacy & Security → Microphone and turn on Let desktop apps access your microphone.';
 const bad=k=>P[k]==='denied'||P[k]==='restricted';
 const problems=()=>['mic','speech'].filter(bad);
 const allOk=()=>P.mic==='authorized'&&P.speech==='authorized';
@@ -19,6 +21,7 @@ const markSeen=()=>{try{localStorage.setItem('mm-voice-explained','1');}catch(e)
 function bannerHTML(){
   const ps=problems();
   if(!ps.length)return '';
+  if(!dictationSupported)return P.mic==='denied'?`<div class="permb" role="alert"><div class="pb-t">${windowsMicHelp}</div><div class="pb-a"><button class="btn sm" data-pm="open" data-pane="mic">Open microphone settings</button></div></div>`:'';
   const text=ps.map(k=>`<div class="pb-t"><b>${NAMES[k]} is off for Marsmelo.</b> ${P[k]==='restricted'?`This Mac restricts ${NAMES[k]} (a profile or Screen Time rule), so ask whoever manages it.`:`Open System Settings → Privacy &amp; Security → ${NAMES[k]} and switch Marsmelo on, then restart Marsmelo.`}</div>`).join('');
   const btns=ps.filter(k=>P[k]==='denied').map(k=>`<button class="btn sm" data-pm="open" data-pane="${k}">Open ${NAMES[k]} settings</button>`).join('')+`<button class="btn sm" data-pm="check">Check again</button>`;
   return `<div class="permb" role="alert">${text}<div class="pb-a">${btns}</div></div>`;
@@ -32,6 +35,7 @@ function paintPerm(){
   $$('[data-slot=perm]').forEach(el=>{if(el.innerHTML!==html)el.innerHTML=html;el.hidden=!html;});
 }
 async function refresh(request){
+  if(!dictationSupported)return P;
   try{
     const r=await invoke('voice_permissions',{request:!!request});
     if(r&&r.mic){P.mic=r.mic;P.speech=r.speech;}
@@ -56,6 +60,7 @@ function closeExplainer(ok){
 }
 /* Call before any voice use. Resolves true when the microphone and speech recognition may be used. */
 async function gate(){
+  if(!dictationSupported){say('Dictation and hands-free calls are not available on Windows yet. Type your task instead.','err');return false;}
   await refresh(false);
   if(allOk())return true;
   if(problems().length)return false;                       // banner already shows what to do
@@ -83,7 +88,7 @@ document.addEventListener('click',async e=>{
     case 'later':closeExplainer(false);break;
   }
 });
-window.MMPerm={state:P,refresh,gate,fromError,paint:paintPerm,
+window.MMPerm={state:P,dictationSupported,refresh,gate,fromError,paint:paintPerm,
   ok:allOk,get problems(){return problems();},
   setRole:r=>{P.role=r;}};
 
@@ -198,15 +203,15 @@ async function startLive(){
   const s=await refreshLive();
   if(!s||!s.available){say((s&&s.reason)||'Add a Gemini or OpenAI key in Settings to use Live.','err');return false;}
   await refresh(false);
-  if(P.mic==='denied'||P.mic==='restricted'){
+  if(dictationSupported&&(P.mic==='denied'||P.mic==='restricted')){
     paintPerm();say('Microphone is off for Marsmelo. Open System Settings → Privacy & Security → Microphone and switch Marsmelo on.','err');return false;
   }
-  if(!s.screen_recording)say('Screen Recording is off, so Marsmelo can hear you but not see your screen. Switch it on in System Settings → Privacy & Security → Screen Recording.','err');
+  if(!s.screen_recording&&dictationSupported)say('Screen Recording is off, so Marsmelo can hear you but not see your screen. Switch it on in System Settings → Privacy & Security → Screen Recording.','err');
   invoke('speak_stop').catch(()=>{});
   try{await invoke('live_start');return true;}
   catch(err){
     let m=typeof err==='string'?err:(err&&err.message)||'Could not start the live call.';
-    if(m.startsWith('[mic]')){m=m.slice(5).trim();MMPerm.fromError({code:'mic_denied'});}
+    if(m.startsWith('[mic]')){m=m.slice(5).trim();if(!dictationSupported)m=m.replace('Open System Settings → Privacy & Security → Microphone and switch Marsmelo on, then try again.',windowsMicHelp);MMPerm.fromError({code:'mic_denied'});}
     say(m,'err');return false;
   }
 }

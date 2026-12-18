@@ -16,7 +16,7 @@ type R<T> = Result<T, String>;
 pub async fn watch_start(st: State<'_, AppState>, app: String, condition: Value, then_task: Option<String>, window_title: Option<String>) -> R<Value> {
     let condition: WatchCondition = serde_json::from_value(condition).map_err(|e| format!("That rule is not valid: {e}"))?;
     let req = WatchRequest { target: WatchTarget { app, window_title }, condition, then_task };
-    let info = st.rt.start_watch(req, RunOrigin::Local).await.map_err(|e| format!("{e:#}"))?;
+    let info = st.rt.start_watch(req, RunOrigin::Webview).await.map_err(|e| format!("{e:#}"))?;
     Ok(json!(info))
 }
 

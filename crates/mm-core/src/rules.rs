@@ -60,6 +60,7 @@ impl From<&AppRule> for Rule {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ProcInfo {
     pub name: String,
+    pub pid: Option<i32>,
     pub bundle_id: Option<String>,
     pub window: Option<String>,
 }
@@ -376,7 +377,7 @@ fn approval_covers_run(tool: &str) -> bool {
 fn app_by_name(name: &str, bundle: Option<&str>) -> ProcInfo {
     // A name that looks like a bundle id is matched as one.
     let bundle = bundle.filter(|b| !b.is_empty()).map(String::from).or_else(|| (name.contains('.') && !name.contains(' ')).then(|| name.to_string()));
-    ProcInfo { name: name.into(), bundle_id: bundle, window: None }
+    ProcInfo { name: name.into(), pid: None, bundle_id: bundle, window: None }
 }
 
 /// Real app name and bundle id behind a bridge app id ("chrome" is Google Chrome).
@@ -399,7 +400,7 @@ fn bridge_app(id: &str) -> Option<ProcInfo> {
         "system_events" => return None,
         other => return Some(ProcInfo { name: other.into(), ..Default::default() }),
     };
-    Some(ProcInfo { name: name.into(), bundle_id: Some(bundle.into()), window: None })
+    Some(ProcInfo { name: name.into(), pid: None, bundle_id: Some(bundle.into()), window: None })
 }
 
 fn display(rule: &Rule) -> String {
@@ -789,11 +790,14 @@ pub fn check(rules: &[Rule], s: &Subject) -> Verdict {
 fn fingerprint(s: &Subject) -> String {
     let el = |e: &Option<ElementInfo>| e.as_ref().map(|e| format!("{}/{}/{}", e.role, e.role_description.as_deref().unwrap_or(""), e.label.as_deref().unwrap_or(""))).unwrap_or_default();
     format!(
-        "{}/{}|{}|{}|{}|{}|{}",
+        "{}/{}|{:?}|{:?}|{:?}|{}|{}|{}|{}|{}",
         s.ctx.target.bundle_id.as_deref().unwrap_or("").to_lowercase(),
         s.ctx.target.name.to_lowercase(),
-        s.ctx.url.as_deref().and_then(host_of).unwrap_or_default(),
-        s.ctx.bridge_url.as_deref().and_then(host_of).unwrap_or_default(),
+        s.ctx.target.pid,
+        s.ctx.target.window,
+        s.ctx.also_front,
+        s.ctx.url.as_deref().unwrap_or_default(),
+        s.ctx.bridge_url.as_deref().unwrap_or_default(),
         el(&s.node),
         el(&s.focused),
         el(&s.at),
@@ -866,7 +870,7 @@ mod tests {
         Rule { key: key.into(), is_site: false, level, label: label.into() }
     }
     fn proc(name: &str, bundle: &str) -> ProcInfo {
-        ProcInfo { name: name.into(), bundle_id: (!bundle.is_empty()).then(|| bundle.into()), window: None }
+        ProcInfo { name: name.into(), pid: None, bundle_id: (!bundle.is_empty()).then(|| bundle.into()), window: None }
     }
     fn subj(tool: &str, args: Value, ctx: FrontContext) -> Subject {
         Subject { tool: tool.into(), args, ctx, ..Default::default() }
@@ -1024,7 +1028,7 @@ mod tests {
             ("System Settings", "", Some("“Marsmelo” wants to access your contacts")),
             ("Foo", "", Some("Foo would like to control this computer using accessibility features")),
         ] {
-            let p = ProcInfo { name: name.into(), bundle_id: (!bundle.is_empty()).then(|| bundle.into()), window: window.map(Into::into) };
+            let p = ProcInfo { name: name.into(), pid: None, bundle_id: (!bundle.is_empty()).then(|| bundle.into()), window: window.map(Into::into) };
             let c = FrontContext { target: p, ..Default::default() };
             let v = check(&[], &subj("press", json!({"id": 1}), c));
             assert!(matches!(v, Verdict::Block { code: CODE_SYSTEM_DIALOG, .. }), "{name}: {v:?}");
@@ -1033,7 +1037,7 @@ mod tests {
         let c = FrontContext { target: proc("Mail", "com.apple.mail"), also_front: Some(proc("SecurityAgent", "")), url: None, bridge_url: None };
         assert!(matches!(check(&[], &subj("key", json!({"combo": "return"}), c)), Verdict::Block { code: CODE_SYSTEM_DIALOG, .. }));
         assert!(!system_dialog(&proc("Mail", "com.apple.mail")));
-        assert!(!system_dialog(&ProcInfo { name: "Notes".into(), bundle_id: None, window: Some("Shopping list".into()) }));
+        assert!(!system_dialog(&ProcInfo { name: "Notes".into(), pid: None, bundle_id: None, window: Some("Shopping list".into()) }));
     }
 
     #[test]

@@ -112,6 +112,11 @@ pub async fn update_apply(st: State<'_, AppState>, app: AppHandle) -> Result<(),
     let Some(rel) = status.latest.clone().filter(|_| status.update_available) else {
         return Err("You already have the latest version.".into());
     };
+    let message = format!("Install Marsmelo {} in {} and restart the app?", rel.version, bundle.display());
+    if !tokio::task::spawn_blocking(move || mm_sys::native_confirm("Install Marsmelo update?", &message)).await.unwrap_or(false) {
+        return Err("Update cancelled".into());
+    }
+    if running_bundle().as_ref() != Some(&bundle) { return Err("The app location changed during confirmation".into()); }
     let a2 = app.clone();
     let progress = move |p: Progress| {
         let _ = a2.emit("update-progress", &p);

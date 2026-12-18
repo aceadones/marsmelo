@@ -1,4 +1,4 @@
-target/
+target*/
 node_modules/
 .DS_Store
 *.log
@@ -10,6 +10,8 @@ node_modules/
 .build/
 
 .env*
+*.env
+*release-key*
 *.p12
 *.pfx
 *.keystore

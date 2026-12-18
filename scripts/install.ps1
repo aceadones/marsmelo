@@ -1,8 +1,9 @@
 # Marsmelo installer for Windows.
 #
-#   irm https://github.com/aceadones/marsmelo/releases/latest/download/install.ps1 | iex
+#   Invoke-WebRequest https://raw.githubusercontent.com/aceadones/marsmelo/main/scripts/install.ps1 -OutFile install.ps1
+#   .\install.ps1
 #
-# No admin rights. Downloads the latest GitHub release, checks its SHA-256 against
+# No admin rights. Downloads the latest GitHub release, verifies the Ed25519 signature and SHA-256 against
 # SHA256SUMS-windows.txt, runs the installer quietly (it installs for your account only) and puts
 # the `marsmelo` command in %LOCALAPPDATA%\Marsmelo\bin (and on your PATH).
 #
@@ -26,6 +27,8 @@ function Install-Marsmelo {
         [switch]$DryRun,
         [switch]$NoPath
     )
+    $ReleasePublicKey = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKbhtvmHQMehV5eux1K0hapfZdxdQrfGS9xoLB+ad1S+'
+    $ReleaseFingerprint = 'SHA256:TFrtZ87Qd9zqXIckrxe2QD8PpKIbaDS2YILsbERzTYw'
     $ErrorActionPreference = 'Stop'
     $ProgressPreference = 'SilentlyContinue'
     # Windows PowerShell 5.1 may still default to old TLS; GitHub needs 1.2.
@@ -113,6 +116,39 @@ function Install-Marsmelo {
         Note "SHA-256 ok: $name"
     }
 
+    # The system OpenSSH verifier consumes the original checksum file bytes via redirected stdin.
+    # PowerShell text pipelines can change line endings or encoding and must not be used here.
+    function Test-ReleaseSignature([string]$sums, [string]$signature) {
+        $sshKeygen = Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::System)) 'OpenSSH\ssh-keygen.exe'
+        if (-not (Test-Path -LiteralPath $sshKeygen -PathType Leaf)) {
+            Fail 'Install the Windows OpenSSH Client (8.1 or newer) to verify releases.'
+        }
+        $pubPath = Join-Path $Tmp 'release.pub'
+        $signers = Join-Path $Tmp 'allowed_signers'
+        [IO.File]::WriteAllText($pubPath, "$ReleasePublicKey`n", [Text.Encoding]::ASCII)
+        [IO.File]::WriteAllText($signers, ('marsmelo-release namespaces="marsmelo-release" ' + $ReleasePublicKey + "`n"), [Text.Encoding]::ASCII)
+        $fingerprintOutput = & $sshKeygen -l -E sha256 -f $pubPath
+        if ($LASTEXITCODE -ne 0 -or (($fingerprintOutput -split '\s+')[1] -cne $ReleaseFingerprint)) {
+            Fail 'Release key fingerprint mismatch. Nothing was installed.'
+        }
+        Note "Pinned release key: $ReleaseFingerprint"
+        $verifyArgs = @('-Y', 'verify', '-f', ('"' + $signers + '"'), '-I', 'marsmelo-release', '-n', 'marsmelo-release', '-s', ('"' + $signature + '"'))
+        $start = New-Object System.Diagnostics.ProcessStartInfo
+        $start.FileName = $sshKeygen
+        $start.Arguments = $verifyArgs -join ' '
+        $start.UseShellExecute = $false
+        $start.RedirectStandardInput = $true
+        $verified = [System.Diagnostics.Process]::Start($start)
+        try {
+            $source = [IO.File]::OpenRead($sums)
+            try { $source.CopyTo($verified.StandardInput.BaseStream) } finally { $source.Dispose() }
+            $verified.StandardInput.BaseStream.Close()
+            $verified.WaitForExit()
+        } finally { $verified.StandardInput.BaseStream.Close() }
+        if ($verified.ExitCode -ne 0) { Fail 'Invalid release signature or unsupported OpenSSH verifier. Nothing was installed.' }
+        Note 'Signature ok: SHA256SUMS-windows.txt'
+    }
+
     function Get-File([string]$url, [string]$dest) {
         try { Invoke-WebRequest -Uri $url -OutFile $dest -UseBasicParsing } catch { Fail "Could not download $url" }
     }
@@ -121,6 +157,7 @@ function Install-Marsmelo {
     if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { Note 'This is an ARM PC: the x64 build runs under emulation.' }
 
     $Tag = Resolve-Tag
+    if ($Tag -notmatch '^v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$') { Fail 'Invalid release tag.' }
     $InstallerAsset = "Marsmelo-$Tag-windows-x64-setup.exe"
     $CliAsset = "marsmelo-cli-$Tag-windows-x64.zip"
     Say "Marsmelo $Tag for Windows (x64)"
@@ -131,12 +168,16 @@ function Install-Marsmelo {
     New-Item -ItemType Directory -Path $Tmp | Out-Null
     try {
         Say 'Downloading'
-        Get-File "$DlBase/$Tag/SHA256SUMS-windows.txt" (Join-Path $Tmp 'SHA256SUMS-windows.txt')
+        $sums = Join-Path $Tmp 'SHA256SUMS-windows.txt'
+        $signature = Join-Path $Tmp 'SHA256SUMS-windows.txt.sig'
+        Get-File "$DlBase/$Tag/SHA256SUMS-windows.txt" $sums
+        Get-File "$DlBase/$Tag/SHA256SUMS-windows.txt.sig" $signature
+        Say 'Checking release signature'
+        Test-ReleaseSignature $sums $signature
         Get-File "$DlBase/$Tag/$InstallerAsset" (Join-Path $Tmp $InstallerAsset)
         Get-File "$DlBase/$Tag/$CliAsset" (Join-Path $Tmp $CliAsset)
 
         Say 'Checking SHA-256'
-        $sums = Join-Path $Tmp 'SHA256SUMS-windows.txt'
         Test-Download (Join-Path $Tmp $InstallerAsset) $InstallerAsset $sums
         Test-Download (Join-Path $Tmp $CliAsset) $CliAsset $sums
 

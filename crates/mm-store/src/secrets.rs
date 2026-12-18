@@ -171,20 +171,21 @@ impl Store {
         c
     }
 
-    /// Every connector with its real env, for starting them. Not for the screen.
-    pub fn list_connectors(&self) -> Result<Vec<Connector>> {
-        let rows = {
-            let c = self.lock();
-            let mut st = c.prepare(&format!("{CONNECTOR_SELECT} ORDER BY id ASC"))?;
-            let rows = st.query_map([], connector_row)?;
-            rows.collect::<rusqlite::Result<Vec<_>>>()?
-        };
-        Ok(rows.into_iter().map(|c| self.with_real_env(c)).collect())
+    fn connector_rows(&self) -> Result<Vec<Connector>> {
+        let c = self.lock();
+        let mut st = c.prepare(&format!("{CONNECTOR_SELECT} ORDER BY id ASC"))?;
+        let rows = st.query_map([], connector_row)?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
-    /// Every connector with blank env values, for the screen.
+    /// Every connector with its real env, for starting them. Not for the screen.
+    pub fn list_connectors(&self) -> Result<Vec<Connector>> {
+        Ok(self.connector_rows()?.into_iter().map(|c| self.with_real_env(c)).collect())
+    }
+
+    /// Every connector with blank env values, for the screen. Never resolves saved tokens.
     pub fn list_connectors_redacted(&self) -> Result<Vec<Connector>> {
-        Ok(self.list_connectors()?.iter().map(Connector::redacted).collect())
+        Ok(self.connector_rows()?.iter().map(Connector::redacted).collect())
     }
 
     /// Move tokens an older version left in the database into the Keychain, then scrub the old
@@ -291,6 +292,19 @@ pub(crate) mod tests {
         let red = &s.list_connectors_redacted().unwrap()[0];
         assert_eq!(red.env["GITHUB_TOKEN"], "");
         assert!(!format!("{saved:?}").contains("ghp_supersecret123"));
+    }
+
+    #[test]
+    fn redacted_connector_listing_never_reads_the_secret_backend() {
+        struct NoRead;
+        impl SecretBackend for NoRead {
+            fn get(&self, _: &str) -> Option<String> { panic!("secret lookup") }
+            fn set(&self, _: &str, _: &str) -> Result<()> { panic!("secret write") }
+            fn delete(&self, _: &str) { panic!("secret delete") }
+        }
+        let store = Store::open_in_memory_with_secrets(Arc::new(NoRead)).unwrap();
+        store.lock().execute("INSERT INTO connectors(name,kind,command,env,created_at) VALUES('test','mcp-stdio','test','{\"TOKEN\":\"keychain:v1\"}',0)", []).unwrap();
+        assert_eq!(store.list_connectors_redacted().unwrap()[0].env["TOKEN"], "");
     }
 
     #[test]

@@ -15,7 +15,10 @@
 use crate::agent::Emit;
 use crate::events::Event;
 use crate::Runtime;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use hmac::{Hmac, Mac};
+use sha2::Sha256;
+use std::io;
 use serde_json::Value;
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -101,7 +104,7 @@ pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 /// Where the app listens: next to the database, in the data folder.
 pub fn socket_path(data_dir: &Path) -> PathBuf {
-    data_dir.join("app.sock")
+    data_dir.join("app-link/app.sock")
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -155,38 +158,155 @@ pub trait AppLink: Send + Sync + 'static {
     fn clear(&self) -> BoxFuture<'_, Result<(), String>>;
 }
 
-/// The real link: the app's socket.
-pub struct SocketLink {
-    path: PathBuf,
+const MAX_LINE: u64 = 256 * 1024;
+
+#[derive(Serialize, Deserialize)]
+struct Authenticated<T> {
+    pid: u32,
+    nonce: String,
+    body: T,
+    mac: String,
 }
 
-impl SocketLink {
-    pub fn new(data_dir: &Path) -> Self {
-        SocketLink { path: socket_path(data_dir) }
+fn mac_for<T: Serialize>(token: &str, direction: &str, pid: u32, nonce: &str, body: &T) -> io::Result<Hmac<Sha256>> {
+    let mut mac = Hmac::<Sha256>::new_from_slice(token.as_bytes()).map_err(io::Error::other)?;
+    mac.update(&serde_json::to_vec(&(direction, pid, nonce, body)).map_err(io::Error::other)?);
+    Ok(mac)
+}
+
+impl<T: Serialize> Authenticated<T> {
+    fn new(token: &str, direction: &str, nonce: String, body: T) -> io::Result<Self> {
+        let pid = std::process::id();
+        let mac = hex::encode(mac_for(token, direction, pid, &nonce, &body)?.finalize().into_bytes());
+        Ok(Self { pid, nonce, body, mac })
     }
 
-    async fn connect(&self) -> Result<UnixStream, String> {
-        match tokio::time::timeout(Duration::from_millis(800), UnixStream::connect(&self.path)).await {
-            Ok(Ok(s)) => Ok(s),
-            _ => Err("The Marsmelo app is not running. Open it, then try again.".into()),
+    fn verify(&self, token: &str, direction: &str, pid: u32) -> io::Result<()> {
+        if self.pid != pid || self.nonce.len() != 64 { return Err(denied("App-link peer identity does not match")); }
+        let tag = hex::decode(&self.mac).map_err(io::Error::other)?;
+        mac_for(token, direction, pid, &self.nonce, &self.body)?.verify_slice(&tag).map_err(|_| denied("App-link authentication failed"))
+    }
+}
+
+fn denied(message: &str) -> io::Error { io::Error::new(io::ErrorKind::PermissionDenied, message) }
+
+#[cfg(unix)]
+fn private_dir(path: &Path, create: bool) -> io::Result<()> {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+    if create {
+        match std::fs::DirBuilder::new().mode(0o700).create(path) {
+            Ok(()) => {},
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {},
+            Err(e) => return Err(e),
         }
     }
+    let m = std::fs::symlink_metadata(path)?;
+    if !m.is_dir() || m.mode() & 0o077 != 0 || m.uid() != unsafe { libc::geteuid() } {
+        return Err(denied("App-link directory is not private"));
+    }
+    Ok(())
+}
 
-    async fn ask(&self, req: &Request) -> Result<Reply, String> {
-        let mut s = self.connect().await?;
-        send_line(&mut s, req).await.map_err(|e| e.to_string())?;
-        let mut lines = BufReader::new(s).lines();
-        let line = tokio::time::timeout(Duration::from_secs(5), lines.next_line())
-            .await
-            .map_err(|_| "The Marsmelo app did not answer.".to_string())?
-            .map_err(|e| e.to_string())?
-            .ok_or_else(|| "The Marsmelo app closed the link.".to_string())?;
-        serde_json::from_str(&line).map_err(|e| e.to_string())
+fn token_for(socket: &Path, create: bool) -> io::Result<String> {
+    #[cfg(unix)]
+    {
+        use std::io::{Read, Write};
+        use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+        let dir = socket.parent().ok_or_else(|| denied("Invalid app-link path"))?;
+        private_dir(dir.parent().ok_or_else(|| denied("Invalid app-link root"))?, false)?;
+        private_dir(dir, create)?;
+        let path = dir.join("token");
+        if create {
+            match std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&path) {
+                Ok(mut file) => { file.write_all(mm_sys::data_reset::random_nonce().as_bytes())?; file.sync_all()?; },
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {},
+                Err(e) => return Err(e),
+            }
+        }
+        let file = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path)?;
+        let m = file.metadata()?;
+        if !m.is_file() || m.nlink() != 1 || m.mode() & 0o077 != 0 || m.uid() != unsafe { libc::geteuid() } { return Err(denied("Insecure app-link token")); }
+        let mut token = String::new();
+        file.take(65).read_to_string(&mut token)?;
+        if token.len() != 64 || !token.bytes().all(|b| b.is_ascii_hexdigit()) { return Err(denied("Invalid app-link token")); }
+        Ok(token)
+    }
+    #[cfg(not(unix))]
+    { let _ = (socket, create); Err(denied("App link unavailable")) }
+}
+
+fn peer_pid(stream: &UnixStream) -> io::Result<u32> {
+    #[cfg(unix)]
+    {
+        let cred = stream.peer_cred()?;
+        if cred.uid() != unsafe { libc::geteuid() } { return Err(denied("App-link peer has a different user ID")); }
+        cred.pid().and_then(|pid| u32::try_from(pid).ok()).filter(|pid| *pid != 0).ok_or_else(|| denied("App-link peer PID unavailable"))
+    }
+    #[cfg(not(unix))]
+    { let _ = stream; Err(denied("App link unavailable")) }
+}
+
+fn verify_server(pid: u32) -> io::Result<()> {
+    #[cfg(test)]
+    if pid == std::process::id() { return Ok(()); }
+    #[cfg(target_os = "macos")]
+    let path = {
+        use std::os::unix::ffi::OsStrExt;
+        let mut buf = [0u8; 4096];
+        let n = unsafe { libc::proc_pidpath(pid as i32, buf.as_mut_ptr().cast(), buf.len() as u32) };
+        if n <= 0 { return Err(denied("Cannot resolve app-link peer executable")); }
+        let end = buf.iter().position(|b| *b == 0).unwrap_or(buf.len());
+        PathBuf::from(std::ffi::OsStr::from_bytes(&buf[..end]))
+    };
+    #[cfg(target_os = "linux")]
+    let path = std::fs::read_link(format!("/proc/{pid}/exe"))?;
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    {
+        let mut bundles = vec![PathBuf::from("/Applications/Marsmelo.app")];
+        #[cfg(target_os = "macos")]
+        if let Some(app) = mm_input::system::running_bundle_path("app.marsmelo.desktop") { bundles.push(app); }
+        if let Some(home) = std::env::var_os("HOME") { bundles.push(PathBuf::from(home).join("Applications/Marsmelo.app")); }
+        if let Some(app) = std::env::var_os("MARSMELO_APP") { bundles.push(PathBuf::from(app)); }
+        if bundles.iter().any(|b| b.join("Contents/MacOS/marsmelo-app").canonicalize().is_ok_and(|expected| expected == path)) { return Ok(()); }
+        if cfg!(debug_assertions) && path.file_name().is_some_and(|name| name == "marsmelo-app") { return Ok(()); }
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    let _ = pid;
+    Err(denied("App-link peer is not the installed Marsmelo app"))
+}
+
+async fn receive<T: DeserializeOwned, R: tokio::io::AsyncBufRead + Unpin>(reader: &mut R) -> io::Result<T> {
+    let mut line = String::new();
+    if reader.take(MAX_LINE).read_line(&mut line).await? == 0 || !line.ends_with('\n') { return Err(denied("Incomplete app-link message")); }
+    serde_json::from_str(&line).map_err(io::Error::other)
+}
+
+/// The real link: the app's socket.
+pub struct SocketLink { path: PathBuf }
+
+impl SocketLink {
+    pub fn new(data_dir: &Path) -> Self { SocketLink { path: socket_path(data_dir) } }
+
+    async fn ask(&self, req: Request) -> Result<Reply, String> {
+        let mut s = tokio::time::timeout(Duration::from_millis(800), UnixStream::connect(&self.path)).await
+            .ok().and_then(Result::ok).ok_or_else(|| "The Marsmelo app is not running. Open it, then try again.".to_string())?;
+        let pid = peer_pid(&s).map_err(|e| e.to_string())?;
+        verify_server(pid).map_err(|e| e.to_string())?;
+        let token = token_for(&self.path, false).map_err(|e| e.to_string())?;
+        let nonce = mm_sys::data_reset::random_nonce();
+        let wait = if matches!(req, Request::Confirm(_)) { 120 } else { 5 };
+        let req = Authenticated::new(&token, "request", nonce.clone(), req).map_err(|e| e.to_string())?;
+        send_line(&mut s, &req).await.map_err(|e| e.to_string())?;
+        let reply: Authenticated<Reply> = tokio::time::timeout(Duration::from_secs(wait), receive(&mut BufReader::new(s))).await
+            .map_err(|_| "The Marsmelo app did not answer.".to_string())?.map_err(|e| e.to_string())?;
+        reply.verify(&token, "reply", pid).map_err(|e| e.to_string())?;
+        if reply.nonce != nonce { return Err("App-link reply is for another request".into()); }
+        Ok(reply.body)
     }
 }
 
-async fn send_line<T: Serialize>(s: &mut UnixStream, v: &T) -> std::io::Result<()> {
-    let mut line = serde_json::to_vec(v).map_err(std::io::Error::other)?;
+async fn send_line<T: Serialize>(s: &mut UnixStream, v: &T) -> io::Result<()> {
+    let mut line = serde_json::to_vec(v).map_err(io::Error::other)?;
     line.push(b'\n');
     s.write_all(&line).await?;
     s.flush().await
@@ -194,43 +314,26 @@ async fn send_line<T: Serialize>(s: &mut UnixStream, v: &T) -> std::io::Result<(
 
 impl AppLink for SocketLink {
     fn reachable(&self) -> BoxFuture<'_, bool> {
-        Box::pin(async { self.ask(&Request::Hello).await.is_ok_and(|r| r.ok) })
+        Box::pin(async { self.ask(Request::Hello).await.is_ok_and(|r| r.ok) })
     }
 
     fn confirm(&self, req: ConfirmRequest) -> BoxFuture<'_, Confirmation> {
         Box::pin(async move {
-            let mut s = match self.connect().await {
-                Ok(s) => s,
-                Err(e) => return Confirmation::Unavailable(e),
-            };
-            if let Err(e) = send_line(&mut s, &Request::Confirm(req)).await {
-                return Confirmation::Unavailable(e.to_string());
-            }
-            // The answer can take as long as the person does. `s` is closed if this future is dropped.
-            let mut lines = BufReader::new(s).lines();
-            match lines.next_line().await {
-                Ok(Some(line)) => match serde_json::from_str::<Reply>(&line) {
-                    Ok(r) if r.ok => {
-                        if r.approved == Some(true) {
-                            Confirmation::Approved
-                        } else {
-                            Confirmation::Declined
-                        }
-                    }
-                    Ok(r) => Confirmation::Unavailable(r.error.unwrap_or_else(|| "The Marsmelo app could not ask you.".into())),
-                    Err(e) => Confirmation::Unavailable(e.to_string()),
-                },
-                _ => Confirmation::Unavailable("The Marsmelo app closed the link before you answered.".into()),
+            match self.ask(Request::Confirm(req)).await {
+                Ok(r) if r.ok && r.approved == Some(true) => Confirmation::Approved,
+                Ok(r) if r.ok => Confirmation::Declined,
+                Ok(r) => Confirmation::Unavailable(r.error.unwrap_or_else(|| "The Marsmelo app could not ask you.".into())),
+                Err(e) => Confirmation::Unavailable(e),
             }
         })
     }
 
     fn draw(&self, shapes: Vec<Value>) -> BoxFuture<'_, Result<(), String>> {
-        Box::pin(async move { self.ask(&Request::Draw { shapes }).await.and_then(reply_ok) })
+        Box::pin(async move { self.ask(Request::Draw { shapes }).await.and_then(reply_ok) })
     }
 
     fn clear(&self) -> BoxFuture<'_, Result<(), String>> {
-        Box::pin(async { self.ask(&Request::ClearDraw).await.and_then(reply_ok) })
+        Box::pin(async { self.ask(Request::ClearDraw).await.and_then(reply_ok) })
     }
 }
 
@@ -244,12 +347,26 @@ fn reply_ok(r: Reply) -> Result<(), String> {
 /// everything that arrives looks exactly like something Marsmelo did itself: the same pill,
 /// the same overlay, the same Stop.
 pub async fn serve(rt: Arc<Runtime>, emit: Emit, path: PathBuf) -> std::io::Result<()> {
+    let token = token_for(&path, true)?;
+    #[cfg(unix)]
+    let _server_lock = {
+        use std::os::unix::fs::OpenOptionsExt;
+        let file = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).mode(0o600).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path.with_file_name("server.lock"))?;
+        if !file.metadata()?.is_file() { return Err(denied("Invalid app-link server lock")); }
+        file.try_lock().map_err(io::Error::other)?;
+        file
+    };
     // A leftover socket from a crash would block the bind; a live one means another app is running.
     if path.exists() {
         if UnixStream::connect(&path).await.is_ok() {
             return Err(std::io::Error::new(std::io::ErrorKind::AddrInUse, "another Marsmelo is already listening"));
         }
-        let _ = std::fs::remove_file(&path);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::FileTypeExt;
+            if !std::fs::symlink_metadata(&path)?.file_type().is_socket() { return Err(denied("Invalid app-link socket")); }
+        }
+        std::fs::remove_file(&path)?;
     }
     let listener = UnixListener::bind(&path)?;
     #[cfg(unix)]
@@ -257,37 +374,39 @@ pub async fn serve(rt: Arc<Runtime>, emit: Emit, path: PathBuf) -> std::io::Resu
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
     }
+    let slots = Arc::new(tokio::sync::Semaphore::new(16));
     loop {
         let (conn, _) = listener.accept().await?;
-        let (rt, emit) = (rt.clone(), emit.clone());
+        let Ok(pid) = peer_pid(&conn) else { continue; };
+        let Ok(permit) = slots.clone().try_acquire_owned() else { continue; };
+        let (rt, emit, token) = (rt.clone(), emit.clone(), token.clone());
         tokio::spawn(async move {
-            let _ = handle(rt, emit, conn).await;
+            let _permit = permit;
+            let _ = handle(rt, emit, conn, &token, pid).await;
         });
     }
 }
 
-async fn handle(rt: Arc<Runtime>, emit: Emit, conn: UnixStream) -> std::io::Result<()> {
+async fn handle(rt: Arc<Runtime>, emit: Emit, conn: UnixStream, token: &str, pid: u32) -> io::Result<()> {
     let (r, mut w) = conn.into_split();
     let mut r = BufReader::new(r);
-    let mut line = String::new();
-    // A request is one line; bound it so a stray client cannot make us buffer for ever.
-    if (&mut r).take(256 * 1024).read_line(&mut line).await? == 0 {
-        return Ok(());
-    }
-    let reply = match serde_json::from_str::<Request>(line.trim()) {
-        Err(e) => Reply { ok: false, error: Some(format!("bad request: {e}")), ..Default::default() },
-        Ok(Request::Hello) => Reply { ok: true, ..Default::default() },
-        Ok(Request::Draw { shapes }) => {
+    let request: Authenticated<Request> = tokio::time::timeout(Duration::from_secs(5), receive(&mut r)).await.map_err(io::Error::other)??;
+    request.verify(token, "request", pid)?;
+    let nonce = request.nonce;
+    let reply = match request.body {
+        Request::Hello => Reply { ok: true, ..Default::default() },
+        Request::Draw { shapes } => {
             for shape in shapes.into_iter().take(40) {
                 emit(Event::Draw { shape });
             }
             Reply { ok: true, ..Default::default() }
         }
-        Ok(Request::ClearDraw) => {
+        Request::ClearDraw => {
             emit(Event::DrawClear { id: None });
             Reply { ok: true, ..Default::default() }
         }
-        Ok(Request::Confirm(req)) => {
+        Request::Confirm(mut req) => {
+            req.needs_click = true;
             // The other side hanging up means "never mind": watch the socket while we wait.
             let hung_up = async {
                 let mut b = [0u8; 1];
@@ -298,12 +417,13 @@ async fn handle(rt: Arc<Runtime>, emit: Emit, conn: UnixStream) -> std::io::Resu
                     }
                 }
             };
-            match rt.ask_person(&req, &emit, hung_up).await {
+            match tokio::time::timeout(Duration::from_secs(115), rt.ask_person(&req, &emit, hung_up)).await.unwrap_or(Ok(false)) {
                 Ok(approved) => Reply { ok: true, approved: Some(approved), ..Default::default() },
                 Err(e) => Reply { ok: false, error: Some(e), ..Default::default() },
             }
         }
     };
+    let reply = Authenticated::new(token, "reply", nonce, reply)?;
     let mut out = serde_json::to_vec(&reply).map_err(std::io::Error::other)?;
     out.push(b'\n');
     let _ = w.write_all(&out).await;
@@ -318,8 +438,22 @@ impl Runtime {
     /// `hung_up` ends the wait early with a "no" (the asker went away).
     pub async fn ask_person(self: &Arc<Self>, req: &ConfirmRequest, emit: &Emit, hung_up: impl Future<Output = ()>) -> Result<bool, String> {
         let slot = self.try_reserve().map_err(|_| "Marsmelo is busy with another task, so it cannot ask you right now.".to_string())?;
+        #[cfg(not(test))]
+        {
+            let message = format!("{}\nRequested by an MCP client.", req.reason);
+            let approved = tokio::select! {
+                answer = tokio::task::spawn_blocking(move || mm_sys::native_confirm("Approve Marsmelo action?", &message)) => answer.unwrap_or(false),
+                _ = hung_up => false,
+            };
+            let approved = approved && !slot.inbox.stopped();
+            drop(slot);
+            let _ = emit;
+            Ok(approved)
+        }
+        #[cfg(test)]
         let inbox = slot.inbox.clone();
-        inbox.expect(req.id);
+        #[cfg(test)]
+        { inbox.expect(req.id);
         emit(Event::Confirm { id: req.id, reason: req.reason.clone(), seconds: req.seconds.max(1), needs_click: req.needs_click, action: req.action.clone() });
         let go = tokio::select! {
             go = inbox.countdown(req.id, req.seconds.max(1), req.needs_click) => go,
@@ -327,7 +461,7 @@ impl Runtime {
         };
         emit(Event::ConfirmResolved { id: req.id, approved: go });
         drop(slot);
-        Ok(go)
+        Ok(go) }
     }
 }
 
@@ -335,6 +469,32 @@ impl Runtime {
 mod tests {
     use super::*;
     use crate::events::Control;
+
+    #[test]
+    fn authentication_binds_token_peer_direction_and_body() {
+        let token = mm_sys::data_reset::random_nonce();
+        let mut msg = Authenticated::new(&token, "request", mm_sys::data_reset::random_nonce(), Request::Hello).unwrap();
+        let pid = std::process::id();
+        assert!(msg.verify(&token, "request", pid).is_ok());
+        assert!(msg.verify("wrong", "request", pid).is_err());
+        assert!(msg.verify(&token, "reply", pid).is_err());
+        assert!(msg.verify(&token, "request", pid + 1).is_err());
+        msg.body = Request::ClearDraw;
+        assert!(msg.verify(&token, "request", pid).is_err());
+    }
+    #[test]
+    fn per_install_token_is_private_and_persistent() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = temp_dir("token");
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let socket = socket_path(&dir);
+        let token = token_for(&socket, true).unwrap();
+        assert_eq!(token_for(&socket, false).unwrap(), token);
+        let path = socket.with_file_name("token");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(token_for(&socket, false).is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
     use std::sync::Mutex;
 
     fn temp_dir(tag: &str) -> PathBuf {

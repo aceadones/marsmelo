@@ -57,14 +57,17 @@ fn env_keys() -> serde_json::Value {
 }
 
 pub async fn report(rt: &Arc<Runtime>, exe: &Path) -> Report {
+    report_with_saved_key(rt, exe, false).await
+}
+
+pub async fn report_with_saved_key(rt: &Arc<Runtime>, exe: &Path, check_saved_key: bool) -> Report {
     let perms = crate::desktop::permissions();
     let s = rt.settings();
-    let key_source = rt.api_key_source();
+    let key_source = rt.diagnostic_key_source(check_saved_key);
     let local_model = s.provider == "openai-compatible" && crate::privacy::is_local_url(&s.base_url);
     let link = SocketLink::new(&rt.data_dir);
     let app_running = link.reachable().await;
-    let agents = rt.agents().await;
-    rt.sync_connectors().await;
+    let agents = mm_agents::detect_installed();
     let connectors = rt.connector_status().await;
     let tool_names: Vec<String> = crate::mcp_server::MarsmeloTools::new(rt.clone()).tools().into_iter().map(|t| t.name).collect();
     let exe_s = exe.display().to_string();
@@ -93,6 +96,7 @@ pub async fn report(rt: &Arc<Runtime>, exe: &Path) -> Report {
         match (key_source, local_model) {
             (Some(src), _) => check("model_key", Status::Ok, format!("a model key was found ({src})"), None),
             (None, true) => check("model_key", Status::Ok, "a local model needs no key", None),
+            (None, false) if !check_saved_key => check("model_key", Status::Warn, "no environment key; saved credentials were not checked", Some("marsmelo doctor --check-key")),
             (None, false) => check(
                 "model_key",
                 Status::Warn,
@@ -113,7 +117,7 @@ pub async fn report(rt: &Arc<Runtime>, exe: &Path) -> Report {
     ];
     for c in &connectors {
         if c.enabled && !c.running {
-            checks.push(check("connector", Status::Warn, format!("{}: {}", c.name, c.error.clone().unwrap_or_else(|| "stopped".into())), None));
+            checks.push(check("connector", Status::Warn, format!("{}: {}", c.name, c.error.clone().unwrap_or_else(|| "configured; execution not probed".into())), None));
         }
     }
     let ok = !checks.iter().any(|c| c.status == Status::Fail);
@@ -125,7 +129,7 @@ pub async fn report(rt: &Arc<Runtime>, exe: &Path) -> Report {
         ok,
         permissions: perms,
         keys: serde_json::json!({
-            "model_key": {"present": key_source.is_some(), "source": key_source},
+            "model_key": {"present": key_source.is_some(), "source": key_source, "saved_key_checked": check_saved_key && key_source != Some("env")},
             "env": env_keys(),
         }),
         models: serde_json::json!({
@@ -159,8 +163,9 @@ mod tests {
     async fn the_report_is_data_an_agent_can_read() {
         let dir = std::env::temp_dir().join(format!("mm-doctor-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        let rt = Runtime::open(&dir).unwrap();
+        let rt = Runtime::open_for_diagnostics(&dir).unwrap();
         let r = report(&rt, Path::new("/abs/marsmelo")).await;
+        assert_eq!(r.keys["model_key"]["saved_key_checked"], false);
         let v = serde_json::to_value(&r).unwrap();
         for k in ["version", "binary", "ok", "permissions", "keys", "models", "agents", "connectors", "app", "mcp", "checks"] {
             assert!(v.get(k).is_some(), "missing {k}");

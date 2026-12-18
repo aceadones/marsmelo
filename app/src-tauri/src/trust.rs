@@ -24,17 +24,20 @@ pub fn rules_list(st: State<'_, AppState>) -> R<Value> {
 #[tauri::command]
 pub fn rules_set(st: State<'_, AppState>, key: String, kind: String, level: String, label: Option<String>) -> R<()> {
     let key = if kind == "site" { rules::host_of(&key).unwrap_or_else(|| key.trim().to_lowercase()) } else { key.trim().to_string() };
+    if !mm_sys::native_confirm("Change safety rule?", &format!("Set {key} to {level}?")) { return Err("Rule change cancelled".into()); }
     let _ = st.rt.app_rules();
     st.rt.store.upsert_app_rule(&key, &kind, &level, label.as_deref().unwrap_or("")).map_err(aerr)
 }
 
 #[tauri::command]
 pub fn rules_delete(st: State<'_, AppState>, key: String) -> R<()> {
+    if !mm_sys::native_confirm("Remove safety rule?", &format!("Remove the rule for {key}?")) { return Err("Rule removal cancelled".into()); }
     st.rt.store.delete_app_rule(&key).map_err(aerr)
 }
 
 #[tauri::command]
 pub fn rules_reset(st: State<'_, AppState>) -> R<()> {
+    if !mm_sys::native_confirm("Reset safety rules?", "Restore the default safety rules and remove custom rules?") { return Err("Rule reset cancelled".into()); }
     rules::reset(&st.rt.store).map_err(aerr)
 }
 
@@ -106,6 +109,7 @@ pub fn privacy_clear(st: State<'_, AppState>) -> R<()> {
 /// Wipe memories and learned routines (the UI asks first).
 #[tauri::command]
 pub fn reset_memory(st: State<'_, AppState>) -> R<usize> {
+    if !mm_sys::native_confirm("Delete memories?", "Permanently remove memories and learned routines?") { return Err("Memory reset cancelled".into()); }
     st.rt.store.wipe_memory().map_err(aerr)
 }
 

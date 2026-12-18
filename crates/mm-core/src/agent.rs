@@ -628,18 +628,14 @@ impl Agent {
             // A lasting note or a follow-up task is saved for later: a countdown that runs out is not consent.
             let lasting = matches!(call.name.as_str(), "remember" | "watch");
             let needs_click = self.settings.always_ask || repeat || lasting || self.origin.needs_click();
-            self.inbox.expect(index);
-            self.emit(Event::Confirm { id: index, reason: reason.clone(), seconds: secs, needs_click, action: crate::pill::confirm_action(&reason) });
-            let go = self.inbox.countdown(index, secs, needs_click).await;
-            if go {
-                if risk_reason.is_some() {
-                    self.risky_done.lock().unwrap().push(key);
-                }
-                // Only an approval that was for the whole app or site is remembered for the run.
-                if let Some((_, k, false)) = &gate_ask {
-                    self.gate_ok.lock().unwrap().insert(k.clone());
-                }
-            }
+            let go = if self.origin == crate::RunOrigin::Webview && self.desktop.kind() != "practice" {
+                let message = reason.clone();
+                tokio::task::spawn_blocking(move || mm_sys::native_confirm("Approve Marsmelo action?", &message)).await.unwrap_or(false) && !self.inbox.stopped()
+            } else {
+                self.inbox.expect(index);
+                self.emit(Event::Confirm { id: index, reason: reason.clone(), seconds: secs, needs_click, action: crate::pill::confirm_action(&reason) });
+                self.inbox.countdown(index, secs, needs_click).await
+            };
             self.emit(Event::ConfirmResolved { id: index, approved: go });
             if !go {
                 self.emit(step(StepStatus::Cancelled, Some("cancelled by you".into())));
@@ -653,17 +649,25 @@ impl Agent {
             }
             // The countdown took time. Look again: the thing the person agreed to must still be what is
             // under the cursor and in focus, and the rules must still allow it.
-            let again = crate::rules::gate_seen(&self.desktop, rules, &call.name, args, node.as_ref().map(|n| n.id)).await;
+            let again = crate::rules::gate_seen(&self.desktop, self.rt.app_rules(), &call.name, args, node.as_ref().map(|n| n.id)).await;
             if let crate::rules::Verdict::Block { reason, code } = &again.verdict {
                 self.emit(step(StepStatus::Failed, Some(reason.clone())));
                 self.emit(Event::Blocked { code: (*code).into(), reason: reason.clone() });
                 return StepResult::fail(format!("Marsmelo blocked this step: {reason} Do not look for another way around it; tell the person what you need them to do."));
             }
-            if again.seen != gated.seen {
+            if again.seen != gated.seen || again.verdict != gated.verdict {
                 let why = "The screen changed while you were deciding, so Marsmelo did not go ahead.".to_string();
                 self.emit(step(StepStatus::Cancelled, Some(why.clone())));
                 return StepResult { stop_batch: true, ..StepResult::fail(format!("{why} Look at the new screen and try again.")) };
             }
+            if risk_reason.is_some() {
+                self.risky_done.lock().unwrap().push(key);
+            }
+            // Only an approval that was for the whole app or site is remembered for the run.
+            if let Some((_, k, false)) = &gate_ask {
+                self.gate_ok.lock().unwrap().insert(k.clone());
+            }
+
         }
 
         let result = self.act(call, view, node.as_ref().map(|n| n.id)).await;

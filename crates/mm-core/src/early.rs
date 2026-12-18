@@ -435,7 +435,7 @@ impl Runtime {
         let settings = self.settings();
         let chat = self.resolve_chat(None, text)?;
         let emit = self.timing_emit(emit, Some(t0), true);
-        self.run_instant(slot, inst, text, Some(chat), emit, settings).await.map(|_| ())
+        self.run_instant(slot, inst, text, Some(chat), emit, (settings, crate::RunOrigin::Webview)).await.map(|_| ())
     }
 
     // ---------- timing ----------

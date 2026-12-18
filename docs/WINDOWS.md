@@ -8,11 +8,12 @@ Treat it as a first draft for a tester, not a release.
 PowerShell, no admin rights:
 
 ```
-irm https://github.com/aceadones/marsmelo/releases/latest/download/install.ps1 | iex
+Invoke-WebRequest https://raw.githubusercontent.com/aceadones/marsmelo/main/scripts/install.ps1 -OutFile install.ps1
+if ((Get-FileHash -Algorithm SHA256 .\install.ps1).Hash -eq '7B9BFC404699201A361D90ECD5077D264CFAEFD6A9117984766E6B37230873FA') { .\install.ps1 } else { throw 'Installer checksum mismatch' }
 ```
 
 It downloads the NSIS installer and the `marsmelo` command from the GitHub release, checks both
-against `SHA256SUMS-windows.txt`, installs for your account only, and adds the command to your
+against the independently pinned Ed25519-signed `SHA256SUMS-windows.txt`, installs for your account only, and adds the command to your
 PATH. Options (set before the line above): `$env:MARSMELO_VERSION='v0.2.0'`,
 `$env:MARSMELO_CHANNEL='beta'`, `$env:MARSMELO_DRY_RUN='1'`, `$env:MARSMELO_NO_PATH='1'`.
 

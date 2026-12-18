@@ -104,6 +104,14 @@ fn running(target: &str) -> Vec<objc2::rc::Retained<objc2_app_kit::NSRunningAppl
         .collect()
 }
 
+/// Bundle path of a running application, including tray-only apps.
+pub fn running_bundle_path(bundle_id: &str) -> Option<std::path::PathBuf> {
+    running(bundle_id).into_iter().find_map(|app| {
+        if app.bundleIdentifier()?.to_string() != bundle_id { return None; }
+        Some(std::path::PathBuf::from(app.bundleURL()?.path()?.to_string()))
+    })
+}
+
 /// Regular (Dock) apps that are running, without this process. Names only, no windows.
 pub fn running_apps() -> Vec<RunningApp> {
     let me = std::process::id() as i32;

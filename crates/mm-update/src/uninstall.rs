@@ -35,6 +35,9 @@ pub fn is_empty(p: &Plan) -> bool {
 
 /// Remove everything in the plan; returns one line per thing removed.
 pub fn run(p: &Plan) -> std::io::Result<Vec<String>> {
+    if p.data.is_some() {
+        return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "Data purge requires the checked, locked reset operation"));
+    }
     let mut done = vec![];
     for a in &p.apps {
         std::fs::remove_dir_all(a)?;
@@ -44,10 +47,6 @@ pub fn run(p: &Plan) -> std::io::Result<Vec<String>> {
     if let Some(c) = &p.cli {
         std::fs::remove_file(c)?;
         done.push(format!("Removed {}", c.display()));
-    }
-    if let Some(d) = &p.data {
-        std::fs::remove_dir_all(d)?;
-        done.push(format!("Deleted {}", d.display()));
     }
     Ok(done)
 }

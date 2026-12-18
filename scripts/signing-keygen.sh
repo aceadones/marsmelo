@@ -1,9 +1,9 @@
 #!/bin/sh
 # Make the Ed25519 key that signs Marsmelo releases. Run this ONCE, on your own Mac.
 #
-#   scripts/release-keygen.sh                 make the key in ~/.marsmelo-release-key/ and print what to do next
-#   scripts/release-keygen.sh --apply         also write the public key into the two files that need it
-#   scripts/release-keygen.sh --dir <folder>  keep the key somewhere else
+#   scripts/signing-keygen.sh                 make the key in ~/.marsmelo-release-key/ and print what to do next
+#   scripts/signing-keygen.sh --apply         also write the public key into the verifier files that need it
+#   scripts/signing-keygen.sh --dir <folder>  keep the key somewhere else
 #
 # The PRIVATE key (marsmelo-release) never goes in the repository: this script refuses to write it
 # inside a git checkout. Put it in the GitHub secret RELEASE_SIGNING_KEY and keep one offline copy
@@ -52,11 +52,12 @@ FP="$(ssh-keygen -l -f "$KEY.pub" | awk '{print $2}')"
 
 if [ "$APPLY" = 1 ]; then
   command -v perl >/dev/null 2>&1 || die "perl is needed for --apply."
-  for f in crates/mm-update/src/sign.rs scripts/install.sh; do
+  for f in crates/mm-update/src/sign.rs scripts/install.sh scripts/install.ps1; do
     grep -q 'ssh-ed25519 REPLACE_WITH_RELEASE_PUBLIC_KEY' "$ROOT/$f" || die "$f no longer has the placeholder; the public key is already set. Edit it by hand."
     PUB="$PUB" perl -pi -e 's/ssh-ed25519 REPLACE_WITH_RELEASE_PUBLIC_KEY/$ENV{PUB}/' "$ROOT/$f"
     echo "wrote the public key into $f"
   done
+  FP="$FP" perl -pi -e 's/REPLACE_WITH_RELEASE_FINGERPRINT/$ENV{FP}/' "$ROOT/scripts/install.sh" "$ROOT/scripts/install.ps1"
 fi
 
 cat <<MSG
@@ -68,13 +69,14 @@ Release signing key made.
   fingerprint:               $FP
 
 Next steps
-1. Public key line (this exact text goes in both places below):
+1. Public key line (this exact text goes in all three places below):
 
      $PUB
 
    - crates/mm-update/src/sign.rs   RELEASE_PUBLIC_KEY
    - scripts/install.sh             RELEASE_PUBKEY
-   (--apply does both for you.) Commit that change. It is what every build trusts.
+   - scripts/install.ps1            ReleasePublicKey
+   (--apply sets all three keys and both fingerprint pins.) Commit that change. It is what every build trusts.
 2. Store the private key as the repository secret RELEASE_SIGNING_KEY:
      gh secret set RELEASE_SIGNING_KEY < "$KEY"
 3. Keep one offline backup of $KEY (password manager). Then you can delete nothing else: the folder

@@ -901,7 +901,7 @@ impl Runtime {
         let app = tokio::task::spawn_blocking(move || rt.resolve_watch_app(&target)).await.map_err(|e| anyhow!("{e}"))??;
         // The rules say where Marsmelo may work; an app set to Never is not read either.
         let rules = self.app_rules();
-        let proc = crate::rules::ProcInfo { name: app.name.clone(), bundle_id: app.bundle_id.clone(), window: None };
+        let proc = crate::rules::ProcInfo { name: app.name.clone(), pid: Some(app.pid), bundle_id: app.bundle_id.clone(), window: None };
         if let Some(r) = crate::rules::strictest(&rules, Some(&proc), None)
             && r.level == crate::rules::Level::Never
         {
