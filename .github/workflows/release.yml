@@ -47,8 +47,16 @@ jobs:
       - name: Release signing key is set
         if: startsWith(github.ref, 'refs/tags/v')
         run: |
-          if grep -q REPLACE_WITH_RELEASE_PUBLIC_KEY crates/mm-update/src/sign.rs scripts/install.sh; then
-            echo "The release public key is still the placeholder. Run scripts/release-keygen.sh --apply, commit, and tag again (docs/RELEASING.md)."
+          # Look at the two key lines themselves: the placeholder text also appears, on purpose, in the
+          # code that detects an unset key, so searching the whole file would always fail.
+          app_key=$(sed -n 's/^pub const RELEASE_PUBLIC_KEY: &str = "\(.*\)";$/\1/p' crates/mm-update/src/sign.rs)
+          sh_key=$(sed -n 's/^RELEASE_PUBKEY="\(.*\)"$/\1/p' scripts/install.sh)
+          case "$app_key" in
+            "ssh-ed25519 "*) ;;
+            *) echo "The app's release public key is missing or still the placeholder. Run scripts/release-keygen.sh --apply, commit, and tag again (docs/RELEASING.md)."; exit 1 ;;
+          esac
+          if [ "$app_key" != "$sh_key" ]; then
+            echo "The app and scripts/install.sh trust different release keys. Run scripts/release-keygen.sh --apply, commit, and tag again."
             exit 1
           fi
 
