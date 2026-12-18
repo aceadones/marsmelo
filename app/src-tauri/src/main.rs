@@ -23,6 +23,7 @@ mod draw;
 mod guard;
 mod island;
 mod live;
+mod reset;
 mod trust;
 mod timeline;
 mod updates;
@@ -30,6 +31,7 @@ mod watch;
 
 struct AppState {
     rt: Arc<Runtime>,
+    background_tasks: Mutex<Vec<tauri::async_runtime::JoinHandle<()>>>,
     voice: VoiceState,
     call: call::CallState,
     live: live::LiveState,
@@ -337,6 +339,12 @@ async fn stt_test(st: State<'_, AppState>, url: String, model: Option<String>) -
 #[tauri::command]
 fn request_permissions() -> Value {
     json!(mm_core::desktop::request_permissions())
+}
+
+// Onboarding's fixed external link; no arbitrary URL is accepted from the webview.
+#[tauri::command]
+fn open_openrouter_keys() -> R<()> {
+    mm_input::open_url("https://openrouter.ai/keys").map_err(err)
 }
 
 #[tauri::command]
@@ -1565,8 +1573,12 @@ fn toggle_login(app: &AppHandle) {
 fn main() {
     // A crash message never carries a key.
     mm_sys::redact::install_panic_hook();
-    let rt = Runtime::open(&std::env::var("MARSMELO_DATA").map(Into::into).unwrap_or_else(|_| default_data_dir()))
-        .expect("could not open Marsmelo's data folder");
+    let data = std::env::var("MARSMELO_DATA").map(Into::into).unwrap_or_else(|_| default_data_dir());
+    if let Err(e) = reset::before_store(&data) {
+        reset::report_startup_error(e);
+        return;
+    }
+    let rt = Runtime::open(&data).expect("could not open Marsmelo's data folder");
 
     let builder = tauri::Builder::default();
     // Windows: lets the tray menu start Marsmelo at sign-in (a registry Run entry).
@@ -1577,6 +1589,9 @@ fn main() {
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, shortcut, event| {
+                    if reset::in_progress() {
+                        return;
+                    }
                     let cfg = app.state::<AppState>().rt.settings();
                     let ptt = parse_shortcut(&cfg.push_to_talk_hotkey);
                     let call = parse_shortcut(&cfg.call_hotkey);
@@ -1594,6 +1609,7 @@ fn main() {
         )
         .manage(AppState {
             rt: rt.clone(),
+            background_tasks: Default::default(),
             voice: VoiceState::default(),
             call: Default::default(),
             live: Default::default(),
@@ -1647,6 +1663,7 @@ fn main() {
                 .menu(&menu)
                 .tooltip("Marsmelo")
                 .on_menu_event(|app, e| match e.id.as_ref() {
+                    _ if reset::in_progress() => (),
                     "open" => show_main(app.clone()),
                     "bar" => toggle_bar(app),
                     "stop" => {
@@ -1682,27 +1699,27 @@ fn main() {
             let remote = Arc::new(mm_remote::RemoteService::new(rt.clone(), emitter(&handle, false), Arc::new(mm_remote::KeychainStore)));
             let _ = app.state::<AppState>().remote.set(remote.clone());
             remote.submit(&rt.settings());
-            tauri::async_runtime::spawn(remote.run_worker());
+            let remote_task = tauri::async_runtime::spawn(remote.run_worker());
 
             // Telegram bridge (off unless switched on in Settings).
             let telegram = mm_telegram::TelegramService::new(rt.clone(), emitter(&handle, false));
             let _ = app.state::<AppState>().telegram.set(telegram.clone());
-            tauri::async_runtime::spawn(async move { telegram.apply() });
+            let telegram_task = tauri::async_runtime::spawn(async move { telegram.apply() });
 
             // Connectors and the schedule ticker.
             // Watches run in the background; their events go through the same emitter as a run's.
             rt.set_watch_emit(emitter(&handle, false));
             // `marsmelo mcp` (started by a coding agent) asks for confirmations and draws highlights here.
-            {
+            let link_task = {
                 let (rt_link, emit_link) = (rt.clone(), emitter(&handle, false));
                 let sock = mm_core::applink::socket_path(&rt.data_dir);
                 tauri::async_runtime::spawn(async move {
                     let _ = mm_core::applink::serve(rt_link, emit_link, sock).await;
-                });
-            }
+                })
+            };
             let rt2 = rt.clone();
             let h2 = handle.clone();
-            tauri::async_runtime::spawn(async move {
+            let schedule_task = tauri::async_runtime::spawn(async move {
                 rt2.sync_connectors().await;
                 loop {
                     let emit = emitter(&h2, true);
@@ -1711,6 +1728,7 @@ fn main() {
                     tokio::time::sleep(Duration::from_secs(20)).await;
                 }
             });
+            app.state::<AppState>().background_tasks.lock().unwrap().extend([remote_task, telegram_task, link_task, schedule_task]);
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -1728,7 +1746,7 @@ fn main() {
                     let _ = window.hide();
                 }
         })
-        .invoke_handler(tauri::generate_handler![
+        .invoke_handler(reset::guard(tauri::generate_handler![
             draw::draw_hits,
             timeline::timeline_runs,
             timeline::timeline_detail,
@@ -1757,6 +1775,7 @@ fn main() {
             request_permissions,
             reset_permissions,
             open_privacy,
+            open_openrouter_keys,
             chats,
             messages,
             rename_chat,
@@ -1843,6 +1862,7 @@ fn main() {
             trust::privacy_report,
             trust::privacy_clear,
             trust::reset_memory,
+            reset::reset_everything,
             trust::budget_status,
             trust::budget_continue,
             watch::watch_start,
@@ -1853,7 +1873,7 @@ fn main() {
             updates::update_skip,
             updates::update_launched,
             updates::update_apply,
-        ])
+        ]))
         .build(tauri::generate_context!())
         .expect("error while building Marsmelo")
         .run(|app, event| {

@@ -74,6 +74,29 @@ const db={
           {run_id:19,idx:2,tool:'set_text',label:'Fill Amount',status:'failed',detail:'not on screen',started_at:now()-86400*2+40,finished_at:now()-86400*2+41,undo:null,undone_at:null}]}
   }
 };
+if(/[?&]fresh=1/.test(location.search)){
+  db.has_key=false;db.settings.onboarded=false;db.settings.custom_instructions='';
+  for(const key of ['chats','memories','skills','runs','schedules','connectors','status','skillFiles','inst_sug','inst_sc','dreamLog'])db[key]=[];
+  db.messages={};db.tl={qs:[],runs:[],steps:{}};db.tg={enabled:false,token:null,chats:[]};
+}
+// First-run previews: ?onboard&perms=missing|some|all&key=saved (default: missing, no key).
+const firstRun=new URLSearchParams(location.search);
+const obPreview=firstRun.has('onboard');
+const persistPreview=obPreview&&firstRun.get('persist')==='1';
+let obMic='notDetermined';
+if(obPreview){
+  const perms=firstRun.get('perms');
+  db.perms={accessibility:perms==='some'||perms==='all',screen_recording:perms==='all'};
+  obMic=perms==='all'?'authorized':'notDetermined';
+  db.has_key=firstRun.get('key')==='saved';
+  db.chats=[];db.messages={};db.settings.custom_instructions='';
+  if(persistPreview)try{const saved=sessionStorage.getItem('onboarding:'+location.search);
+    if(saved){const o=JSON.parse(saved);db.settings=o.settings;db.has_key=o.has_key;}
+  }catch(e){}
+}
+function persistOnboarding(){
+  if(persistPreview)try{sessionStorage.setItem('onboarding:'+location.search,JSON.stringify({settings:db.settings,has_key:db.has_key}));}catch(e){}
+}
 const MODELS=[
   {id:'google/gemini-2.5-flash',name:'Gemini 2.5 Flash',context:1048576,prompt_per_m:0.3,completion_per_m:2.5,image_input:true,tools:true,free:false},
   {id:'google/gemini-2.5-flash-lite',name:'Gemini 2.5 Flash Lite',context:1048576,prompt_per_m:0.1,completion_per_m:0.4,image_input:true,tools:true,free:false},
@@ -204,7 +227,7 @@ const H={
   app_state:()=>({settings:db.settings,has_key:db.has_key,permissions:db.perms,running:db.running,agents:[{kind:'codex',path:'/opt/homebrew/bin/codex',version:'0.46.0',signed_in:true},{kind:'claude-code',path:'/usr/local/bin/claude',version:'2.1.0',signed_in:false}],version:'0.1.0',data_dir:'/Users/demo/Library/Application Support/Marsmelo'}),
   remote_status:()=>({enabled:!!db.settings.remote_enabled,connected:true,phones:db.phones||0,note:null,error:null,insecure_http:true,local_only:false,pairing_link:'http://192.168.1.20:8787/#r=demo&k=demo',qr_svg:'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 21 21" shape-rendering="crispEdges"><rect width="21" height="21" fill="#fff"/>'+Array.from({length:21*21},(_,i)=>{const x=i%21,y=Math.floor(i/21);const f=(x<7&&y<7)||(x>13&&y<7)||(x<7&&y>13);return (f?((x%6===0||y%6===0||x%6===6||y%6===6||(x%7>1&&x%7<5&&y%7>1&&y%7<5))):((x*7+y*13+x*y)%3===0))?'<rect x="'+x+'" y="'+y+'" width="1" height="1" fill="#121212"/>':'';}).join('')+'</svg>'}),
   remote_reset_pairing:()=>{db.phones=0;return null;},
-  save_settings:({settings})=>{db.settings=settings;emit('settings',settings);return null;},
+  save_settings:({settings})=>{db.settings=settings;persistOnboarding();emit('settings',settings);return null;},
   set_mode:({mode})=>{db.settings.mode=mode;emit('settings',db.settings);return null;},
   set_api_key:({key})=>{db.has_key=!!key;return db.has_key;},
   test_key:async()=>{await sleep(500);return {data:{label:'sk-or-v1-abc…',limit:10,usage:3.21,limit_remaining:6.79}};},
@@ -228,7 +251,7 @@ const H={
   connect_save:({key,openrouter,providerName,baseUrl,model})=>{
     if(key)db.has_key=true;
     Object.assign(db.settings,{provider:openrouter?'openrouter':'openai-compatible',provider_name:providerName,base_url:baseUrl,brain_model:model});
-    emit('settings',db.settings);return {settings:db.settings,has_key:db.has_key};},
+    persistOnboarding();emit('settings',db.settings);return {settings:db.settings,has_key:db.has_key};},
   /* Local models: ?local=none (nothing running), ?local=novision (tools model only), default (Ollama with a good model) */
   local_scan:async({url})=>{
     await sleep(500);
@@ -248,7 +271,7 @@ const H={
   stt_test:async({url})=>{await sleep(500);if(!url)throw 'No speech server address is set. Add one in Settings, Voice, or switch back to the Mac\'s own dictation.';return {ms:640,text:'',base_url:url,local:/127\.0\.0\.1|localhost/.test(url)};},
   list_models:({filter})=>{const f=(filter||'').toLowerCase();return MODELS.filter(m=>!f||(m.id+m.name).toLowerCase().includes(f));},
   request_permissions:()=>{db.perms={accessibility:true,screen_recording:true};return db.perms;},
-  open_privacy:()=>null,
+  open_openrouter_keys:()=>{console.log('[mock] open https://openrouter.ai/keys');return null;},
   chats:()=>db.chats.slice().sort((a,b)=>b.updated_at-a.updated_at),
   messages:({chatId})=>db.messages[chatId]||[],
   rename_chat:({chatId,title})=>{db.chats.find(c=>c.id===chatId).title=title;return null;},
@@ -339,7 +362,7 @@ const H={
   voice_stop:()=>{const ev=o=>emit('voice',{...o,session:window.__vsid});clearInterval(window.__vi);setTimeout(()=>{ev({type:'final',text:'open Safari and go to apple dot com'});ev({type:'end'});},300);return true;},
   voice_cancel:()=>{const ev=o=>emit('voice',{...o,session:window.__vsid});clearTimeout(window.__vt);clearInterval(window.__vi);ev({type:'end'});return true;},hide_bar:()=>{console.log('[mock] hide_bar');return null;},
   /* call mode + permissions (?perm=denied|speech|ask|ok, ?call=1|muted|working|queued|speaking, ?callmin) */
-  voice_permissions:()=>{const m=(/[?&]perm=(\w+)/.exec(location.search)||[0,'ok'])[1];return m==='denied'?{mic:'denied',speech:'authorized'}:m==='speech'?{mic:'authorized',speech:'denied'}:m==='both'?{mic:'denied',speech:'denied'}:m==='ask'?{mic:'notDetermined',speech:'notDetermined'}:{mic:'authorized',speech:'authorized'};},
+  voice_permissions:()=>{if(obPreview)return {mic:obMic,speech:obMic};const m=(/[?&]perm=(\w+)/.exec(location.search)||[0,'ok'])[1];return m==='denied'?{mic:'denied',speech:'authorized'}:m==='speech'?{mic:'authorized',speech:'denied'}:m==='both'?{mic:'denied',speech:'denied'}:m==='ask'?{mic:'notDetermined',speech:'notDetermined'}:{mic:'authorized',speech:'authorized'};},
   call_start:()=>{emit('call',{type:'ui',active:true,minimized:false,muted:false});return null;},
   call_stop:()=>{emit('call',{type:'ui',active:false,minimized:false,muted:false});emit('call',{type:'ended',reason:'ended'});return null;},
   // ---- trust (G5) ----
@@ -355,6 +378,11 @@ const H={
     {run_id:6,task:'Summarise this page',started_at:now()-90000,status:'done',requests:1,bytes:0,kinds:['text','ax_tree'],blocked:1,details:[{ts:now()-90000,provider:'OpenRouter',model:'deepseek/deepseek-v4.1-flash',host:'openrouter.ai',bytes:9000,kinds:'text,ax_tree',local:false,blocked:true}]}]}),
   privacy_clear:()=>null,
   reset_memory:()=>3,
+  reset_everything:({confirm})=>{
+    if(typeof confirm!=='string'||confirm.trim().toLowerCase()!=='delete')throw 'Type delete to confirm';
+    setTimeout(()=>{location.search='?onboard&fresh=1&perms=some';},950);
+    return null;
+  },
   budget_status:()=>{const cap=db.settings.daily_cap_usd||0,spent=window.__mockSpent!=null?window.__mockSpent:(/budget=over/.test(location.search)?cap*1.05:cap*0.62);const pct=cap?spent/cap*100:0;const lvl=pct>=100?100:pct>=80?80:pct>=50?50:0;return {cap_usd:cap,spent_usd:spent,percent:pct,level:lvl,paused:!!cap&&lvl>=100&&!window.__mockCont,continued:!!cap&&lvl>=100&&!!window.__mockCont};},
   budget_continue:()=>{window.__mockCont=true;return H.budget_status();},
   // ---- watch (G8) ---- ?watch=1 starts with two watches; ?watch=full starts with three
@@ -374,7 +402,7 @@ const H={
   live_mute:()=>null,
   live_interrupt:()=>null,
   call_state:()=>({active:/[?&]call/.test(location.search),minimized:false,muted:/call=muted/.test(location.search)}),
-  call_requeue:()=>null,call_pill_saved:()=>null,call_pill_reset:()=>null,open_privacy:a=>{console.log('[mock] open_privacy',a);return null;},
+  call_requeue:()=>null,call_pill_saved:()=>null,call_pill_reset:()=>null,open_privacy:a=>{console.log('[mock] open_privacy',a);if(obPreview){if(a.pane==='accessibility')db.perms.accessibility=true;if(a.pane==='screen')db.perms.screen_recording=true;if(a.pane==='mic')obMic='authorized';}return null;},
   island_hide:()=>null,island_resize:()=>null,island_saved:()=>null,island_reset:()=>null,
   set_action_speed:a=>{const o=['deliberate','balanced','fast'],cur=db.settings.action_speed||'balanced';const n=a&&a.speed?a.speed:o[(o.indexOf(cur)+1)%3];db.settings.action_speed=n;db.settings.confirm_seconds={deliberate:5,balanced:3,fast:2}[n];emit('settings',db.settings);return {speed:n,label:n,confirm_seconds:db.settings.confirm_seconds};},
   follow_up:a=>{if(!db.running)return {kind:'idle',queued:0};const t=String(a.text||'').trim();const k=/^(actually|no|wait|instead)\b/i.test(t)?'steer':/^stop|cancel$/i.test(t)?'stop':'queued';window.__mockQ=(window.__mockQ||0)+(k==='queued'?1:0);emit('island',{type:'queued',count:window.__mockQ});return {kind:k,queued:window.__mockQ};},
@@ -387,11 +415,11 @@ const invoke=async(cmd,args)=>{
 };
 window.__TAURI__={core:{invoke},event:{listen}};
 window.__mock={emit,mm,db,H};
-// Screenshot helpers: ?page=timeline&open=23,21  ?ob=0..4
+// Screenshot helpers: ?page=timeline&open=23,21  ?ob=0..3
 setTimeout(()=>{
   const q=new URLSearchParams(location.search);
   if(window.MMApp&&q.get('page'))window.MMApp.navigate(q.get('page'));
-  const ob=q.get('ob');if(ob!=null&&window.MMOnboarding)window.MMOnboarding.goto(Number(ob));
+  const ob=q.get('ob');if(ob!=null&&window.MMOnboarding){if(!document.querySelector('.ob-m'))window.MMOnboarding.open();window.MMOnboarding.goto(Number(ob));}
   const op=q.get('open');if(op)setTimeout(async()=>{for(const id of op.split(',')){const b=document.querySelector('.tl-head[data-id="'+id+'"]');b&&b.click();await sleep(80);}},500);
 },500);
 
@@ -452,5 +480,6 @@ if(/bar\.html/.test(location.pathname)&&location.search.includes('open'))setTime
 // Preview helpers: ?page=bots opens a page; ?page=cta also presses "Get it first on Beta"; &channel=beta starts on Beta.
 {const m=/[?&]page=(\w+)/.exec(location.search);
  if(m)setTimeout(()=>{const go=p=>{const b=document.querySelector(`[data-act="nav"][data-p="${p}"]`);b&&b.click();};
-   if(m[1]==='cta'){go('bots');setTimeout(()=>{const c=document.querySelector('[data-act="bots-beta"]');c&&c.click();},400);}else go(m[1]);},700);}
+   if(m[1]==='cta'){go('bots');setTimeout(()=>{const c=document.querySelector('[data-act="bots-beta"]');c&&c.click();},400);}else go(m[1]);
+   if(/[?&]resetmodal=1/.test(location.search))setTimeout(()=>{const b=document.querySelector('[data-act=tr-reset-all]');b?.scrollIntoView({block:'center'});b?.click();},400);},700);}
 })();

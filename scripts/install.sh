@@ -28,6 +28,7 @@
 #   --from-source      build and install from source (the old flow)
 #   --yes, -y          do not ask before replacing an existing app
 #   --dry-run          download and verify into a temp folder, install nothing
+#   --no-open          do not open the app after installation
 #   --help             this text
 #
 # Environment (mostly for tests):
@@ -38,6 +39,7 @@
 #                          (default https://api.github.com/repos/<repo>/releases?per_page=20)
 #   MARSMELO_APP_DIR       where Marsmelo.app goes         (default /Applications, else ~/Applications)
 #   MARSMELO_BIN_DIR       where the command goes          (default ~/.local/bin)
+#   MARSMELO_NO_OPEN=1     do not open the app after installation
 #   MARSMELO_NO_TTY=1      never ask on the terminal (answers "no" unless --yes)
 #   MARSMELO_RELEASE_PUBKEY  use this OpenSSH public key line instead of RELEASE_PUBKEY (tests only;
 #                          the script says so out loud when it is set)
@@ -76,6 +78,7 @@ Marsmelo installer: curl -fsSL <url>/install.sh | sh -s -- [options]
   --from-source      build and install from source (needs Xcode tools and Rust)
   --yes, -y          do not ask before replacing an existing app
   --dry-run          download and verify into a temp folder, install nothing
+  --no-open          do not open the app after installation (or set MARSMELO_NO_OPEN=1)
   --help             this text
 
 No sudo. Installs Marsmelo.app to /Applications (or ~/Applications) and the marsmelo
@@ -242,6 +245,23 @@ choose_app_dir() {
   fi
 }
 
+# stdin may be the installer itself (curl | sh); GUI availability is independent of a TTY.
+next_steps() {
+  say "Next steps"
+  if [ "$DRY_RUN" = 0 ] && [ "$NO_OPEN" = 0 ] &&
+    [ "$(uname -s)" = Darwin ] &&
+    [ -z "${SSH_CONNECTION+x}${SSH_TTY+x}" ] &&
+    launchctl print "gui/$(id -u)" >/dev/null 2>&1 &&
+    open "$1" >/dev/null 2>&1; then
+    note "Marsmelo is opening."
+  else
+    note "Open Marsmelo from $APP_DIR."
+  fi
+  note "Setup walks you through Accessibility, Screen Recording and Microphone,"
+  note "then getting a key or trying practice mode."
+  note "Update later with: marsmelo update    Remove with: marsmelo uninstall"
+}
+
 install_release() {
   [ "$(uname -s)" = Darwin ] || die "Marsmelo is a Mac app for now (Apple Silicon and Intel). Windows is planned after the Mac release."
   command -v curl >/dev/null 2>&1 || die "curl is needed."
@@ -342,17 +362,7 @@ install_release() {
       note "  echo 'export PATH=\"$BIN_DIR:\$PATH\"' >> ~/.zshrc && source ~/.zshrc"
       ;;
   esac
-  cat <<MSG
-
-Next steps
-1. Open Marsmelo from $APP_DIR.
-2. System Settings > Privacy & Security, switch Marsmelo on under:
-   - Accessibility    (needed to act in your apps)
-   - Screen Recording (only for the screenshot fallback)
-   - Microphone       (only for voice input)
-3. Try it with no key:  marsmelo run "click New Message, then type hello" --practice --demo
-Update later with:  marsmelo update      Remove with:  marsmelo uninstall
-MSG
+  next_steps "$DEST"
 }
 
 # The old flow: build from a checkout. Piped from curl there is no checkout, so clone one.
@@ -440,20 +450,15 @@ from_source() {
     *) echo "Add this to your shell profile so 'marsmelo' is found:  export PATH=\"$CLI_DEST:\$PATH\"" ;;
   esac
 
-  say "Done. Next steps"
-  cat <<'MSG'
-1. Open Marsmelo from Applications (no Gatekeeper prompt: you built it yourself).
-2. System Settings > Privacy & Security, switch Marsmelo on under:
-   - Accessibility    (needed to act in your apps)
-   - Screen Recording (only for the screenshot fallback)
-   - Microphone       (only for voice input)
-3. Try it with no key:  marsmelo run "click New Message, then type hello" --practice --demo
-MSG
+  say "Done"
+  next_steps "$APP_DEST"
 }
 
 main() {
   YES=0
   DRY_RUN=0
+  NO_OPEN=0
+  [ "${MARSMELO_NO_OPEN:-0}" != 1 ] || NO_OPEN=1
   FROM_SOURCE=0
   WANT_VERSION=""
   CHANNEL=stable
@@ -461,6 +466,7 @@ main() {
     case "$1" in
       --yes | -y) YES=1 ;;
       --dry-run) DRY_RUN=1 ;;
+      --no-open) NO_OPEN=1 ;;
       --from-source) FROM_SOURCE=1 ;;
       --version)
         [ $# -ge 2 ] || die "--version needs a value, e.g. --version v0.2.0"
@@ -483,7 +489,12 @@ main() {
     shift
   done
   case "$CHANNEL" in stable | beta) ;; *) die "Unknown channel: $CHANNEL (use stable or beta)" ;; esac
-  if [ "$FROM_SOURCE" = 1 ]; then from_source; else install_release; fi
+  if [ "$FROM_SOURCE" = 1 ]; then
+    [ "$DRY_RUN" = 0 ] || die "--dry-run is only supported for release installs."
+    from_source
+  else
+    install_release
+  fi
 }
 
 main "$@"

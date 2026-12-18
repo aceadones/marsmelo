@@ -132,7 +132,7 @@ test('each window may call exactly the commands its scripts call', () => {
 });
 
 test('the small windows cannot reach settings, keys, connectors, rules or updates', () => {
-  const risky = ['save-settings', 'set-api-key', 'save-connector', 'delete-connector', 'rules-set', 'update-apply', 'import-skill-file', 'stt-test', 'connect-save', 'set-telegram-token', 'reveal-data-dir'];
+  const risky = ['save-settings', 'set-api-key', 'save-connector', 'delete-connector', 'rules-set', 'update-apply', 'import-skill-file', 'stt-test', 'connect-save', 'set-telegram-token', 'reveal-data-dir', 'reset-everything'];
   for (const w of ['bar', 'island', 'callpill', 'pillctl', 'overlay']) {
     const granted = capOf(w).permissions;
     for (const r of risky) assert.ok(!granted.includes('allow-' + r), `${w} may call ${r}`);
@@ -157,4 +157,60 @@ test('the CSP forbids remote scripts, eval and outside connections', () => {
   assert.ok(!/https?:\/\/(?!ipc\.localhost)|\*/.test(csp), 'no remote origins or wildcards');
   for (const d of ['object-src', 'base-uri', 'form-action', 'frame-src', 'frame-ancestors']) assert.deepStrictEqual(dir[d], ["'none'"], d);
   assert.deepStrictEqual(dir['connect-src'], ['ipc:', 'http://ipc.localhost']);
+});
+
+test('delete all data requires typed confirmation for both click and Enter', async () => {
+  const vm = require('node:vm');
+  const listeners = {};
+  const invoked = [];
+  const fieldListeners = {};
+  const field = {
+    value: '', disabled: false,
+    addEventListener: (type, fn) => { fieldListeners[type] = fn; },
+    focus() {},
+  };
+  const button = { dataset: { act: 'tr-reset-all-go' }, closest(selector) { return selector === '[data-act]' ? this : null; } };
+  const open = { dataset: { act: 'tr-reset-all' }, closest(selector) { return selector === '[data-act]' ? this : null; } };
+  const find = selector => selector === '#tr-reset-confirm' ? field : button;
+  const document = {
+    addEventListener(type, fn) { (listeners[type] ||= []).push(fn); },
+    querySelector: find,
+  };
+  const click = async target => {
+    for (const listener of listeners.click) await listener({ target });
+  };
+  button.click = () => click(button);
+  const X = {
+    S: {}, pages: {}, TITLES: {}, AFTER: {}, PAGES: [],
+    renderNav() {}, toast() {}, closeModal() {},
+    modal(html) {
+      button.disabled = /data-act="tr-reset-all-go" disabled/.test(html);
+      return { querySelector: find };
+    },
+    inv: async (command, args) => { invoked.push([command, args.confirm]); },
+  };
+  vm.runInNewContext(read(UI, 'trust.js'), {
+    window: { MMX: X, __TAURI__: { event: { listen() {} } } }, document,
+  });
+  await click(open);
+  assert.equal(button.disabled, true);
+  for (const wrong of ['', 'del', 'delete now']) {
+    field.value = wrong;
+    fieldListeners.input();
+    assert.equal(button.disabled, true);
+    fieldListeners.keydown({ key: 'Enter', preventDefault() {} });
+    await click(button);
+  }
+  assert.deepEqual(invoked, []);
+  // Even a forced click with the DOM button enabled must check the field.
+  button.disabled = false;
+  await click(button);
+  assert.deepEqual(invoked, []);
+  field.value = ' DELETE ';
+  fieldListeners.input();
+  assert.equal(button.disabled, false);
+  fieldListeners.keydown({ key: 'Enter', preventDefault() {} });
+  await Promise.resolve();
+  assert.deepEqual(invoked, [['reset_everything', ' DELETE ']]);
+  assert.equal(button.disabled, true);
 });

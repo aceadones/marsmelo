@@ -13,9 +13,9 @@ base64 = "0.22"
 futures-util = { version = "0.3.34", default-features = false, features = ["sink"] }
 hkdf = "0.12"
 hmac = "0.12"
-mm-core = { version = "0.1.0", path = "../mm-core" }
-mm-relay = { version = "0.1.0", path = "../mm-relay" }
-mm-sys = { version = "0.1.0", path = "../mm-sys" }
+mm-core = { version = "0.1.1", path = "../mm-core" }
+mm-relay = { version = "0.1.1", path = "../mm-relay" }
+mm-sys = { version = "0.1.1", path = "../mm-sys" }
 qrcode = { version = "0.15", default-features = false, features = ["svg"] }
 rand = "0.8"
 serde = { version = "1.0.230", features = ["derive"] }

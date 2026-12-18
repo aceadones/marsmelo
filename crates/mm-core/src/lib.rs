@@ -373,6 +373,8 @@ impl Drop for Reservation {
 
 pub struct Runtime {
     pub store: Store,
+    // Declared after the store so the SQLite connection is dropped first.
+    _data_lock: Option<std::fs::File>,
     pub data_dir: PathBuf,
     pub connectors: Connectors,
     agents_cache: tokio::sync::RwLock<Option<Vec<mm_agents::AgentInfo>>>,
@@ -398,6 +400,9 @@ pub fn default_data_dir() -> PathBuf {
 
 impl Runtime {
     pub fn open(data_dir: &Path) -> Result<Arc<Runtime>> {
+        if mm_sys::data_reset::has_pending(data_dir)? {
+            bail!("Marsmelo has a pending reset. Open the desktop app to finish it.");
+        }
         // Chats, step text and connector settings: for this user only.
         // Only a folder Marsmelo made, or one that already holds its database, is locked down: MARSMELO_DATA
         // may point anywhere, and a shared folder must keep its mode.
@@ -407,6 +412,7 @@ impl Runtime {
         } else {
             std::fs::create_dir_all(data_dir)?;
         }
+        let data_lock = mm_sys::data_reset::lock_runtime(data_dir)?;
         let store = Store::open_with_secrets(&data_dir.join("marsmelo.db"), Arc::new(keyguard::KeychainSecrets))?;
         if ours {
             let _ = mm_sys::fsperm::private_data_folder(data_dir);
@@ -418,6 +424,7 @@ impl Runtime {
         skills::seed_examples(&skills::skills_dir(data_dir));
         Ok(Arc::new(Runtime {
             store,
+            _data_lock: Some(data_lock),
             data_dir: data_dir.to_path_buf(),
             connectors: Connectors::default(),
             agents_cache: Default::default(),
@@ -436,6 +443,7 @@ impl Runtime {
     pub fn open_in_memory() -> Result<Arc<Runtime>> {
         Ok(Arc::new(Runtime {
             store: Store::open_in_memory()?,
+            _data_lock: None,
             data_dir: std::env::temp_dir().join("marsmelo-test"),
             connectors: Connectors::default(),
             agents_cache: Default::default(),

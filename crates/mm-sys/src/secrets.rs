@@ -21,6 +21,12 @@ pub fn delete(service: &str, account: &str) {
     imp::delete(service, account)
 }
 
+/// Remove every credential under our service, including dynamically named connector
+/// tokens (connector/<id>/<NAME>), even when their database row has already gone.
+pub fn wipe_all() -> Result<()> {
+    imp::wipe_service("Marsmelo")
+}
+
 /// The secret as text.
 pub fn get_string(service: &str, account: &str) -> Option<String> {
     get(service, account).and_then(|b| String::from_utf8(b).ok())
@@ -48,6 +54,16 @@ mod imp {
             .map_err(|e| anyhow!("could not save it in the Keychain: {e}"))
     }
 
+    pub fn wipe_service(service: &str) -> Result<()> {
+        use security_framework::item::{ItemClass, ItemSearchOptions};
+        // SecItemDelete matches the entire service without loading any password data.
+        match ItemSearchOptions::new().class(ItemClass::generic_password()).service(service).delete() {
+            Ok(()) => Ok(()),
+            Err(e) if e.code() == -25300 => Ok(()), // errSecItemNotFound
+            Err(e) => Err(anyhow!("could not clear the Keychain: {e}")),
+        }
+    }
+
     pub fn delete(service: &str, account: &str) {
         let _ = security_framework::passwords::delete_generic_password(service, account);
     }
@@ -58,7 +74,7 @@ mod imp {
     use super::{WINDOWS_MAX_BLOB, target_name};
     use anyhow::{Result, anyhow, bail};
     use windows::Win32::Security::Credentials::{
-        CRED_FLAGS, CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC, CREDENTIALW, CredDeleteW, CredFree, CredReadW, CredWriteW,
+        CRED_FLAGS, CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC, CREDENTIALW, CredDeleteW, CredEnumerateW, CredFree, CredReadW, CredWriteW,
     };
     use windows::core::{PCWSTR, PWSTR};
 
@@ -105,6 +121,35 @@ mod imp {
         unsafe { CredWriteW(&cred, 0) }.map_err(|e| anyhow!("could not save it in Windows Credential Manager: {e}"))
     }
 
+    pub fn wipe_service(service: &str) -> Result<()> {
+        use windows::Win32::Foundation::ERROR_NOT_FOUND;
+        let filter = wide(&format!("{service}/*"));
+        let mut count = 0;
+        let mut credentials = std::ptr::null_mut();
+        unsafe {
+            if let Err(e) = CredEnumerateW(PCWSTR(filter.as_ptr()), None, &mut count, &mut credentials) {
+                return if e.code() == ERROR_NOT_FOUND.to_hresult() {
+                    Ok(())
+                } else {
+                    Err(anyhow!("could not enumerate Marsmelo credentials: {e}"))
+                };
+            }
+            // Only use credential names; never inspect credential blobs.
+            let mut result = Ok(());
+            for i in 0..count as usize {
+                let c = &**credentials.add(i);
+                if c.Type == CRED_TYPE_GENERIC
+                    && let Err(e) = CredDeleteW(PCWSTR(c.TargetName.0), CRED_TYPE_GENERIC, None)
+                    && e.code() != ERROR_NOT_FOUND.to_hresult()
+                {
+                    result = Err(anyhow!("could not clear Windows Credential Manager: {e}"));
+                }
+            }
+            CredFree(credentials as *const _);
+            result
+        }
+    }
+
     pub fn delete(service: &str, account: &str) {
         let target = wide(&target_name(service, account));
         let _ = unsafe { CredDeleteW(PCWSTR(target.as_ptr()), CRED_TYPE_GENERIC, None) };
@@ -122,6 +167,7 @@ mod imp {
         bail!("secret storage is only available on macOS and Windows")
     }
     pub fn delete(_: &str, _: &str) {}
+    pub fn wipe_service(_: &str) -> Result<()> { Ok(()) }
 }
 
 #[cfg(test)]
@@ -134,6 +180,7 @@ mod tests {
         assert_eq!(target_name("Marsmelo", "remote-pairing"), "Marsmelo/remote-pairing");
     }
 
+    #[cfg(not(any(target_os = "macos", windows)))]
     #[test]
     fn a_missing_secret_is_none() {
         assert!(get("Marsmelo-test-nothing-here", "nobody").is_none());

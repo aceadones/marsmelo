@@ -5,6 +5,7 @@
 use mm_update::sign::sign_for_tests;
 use mm_update::verify::sha256_bytes;
 use std::path::{Path, PathBuf};
+use std::os::unix::fs::PermissionsExt;
 use std::process::{Command, Output};
 
 fn script() -> PathBuf {
@@ -46,6 +47,31 @@ impl Fixture {
         std::fs::write(&path, format!("[{}]", items.join(","))).unwrap();
         path
     }
+    fn fake_path(&self) -> std::ffi::OsString {
+        std::env::join_paths(std::iter::once(self.root.join("fake-bin"))
+            .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap()))).unwrap()
+    }
+    // Exercise the closing helper with explicit states, while every installer process still
+    // inherits MARSMELO_NO_OPEN=1. open and launchctl resolve to our stubs.
+    fn next_steps(&self, dry_run: &str, no_open: &str, open_status: &str) -> Output {
+        let src = std::fs::read_to_string(script()).unwrap();
+        let definitions = src.strip_suffix("main \"$@\"\n").unwrap();
+        let code = format!("{definitions}\nDRY_RUN=$1; NO_OPEN=$2; APP_DIR=$3; next_steps \"$APP_DIR/Marsmelo.app\"");
+        Command::new("/bin/sh")
+            .arg("-c")
+            .arg(code)
+            .arg("next-steps")
+            .args([dry_run, no_open])
+            .arg(self.apps().join("Custom Apps"))
+            .env("MARSMELO_NO_OPEN", "1")
+            .env_remove("SSH_CONNECTION")
+            .env_remove("SSH_TTY")
+            .env("PATH", self.fake_path())
+            .env("OPEN_LOG", self.root.join("open.log"))
+            .env("FAKE_OPEN_STATUS", open_status)
+            .output()
+            .unwrap()
+    }
     fn run_env(&self, args: &[&str], list: &Path) -> Output {
         Command::new("/bin/sh")
             .arg(script())
@@ -56,6 +82,11 @@ impl Fixture {
             .env("MARSMELO_BIN_DIR", self.bin())
             .env("MARSMELO_RELEASE_PUBKEY", test_pub())
             .env("MARSMELO_NO_TTY", "1")
+            .env("MARSMELO_NO_OPEN", "1")
+            .env_remove("SSH_CONNECTION")
+            .env_remove("SSH_TTY")
+            .env("PATH", self.fake_path())
+            .env("OPEN_LOG", self.root.join("open.log"))
             .env("TMPDIR", &self.root)
             .output()
             .unwrap()
@@ -69,6 +100,11 @@ impl Fixture {
             .env("MARSMELO_APP_DIR", self.apps())
             .env("MARSMELO_BIN_DIR", self.bin())
             .env("MARSMELO_NO_TTY", "1")
+            .env("MARSMELO_NO_OPEN", "1")
+            .env_remove("SSH_CONNECTION")
+            .env_remove("SSH_TTY")
+            .env("PATH", self.fake_path())
+            .env("OPEN_LOG", self.root.join("open.log"))
             .env("TMPDIR", &self.root);
         if let Some(k) = key {
             c.env("MARSMELO_RELEASE_PUBKEY", k);
@@ -84,6 +120,11 @@ impl Fixture {
             .env("MARSMELO_BIN_DIR", self.bin())
             .env("MARSMELO_RELEASE_PUBKEY", test_pub())
             .env("MARSMELO_NO_TTY", "1")
+            .env("MARSMELO_NO_OPEN", "1")
+            .env_remove("SSH_CONNECTION")
+            .env_remove("SSH_TTY")
+            .env("PATH", self.fake_path())
+            .env("OPEN_LOG", self.root.join("open.log"))
             .env("TMPDIR", &self.root)
             .output()
             .unwrap()
@@ -99,6 +140,18 @@ fn fixture(good_sum: bool, marker: &str) -> Fixture {
 fn fixture_tags(good_sum: bool, marker: &str, tags: &[&str]) -> Fixture {
     let t = tempfile::tempdir().unwrap();
     let root = t.path().canonicalize().unwrap();
+    let fake_bin = root.join("fake-bin");
+    std::fs::create_dir(&fake_bin).unwrap();
+    // Neither LaunchServices nor an AppleScript targeting a real Marsmelo may run in a test.
+    for (name, body) in [
+        ("open", "#!/bin/sh\nprintf '%s\\n' \"$@\" >> \"$OPEN_LOG\"\nexit \"${FAKE_OPEN_STATUS:-0}\"\n"),
+        ("osascript", "#!/bin/sh\nexit 0\n"),
+        ("launchctl", "#!/bin/sh\nexit 0\n"),
+    ] {
+        let path = fake_bin.join(name);
+        std::fs::write(&path, body).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
     for tag in tags {
         make_release(&root, tag, good_sum, marker);
     }
@@ -139,7 +192,7 @@ fn arm64() -> bool {
 #[test]
 fn script_is_valid_shell() {
     for sh in ["/bin/sh", "/bin/bash"] {
-        let o = Command::new(sh).arg("-n").arg(script()).output().unwrap();
+        let o = Command::new(sh).arg("-n").arg(script()).env("MARSMELO_NO_OPEN", "1").output().unwrap();
         assert!(o.status.success(), "{sh} -n: {}", text(&o));
     }
     let src = std::fs::read_to_string(script()).unwrap();
@@ -161,6 +214,41 @@ fn dry_run_downloads_and_verifies_but_installs_nothing() {
     assert!(t.contains("Dry run: nothing installed"), "{t}");
     assert!(!f.apps().join("Marsmelo.app").exists());
     assert!(!f.bin().join("marsmelo").exists());
+    assert!(!f.root.join("open.log").exists(), "dry run called open");
+}
+
+#[test]
+fn closing_helper_opens_only_when_allowed_and_handles_failure() {
+    let f = fixture(true, "new");
+    let log = f.root.join("open.log");
+    // Test each suppression independently. No real open can run even in the positive case.
+    for (dry, no_open) in [("1", "0"), ("0", "1")] {
+        let o = f.next_steps(dry, no_open, "0");
+        assert!(o.status.success() && text(&o).contains("Open Marsmelo from"));
+        assert!(!log.exists());
+    }
+    let o = f.next_steps("0", "0", "0");
+    assert!(o.status.success() && text(&o).contains("Marsmelo is opening."));
+    assert_eq!(std::fs::read_to_string(&log).unwrap().trim(), f.apps().join("Custom Apps/Marsmelo.app").to_string_lossy());
+
+    let o = f.next_steps("0", "0", "1");
+    assert!(o.status.success() && text(&o).contains("Open Marsmelo from"));
+}
+
+#[test]
+fn no_open_env_installs_without_launching() {
+    if !arm64() {
+        return;
+    }
+    let f = fixture(true, "new");
+    let o = f.run(&["--version", "v0.2.0", "--yes"]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert!(f.apps().join("Marsmelo.app").exists());
+    assert!(text(&o).contains("Open Marsmelo from"));
+    assert!(!f.root.join("open.log").exists(), "MARSMELO_NO_OPEN called open");
+    let o = f.run(&["--version", "v0.2.0", "--yes", "--no-open"]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert!(!f.root.join("open.log").exists(), "--no-open called open");
 }
 
 #[test]
@@ -375,6 +463,11 @@ fn plain_http_downloads_are_refused() {
         .env("MARSMELO_DL_BASE", "http://example.com/dl")
         .env("MARSMELO_APP_DIR", f.apps())
         .env("MARSMELO_NO_TTY", "1")
+        .env("MARSMELO_NO_OPEN", "1")
+        .env_remove("SSH_CONNECTION")
+        .env_remove("SSH_TTY")
+        .env("PATH", f.fake_path())
+        .env("OPEN_LOG", f.root.join("open.log"))
         .env("TMPDIR", &f.root)
         .output()
         .unwrap();

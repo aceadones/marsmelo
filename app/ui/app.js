@@ -76,7 +76,7 @@ function closeModal(){$('#modal-root').innerHTML='';clearInterval(S.obPoll);}
 function applyTheme(){const t=S.settings.theme;if(t==='light'||t==='dark')document.documentElement.dataset.theme=t;else delete document.documentElement.dataset.theme;}
 function updateFoot(){
   const run=S.R&&!S.R.fin;
-  const need=S.st&&S.st.permissions&&!(S.st.permissions.accessibility&&S.st.permissions.screen_recording)&&!S.settings.practice;
+  const need=S.st&&S.st.permissions&&!S.st.permissions.accessibility&&!S.settings.practice;
   const d=$('#st-dot');
   d.className='dot '+(run?'pulse':need?'warn':'ok');
   $('#st-text').textContent=run?'Working':need?'Needs permission':'Ready';
@@ -113,7 +113,7 @@ async function navigate(page,chatId=null){
 }
 let pollT;
 async function renderMain(){
-  const tok=++S.tok;setTitle();clearInterval(pollT);if(S.page!=='settings'&&window.MMConnect)MMConnect.reset();
+  const tok=++S.tok;setTitle();clearInterval(pollT);if(S.page!=='settings'&&window.MMConnect&&!$('.ob-m'))MMConnect.reset();
   view.style.overflow=(S.page==='home'&&hasThread())?'hidden':'';
   view.scrollTop=0;
   const fn={home:pHome,timeline:()=>MMTimeline.page(),routines:pRoutines,memory:pMemory,connectors:pConnectors,bots:pBots,usage:pUsage,settings:pSettings}[S.page]||MMX.pages[S.page];
@@ -615,7 +615,8 @@ async function pSettings(){
   </div>
   ${instSec}
   <h2>Appearance</h2><div class="card rows">${row('Theme','',seg('theme',[['system','System'],['light','Light'],['dark','Dark']],s.theme||'system'))}</div>
-  <h2>About</h2><div class="card rows">${row('Marsmelo',`<span class="sel">v${esc(st.version||'')} · ${chLabel}</span>`,'')}${row('Release channel','<b class="chan-line">Stable</b>: tested releases. <b class="chan-line">Beta</b>: new features first, may have rough edges.',seg('update_channel',[['stable','Stable'],['beta','Beta']],ch))}${chanNote}${row('Check for updates','Looks at GitHub Releases when Marsmelo opens and every 6 hours. Updates never install while a task is running.',sw('auto_check_updates',s.auto_check_updates!==false)+`<button class="btn sm" data-act="upd-check">Check now</button>`)}${row('Welcome tour','Permissions, a practice run and connecting a model.',`<button class="btn sm" data-act="ob-open">Open</button>`)}${row('Data folder',`<span class="mono sel">${esc(st.data_dir||'')}</span>`,`<button class="btn sm" data-act="reveal-data">Show in Finder</button>`)}</div></div>`;
+  <h2>About</h2><div class="card rows">${row('Marsmelo',`<span class="sel">v${esc(st.version||'')} · ${chLabel}</span>`,'')}${row('Release channel','<b class="chan-line">Stable</b>: tested releases. <b class="chan-line">Beta</b>: new features first, may have rough edges.',seg('update_channel',[['stable','Stable'],['beta','Beta']],ch))}${chanNote}${row('Check for updates','Looks at GitHub Releases when Marsmelo opens and every 6 hours. Updates never install while a task is running.',sw('auto_check_updates',s.auto_check_updates!==false)+`<button class="btn sm" data-act="upd-check">Check now</button>`)}${row('Welcome tour','Permissions, model setup and practice mode.',`<button class="btn sm" data-act="ob-open">Open</button>`)}${row('Data folder',`<span class="mono sel">${esc(st.data_dir||'')}</span>`,`<button class="btn sm" data-act="reveal-data">Show in Finder</button>`)}</div>
+  <h2>Danger zone</h2><div class="card rows">${row('Reset Marsmelo','Delete your saved data and start setup again.','<button class="btn danger" data-act="tr-reset-all">Delete all my data…</button>')}</div></div>`;
 }
 function tgHtml(t){
   if(!t)return row('Telegram','Not available.','');
@@ -642,7 +643,7 @@ function paintPhone(rm){
 const cmCtx=()=>({raw:_inv,toast,settings:()=>S.settings,hasKey:()=>!!(S.st&&S.st.has_key),
   saved:o=>{if(o&&o.settings)S.settings=o.settings;if(S.st&&o)S.st.has_key=!!o.has_key;updateFoot();if(S.page==='settings'){const y=view.scrollTop;renderMain().then(()=>{view.scrollTop=y;});}}});
 AFTER.settings=tok=>{
-  const cm=$('#cm');if(cm)MMConnect.mount(cm,cmCtx());
+  const cm=$('#cm');if(cm&&!$('.ob-m'))MMConnect.mount(cm,cmCtx());
   const lm=$('#lm');if(lm&&window.MMLocal)MMLocal.mount(lm,cmCtx());
   if(S.settings.stt_provider==='server')sttFind();
   MMPerm.paint();
@@ -826,6 +827,7 @@ document.addEventListener('click',e=>{
   if(k!=='provider'&&k!=='theme'&&k!=='stt_provider')$$('button',b.parentNode).forEach(x=>x.classList.toggle('on',x===b));
 });
 document.addEventListener('keydown',e=>{
+  if($('.ob-m'))return;
   const mod=e.metaKey||e.ctrlKey;
   if(mod&&e.key==='n'){e.preventDefault();newTask();}
   else if(mod&&e.key==='k'){e.preventDefault();if(S.page!=='home')navigate('home',S.chatId).then(()=>$('#cin')&&$('#cin').focus());else{const t=$('#cin');t&&t.focus();}}
@@ -858,7 +860,7 @@ listen('settings',e=>{if(!savePending)S.settings=e.payload;applyTheme();updateFo
   await refreshState();await loadChats();
   // One ongoing conversation: open on it (unless it went idle or was closed).
   const ac=S.st&&S.st.active_chat;
-  if(ac!=null&&S.chats.some(c=>c.id===ac)){await navigate('home',ac);}else{renderNav();renderMain();}
+  if(ac!=null&&S.chats.some(c=>c.id===ac)){await navigate('home',ac);}else{renderNav();await renderMain();}
   if(S.st&&S.st.running&&S.R)updateFoot();
   if(S.st&&!S.settings.onboarded)openOnboarding();
 })();

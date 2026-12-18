@@ -15,6 +15,7 @@
 //! * [`proc`]: Windows only. Which processes and windows exist, by name and id (the Mac has
 //!   `lsappinfo` and NSWorkspace for this).
 
+pub mod data_reset;
 pub mod fsperm;
 pub mod launch;
 pub mod redact;

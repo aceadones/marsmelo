@@ -86,6 +86,33 @@ function paintBudget(b){
 async function loadBudget(){const b=await inv('budget_status');if(b!==ERR)paintBudget(b);}
 X.AFTER.usage=()=>{loadBudget();};
 
+/* ---------- Delete all data ---------- */
+const confirmsDelete=value=>value.trim().toLowerCase()==='delete';
+function openResetAll(){
+  const m=modal(`<div class="modal-h">Delete all your Marsmelo data?</div>
+  <div class="modal-b tr-reset-body">
+    <ul><li>Chats, memories, routines, schedules and watches</li><li>Settings, instructions, skills, usage history and logs</li><li>Saved API keys, tokens, phone pairing, app browser data and caches</li></ul>
+    <p>The app, marsmelo command and macOS permissions in System Settings stay.</p>
+    <p><b>This cannot be undone.</b></p>
+    <label for="tr-reset-confirm">Type delete to confirm</label>
+    <input class="input" id="tr-reset-confirm" autocomplete="off" spellcheck="false" autocapitalize="off">
+  </div><div class="modal-f"><span class="sp"></span><button class="btn ghost" data-act="close-modal">Cancel</button><button class="btn tr-delete" data-act="tr-reset-all-go" disabled>Delete everything</button></div>`);
+  const field=$('#tr-reset-confirm',m),button=$('[data-act="tr-reset-all-go"]',m);
+  field.addEventListener('input',()=>{button.disabled=!confirmsDelete(field.value);});
+  field.addEventListener('keydown',e=>{
+    if(e.key==='Enter'){e.preventDefault();if(!button.disabled&&confirmsDelete(field.value))button.click();}
+  });
+  field.focus();
+}
+async function resetAll(button){
+  const field=$('#tr-reset-confirm');
+  if(!field||button.disabled||!confirmsDelete(field.value))return;
+  button.disabled=true;field.disabled=true;
+  const r=await inv('reset_everything',{confirm:field.value});
+  if(r===ERR){field.disabled=false;button.disabled=!confirmsDelete(field.value);return;}
+  closeModal();toast('Deleted. Restarting…');
+}
+
 /* ---------- register ---------- */
 function register(id,title,icon,fn,after,beforeId){
   X.pages[id]=fn;X.TITLES[id]=title;if(after)X.AFTER[id]=after;
@@ -121,6 +148,8 @@ document.addEventListener('click',async e=>{
   else if(a==='tr-toggle'){const det=$('#tr-det-'+d.id);if(det)det.hidden=!det.hidden;}
   else if(a==='tr-clear-log'){const r=await inv('privacy_clear');if(r!==ERR){toast('Log cleared');X.renderMain();}}
   else if(a==='tr-continue'){const b=await inv('budget_continue');if(b!==ERR){toast('Continuing for today');paintBudget(b);}}
+  else if(a==='tr-reset-all')openResetAll();
+  else if(a==='tr-reset-all-go')await resetAll(el);
   else if(a==='tr-reset-memory'){
     modal(`<div class="modal-h">Reset memory?</div><div class="modal-b"><p style="color:var(--text-2)">Marsmelo will forget everything it learned: facts and notes about you, and the routines it picked up. Your chats, instructions and settings stay. This cannot be undone.</p></div><div class="modal-f"><span class="sp"></span><button class="btn ghost" data-act="close-modal">Cancel</button><button class="btn primary" data-act="tr-reset-memory-go">Reset memory</button></div>`);}
   else if(a==='tr-reset-memory-go'){closeModal();const n=await inv('reset_memory');if(n!==ERR)toast(n?`Forgot ${n} item${n===1?'':'s'}`:'Memory was already empty');}

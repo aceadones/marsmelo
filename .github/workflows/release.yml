@@ -247,26 +247,36 @@ jobs:
             *-*) echo "prerelease=true" >> "$GITHUB_OUTPUT"; echo "latest=false" >> "$GITHUB_OUTPUT" ;;
             *)   echo "prerelease=false" >> "$GITHUB_OUTPUT"; echo "latest=true" >> "$GITHUB_OUTPUT" ;;
           esac
+      - name: Write the release text
+        run: |
+          # The text people read in the app's update view: docs/RELEASE-NOTES-<tag>.md when it exists,
+          # then the standing install and signing note.
+          notes="docs/RELEASE-NOTES-${GITHUB_REF_NAME}.md"
+          : > release-body.md
+          if [ -f "$notes" ]; then cat "$notes" >> release-body.md; printf '\n---\n\n' >> release-body.md; fi
+          cat >> release-body.md <<'EOF_BODY'
+          Free, unsigned-by-Apple builds. Every release is signed: `SHA256SUMS.sig` is an Ed25519
+          signature over `SHA256SUMS`, checked by the app and by `install.sh` before anything is
+          installed. To check it yourself, see "Signing releases" in docs/RELEASING.md.
+
+          Install from Terminal (no sudo, checks SHA-256 for you):
+
+          ```
+          curl -fsSL https://github.com/__REPO__/releases/latest/download/install.sh | sh
+          ```
+
+          Beta releases are marked "Pre-release" and only reach people who chose the Beta channel
+          (Settings → About, or `marsmelo update --channel beta`).
+
+          Already installed? `marsmelo update`, or use the update pill in the app. Downloading the
+          `.dmg` by hand needs one extra first-launch step; see the "Install" section of the README.
+          Verify any download against `SHA256SUMS`.
+          EOF_BODY
+          sed -i.bak "s#__REPO__#${GITHUB_REPOSITORY}#" release-body.md
       - uses: softprops/action-gh-release@v2
         with:
           files: dist/*
           generate_release_notes: true
           prerelease: ${{ steps.kind.outputs.prerelease == 'true' }}
           make_latest: ${{ steps.kind.outputs.latest }}
-          body: |
-            Free, unsigned-by-Apple builds. Every release is signed: `SHA256SUMS.sig` is an Ed25519
-            signature over `SHA256SUMS`, checked by the app and by `install.sh` before anything is
-            installed. To check it yourself, see "Signing releases" in docs/RELEASING.md.
-
-            Install from Terminal (no sudo, checks SHA-256 for you):
-
-            ```
-            curl -fsSL https://github.com/${{ github.repository }}/releases/latest/download/install.sh | sh
-            ```
-
-            Beta releases are marked "Pre-release" and only reach people who chose the Beta channel
-            (Settings → About, or `marsmelo update --channel beta`).
-
-            Already installed? `marsmelo update`, or use the update pill in the app. Downloading the
-            `.dmg` by hand needs one extra first-launch step; see the "Install" section of the README.
-            Verify any download against `SHA256SUMS`.
+          body_path: release-body.md

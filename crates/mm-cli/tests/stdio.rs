@@ -77,7 +77,8 @@ fn print_config_gives_the_absolute_path_for_every_client() {
 #[test]
 fn doctor_json_is_machine_readable() {
     let dir = data_dir("doctor");
-    let out = marsmelo(&dir).args(["doctor", "--json"]).output().unwrap();
+    // The diagnostic only needs to see a key source. Never query the real Keychain here.
+    let out = marsmelo(&dir).env("OPENROUTER_API_KEY", "fake-test-key").args(["doctor", "--json"]).output().unwrap();
     // Exit 1 only when a check failed (for example Accessibility not allowed to this terminal).
     let v: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(out.status.success(), v["ok"] == true);

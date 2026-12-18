@@ -193,8 +193,8 @@ pub async fn update(args: &[String], rt: &Runtime, data: &Path) -> Result<()> {
 
 pub fn uninstall(args: &[String], data: &Path) -> Result<()> {
     let (yes, purge) = (flag(args, "--yes") || flag(args, "-y"), flag(args, "--purge"));
-    let plan = uninstall::plan(data, purge);
-    if uninstall::is_empty(&plan) {
+    let mut plan = uninstall::plan(data, purge);
+    if uninstall::is_empty(&plan) && !purge {
         println!("Nothing to remove: no app, command or data found.");
         return Ok(());
     }
@@ -207,27 +207,43 @@ pub fn uninstall(args: &[String], data: &Path) -> Result<()> {
     }
     if let Some(d) = &plan.data {
         println!("  {}  (chats, memories and settings: cannot be undone)", d.display());
-    } else {
+    } else if !purge {
         println!("  (your chats, memories and settings stay; add --purge to delete them too)");
+    }
+    if purge {
+        println!("  Saved keys and tokens, webview storage and caches (cannot be undone)");
     }
     if !confirm("Remove these?", yes)? {
         println!("Left everything as it was.");
         return Ok(());
     }
+    if purge && let Some(d) = &plan.data {
+        plan.data = Some(mm_sys::data_reset::checked_data_dir(d, &mm_sys::data_reset::home()?)?);
+    }
     if cfg!(windows) {
         let _ = std::process::Command::new("taskkill").args(["/IM", "marsmelo-app.exe", "/F"]).output();
     } else {
-        let _ = std::process::Command::new("/usr/bin/osascript").args(["-e", "tell application \"Marsmelo\" to quit"]).output();
+        let _ = std::process::Command::new("/usr/bin/osascript").args(["-e", "if application \"Marsmelo\" is running then tell application \"Marsmelo\" to quit"]).output();
+    }
+    let _data_lock = plan.data.as_deref().map(mm_sys::data_reset::lock_for_wipe).transpose()?;
+    if purge {
+        mm_sys::secrets::wipe_all()?;
+        mm_sys::data_reset::wipe_webview(&mm_sys::data_reset::home()?)?;
+        println!("Deleted saved keys, tokens and webview data.");
     }
     for line in uninstall::run(&plan)? {
         println!("✓ {line}");
     }
     if cfg!(windows) {
         println!("To remove the app itself, use Settings > Apps > Installed apps > Marsmelo.");
-        println!("API keys live in Windows Credential Manager (search \"Marsmelo\" under Windows Credentials).");
+        if !purge {
+            println!("API keys live in Windows Credential Manager (search \"Marsmelo\" under Windows Credentials).");
+        }
     } else {
         println!("Permissions: remove Marsmelo in System Settings > Privacy & Security (Accessibility, Screen Recording, Microphone).");
-        println!("API keys live in the macOS Keychain (Keychain Access, search \"marsmelo\").");
+        if !purge {
+            println!("API keys live in the macOS Keychain (Keychain Access, search \"marsmelo\").");
+        }
     }
     Ok(())
 }
