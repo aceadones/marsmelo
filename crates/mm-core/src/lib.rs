@@ -27,6 +27,7 @@ pub mod platform;
 pub mod privacy;
 pub mod prompt;
 pub mod rules;
+pub mod selfset;
 pub mod speech;
 pub mod stt;
 pub mod skills;
@@ -125,6 +126,8 @@ pub struct Settings {
     pub call_speak_replies: bool,
     /// "system" | "light" | "dark"
     pub theme: String,
+    /// Colour of the Island, the bar's pill and the call pill: "#rrggbb", empty for the default.
+    pub pill_color: String,
     pub onboarded: bool,
     /// Control Marsmelo from a phone (see the mm-remote crate).
     pub remote_enabled: bool,
@@ -258,6 +261,7 @@ impl Default for Settings {
             call_hotkey: if cfg!(windows) { "Ctrl+Alt+Shift+C" } else { "Alt+Shift+C" }.into(),
             call_speak_replies: true,
             theme: "system".into(),
+            pill_color: String::new(),
             onboarded: false,
             remote_enabled: false,
             relay_url: "http://127.0.0.1:8787".into(),
@@ -720,6 +724,10 @@ impl Runtime {
         // "faster" / "slow down" / "speed fast": the speed dial, no model.
         if let Some(cmd) = island::parse_speed_command(task) {
             return self.run_speed_command(reservation, cmd, task, chat_id, emit).await;
+        }
+        // "make the pill red", "be quiet", "talk slower": Marsmelo's own look and voice, no model.
+        if let Some(change) = selfset::parse(task) {
+            return self.run_self_change(reservation, change, task, chat_id, emit).await;
         }
         // "tell me when Safari says Done", "stop watching": a watch starts, no model.
         if settings.instant_commands

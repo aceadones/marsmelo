@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en" class="pillpage">
+<head>
+<meta charset="utf-8">
+<title>Marsmelo</title>
+<link rel="stylesheet" href="app.css">
+<style>
+body{font:12px/1.2 var(--font);cursor:pointer;background:transparent;margin:0}
+.bp-wrap{width:100%;height:100%;padding:12px;display:flex;justify-content:flex-end;align-items:center;box-sizing:border-box}
+.bp{display:flex;align-items:center;gap:7px;height:34px;max-width:100%;padding:0 12px 0 8px;border-radius:99px;background:var(--glass);border:1px solid var(--glass-border);
+  box-shadow:0 6px 20px rgba(0,0,0,.18);backdrop-filter:blur(18px) saturate(1.4);-webkit-backdrop-filter:blur(18px) saturate(1.4);color:var(--text);transition:transform .15s ease}
+.bp:hover{transform:scale(1.04)}
+.bp img{width:18px;height:18px;border-radius:5px;flex:none}
+.bp span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:120px}
+.bp i{width:10px;height:10px;border-radius:50%;border:2px solid currentColor;border-top-color:transparent;flex:none;animation:spin .8s linear infinite;opacity:.7}
+.bp i[hidden]{display:none}
+@keyframes spin{to{transform:rotate(360deg)}}
+</style>
+</head>
+<body>
+<div class="bp-wrap"><div class="bp" id="bp" title="Open Marsmelo (⌥Space)"><img src="logo.png" alt=""><span id="tx">Marsmelo</span><i id="spin" hidden></i></div></div>
+<script src="platform.js"></script>
+<script src="dev-mock.js"></script>
+<script src="pilltint.js"></script>
+<script src="barpill.js"></script>
+</body>
+</html>

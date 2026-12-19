@@ -998,6 +998,8 @@ fn talk_and_pill(app: &AppHandle, e: &Event) {
         }
         Event::ConfirmResolved { .. } => hide_pill_ctl(app),
         Event::AskUser { question } => speak(question),
+        // The model's say is reserved for answers and things the person must know (see the prompt).
+        Event::Say { text } => speak(&one_sentence(text)),
         Event::WatchFired { app: name, line, .. } => {
             use mm_core::speech::SpeakReplies;
             if matches!(cfg.speak_replies, SpeakReplies::Always) || (cfg.speak_replies == SpeakReplies::WhenAsked && st.by_voice.load(Ordering::SeqCst)) {
@@ -1006,19 +1008,9 @@ fn talk_and_pill(app: &AppHandle, e: &Event) {
         }
         Event::Finished { status, summary, .. } => {
             hide_pill_ctl(app);
-            use mm_core::events::RunStatus::*;
-            let line = match status {
-                Stopped => String::new(),
-                Done | Answered => one_sentence(summary),
-                Failed | GaveUp => {
-                    let s = one_sentence(summary);
-                    if s.is_empty() { "I could not finish that.".into() } else { s }
-                }
-            };
-            if !line.is_empty() {
+            // Quiet unless there is something to hear: an answer or a failure. No "Opened Spotify", no "Done".
+            if let Some(line) = mm_core::speech::finish_line(*status, summary) {
                 speak(&line);
-            } else if matches!(status, Done | Answered) {
-                speak("Done.");
             }
         }
         _ => {}
@@ -1381,6 +1373,57 @@ fn hide_bar(app: AppHandle) {
     if let Some(w) = app.get_webview_window("bar") {
         let _ = w.hide();
     }
+    // Closed while it still works: keep the small pill so the run can be reopened.
+    if app.state::<AppState>().rt.is_running() {
+        show_bar_pill(&app);
+    } else {
+        hide_bar_pill(&app);
+    }
+}
+
+/// The collapsed bar's window size (points), shadow padding included.
+const BAR_PILL: (f64, f64) = (190.0, 60.0);
+
+/// The bar shrinks to a small pill at the bottom right of the main screen, above the Dock.
+fn show_bar_pill(app: &AppHandle) {
+    let Some(w) = app.get_webview_window("barpill") else { return };
+    let (sx, sy, sw, sh) = match app.primary_monitor().ok().flatten() {
+        Some(m) => {
+            let s = m.scale_factor();
+            let p = m.position().to_logical::<f64>(s);
+            let z = m.size().to_logical::<f64>(s);
+            (p.x, p.y, z.width, z.height)
+        }
+        None => {
+            let (w, h) = mm_capture_size();
+            (0.0, 0.0, w, h)
+        }
+    };
+    let _ = w.set_position(tauri::LogicalPosition::new(sx + sw - BAR_PILL.0 - 8.0, sy + sh - BAR_PILL.1 - 76.0));
+    // show() only: the pill never takes focus from the app being used.
+    let _ = w.show();
+}
+
+fn hide_bar_pill(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window("barpill") {
+        let _ = w.hide();
+    }
+}
+
+/// The pill was clicked: open the full bar again.
+#[tauri::command]
+fn bar_expand(app: AppHandle) {
+    show_bar(&app);
+}
+
+/// The bar lost focus while open: tuck it into the pill instead of leaving it over the work.
+fn collapse_bar(app: &AppHandle) {
+    let Some(w) = app.get_webview_window("bar") else { return };
+    if !w.is_visible().unwrap_or(false) {
+        return;
+    }
+    let _ = w.hide();
+    show_bar_pill(app);
 }
 
 /// The bar window is its card plus transparent padding all round, so the shadow
@@ -1523,6 +1566,7 @@ fn show_bar(app: &AppHandle) {
     if !w.is_visible().unwrap_or(false) {
         place_bar(app, true);
     }
+    hide_bar_pill(app);
     let _ = w.show();
     let _ = w.set_focus();
     let _ = app.emit_to("bar", "bar-open", ());
@@ -1646,6 +1690,22 @@ fn build_windows(app: &AppHandle) -> tauri::Result<()> {
         .focused(false)
         .accept_first_mouse(true)
         .inner_size(PILL_CTL.0 + 2.0 * PILL_PAD.0, PILL_CTL.1 + PILL_PAD.1 + PILL_PAD.2)
+        .visible(false)
+        .build()?;
+
+    // The collapsed bar: a small always-on-top pill at the bottom right; a click reopens the bar.
+    WebviewWindowBuilder::new(app, "barpill", WebviewUrl::App("barpill.html".into()))
+        .title("Marsmelo")
+        .transparent(true)
+        .decorations(false)
+        .shadow(false)
+        .always_on_top(true)
+        .visible_on_all_workspaces(true)
+        .skip_taskbar(true)
+        .resizable(false)
+        .focused(false)
+        .accept_first_mouse(true)
+        .inner_size(BAR_PILL.0, BAR_PILL.1)
         .visible(false)
         .build()?;
 
@@ -1887,7 +1947,10 @@ fn main() {
             if window.label() == "bar" {
                 match event {
                     tauri::WindowEvent::Moved(_) => note_bar_moved(window),
-                    tauri::WindowEvent::Focused(false) => persist_bar_pos(window.app_handle()),
+                    tauri::WindowEvent::Focused(false) => {
+                        persist_bar_pos(window.app_handle());
+                        collapse_bar(window.app_handle());
+                    }
                     _ => {}
                 }
             }
@@ -1899,6 +1962,7 @@ fn main() {
                 }
         })
         .invoke_handler(reset::guard(tauri::generate_handler![
+            bar_expand,
             draw::draw_hits,
             timeline::timeline_runs,
             timeline::timeline_detail,

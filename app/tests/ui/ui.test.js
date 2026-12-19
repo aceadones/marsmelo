@@ -14,7 +14,7 @@ const read = (dir, f) => fs.readFileSync(path.join(dir, f), 'utf8');
 const { esc, num } = require(path.join(UI, 'esc.js'));
 
 // window label -> page
-const PAGES = { main: 'index.html', bar: 'bar.html', island: 'island.html', callpill: 'callpill.html', pillctl: 'pillctl.html', overlay: 'overlay.html' };
+const PAGES = { main: 'index.html', bar: 'bar.html', island: 'island.html', callpill: 'callpill.html', barpill: 'barpill.html', pillctl: 'pillctl.html', overlay: 'overlay.html' };
 const scriptsOf = html => [...html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/g)].map(m => ({ attrs: m[1], body: m[2] }));
 
 test('esc turns markup into text', () => {
@@ -133,7 +133,7 @@ test('each window may call exactly the commands its scripts call', () => {
 
 test('the small windows cannot reach settings, keys, connectors, rules or updates', () => {
   const risky = ['save-settings', 'set-api-key', 'save-connector', 'delete-connector', 'rules-set', 'update-apply', 'import-skill-file', 'stt-test', 'connect-save', 'set-telegram-token', 'reveal-data-dir', 'reset-everything'];
-  for (const w of ['bar', 'island', 'callpill', 'pillctl', 'overlay']) {
+  for (const w of ['bar', 'island', 'callpill', 'barpill', 'pillctl', 'overlay']) {
     const granted = capOf(w).permissions;
     for (const r of risky) assert.ok(!granted.includes('allow-' + r), `${w} may call ${r}`);
     assert.ok(!granted.some(p => p.startsWith('core:default') || p.includes('shell') || p.includes('fs:') || p.includes('opener')), `${w} has a broad permission`);

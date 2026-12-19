@@ -26,6 +26,20 @@ pub fn should_speak(mode: SpeakReplies, by_voice: bool) -> bool {
     }
 }
 
+/// What to say when a run ends. Finished actions say nothing (the person sees them happen);
+/// only an answer to a question or a failure is worth hearing.
+pub fn finish_line(status: crate::events::RunStatus, summary: &str) -> Option<String> {
+    use crate::events::RunStatus::*;
+    match status {
+        Done | Stopped => None,
+        Answered => Some(one_sentence(summary)).filter(|s| !s.is_empty()),
+        Failed | GaveUp => {
+            let s = one_sentence(summary);
+            Some(if s.is_empty() { "I could not finish that.".into() } else { s })
+        }
+    }
+}
+
 /// The first sentence of a summary, short enough to listen to.
 pub fn one_sentence(text: &str) -> String {
     let t = text.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -234,6 +248,15 @@ impl Speaker {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn finished_actions_stay_quiet() {
+        use crate::events::RunStatus::*;
+        assert_eq!(finish_line(Done, "Opened Spotify."), None);
+        assert_eq!(finish_line(Stopped, "Stopped."), None);
+        assert_eq!(finish_line(Answered, "It is 24 degrees and sunny. More detail."), Some("It is 24 degrees and sunny.".into()));
+        assert_eq!(finish_line(Failed, ""), Some("I could not finish that.".into()));
+    }
+
     #[test]
     fn picks_the_most_natural_english_voice() {
         let v = |n: &str, l: &str| Voice { name: n.into(), locale: l.into() };

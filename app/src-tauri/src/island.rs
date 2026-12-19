@@ -206,7 +206,7 @@ pub fn on_event(app: &AppHandle, e: &Event) {
         }
         // A watch keeps the capsule up while it waits, and shows what it found.
         Event::WatchStarted { .. } | Event::WatchFired { .. } => show(app),
-        Event::Speed { .. } => {
+        Event::Speed { .. } | Event::SettingsChanged => {
             let s = app.state::<AppState>().rt.settings();
             let _ = app.emit("settings", &s);
         }
