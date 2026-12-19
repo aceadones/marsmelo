@@ -575,6 +575,34 @@ fn parse_bundle_id(text: &str) -> Option<String> {
     (!v.is_empty() && v != "[ NULL ]").then_some(v)
 }
 
+/// The app the person is in. Accessibility sometimes reports no focused app (an empty desktop,
+/// Stage Manager, a Space switch); then the app macOS has in front, then the last app they used.
+/// Only a missing Accessibility permission is still an error.
+fn front_pid() -> Result<i32> {
+    match mm_ax::focused_app() {
+        Ok((pid, _)) => Ok(pid),
+        Err(e) if !mm_ax::is_trusted(false) => Err(e),
+        Err(e) => {
+            #[cfg(target_os = "macos")]
+            if let Some(pid) = mm_input::system::frontmost_pid() {
+                return Ok(pid);
+            }
+            last_other_app().ok_or(e)
+        }
+    }
+}
+
+/// What the agent sees when no app is in front at all: it can still open one.
+fn empty_desktop_view() -> View {
+    View {
+        app: "Desktop".into(),
+        window: None,
+        text: "No app is in front (an empty desktop). Use open_app or open_url to start; there is nothing to press here.".into(),
+        nodes: vec![],
+        took_ms: 0,
+    }
+}
+
 impl MacDesktop {
     fn background(&self) -> bool {
         self.mode.load(Ordering::Relaxed) == 0
@@ -586,7 +614,7 @@ impl MacDesktop {
             && pid_alive(p) {
                 return Ok(p);
             }
-        let (pid, _) = mm_ax::focused_app()?;
+        let pid = front_pid()?;
         let pid = if pid == own_pid() { last_other_app().unwrap_or(pid) } else { pid };
         if pid == own_pid() {
             bail!("no app to work in: open or click the app first");
@@ -634,12 +662,18 @@ impl Desktop for MacDesktop {
             bail!("Marsmelo needs the Accessibility permission (System Settings → Privacy & Security → Accessibility)");
         }
         let target = if self.background() {
-            self.target_pid()?
+            self.target_pid()
         } else {
-            let (pid, _) = mm_ax::focused_app()?;
-            let t = if pid == own_pid() { last_other_app().unwrap_or(pid) } else { pid };
             *self.target.lock().unwrap() = None;
-            t
+            front_pid().map(|pid| if pid == own_pid() { last_other_app().unwrap_or(pid) } else { pid })
+        };
+        // Nothing to look at is not a failure: the task may be "open Spotify".
+        let target = match target {
+            Ok(t) if t != own_pid() => t,
+            _ => {
+                *self.last.lock().unwrap() = None;
+                return Ok(empty_desktop_view());
+            }
         };
         if target != own_pid() {
             remember_other_app(target);
@@ -897,6 +931,11 @@ fn bring_target_front() {
         let _ = mm_ax::Element::application(other).set_bool("AXFrontmost", true);
         std::thread::sleep(std::time::Duration::from_millis(150));
     }
+}
+
+/// If Marsmelo's own window is in front, give the keyboard back to the app the person was using.
+pub fn give_focus_back() {
+    bring_target_front();
 }
 
 /// Call often (e.g. from the UI) so we know which app the user was in.

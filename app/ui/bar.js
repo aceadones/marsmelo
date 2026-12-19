@@ -2,7 +2,7 @@
 const {invoke}=window.__TAURI__.core,{listen}=window.__TAURI__.event;
 const $=s=>document.querySelector(s);
 const esc=MMEsc.esc; /* shared helper: esc.js */
-const inp=$('#inp'),go=$('#go'),run=$('#run');
+const inp=$('#inp'),act=$('#act'),run=$('#run');
 const I={ok:'<svg class="i" viewBox="0 0 16 16"><path d="m3.5 8.5 3 3 6-7"/></svg>',x:'<svg class="i" viewBox="0 0 16 16"><path d="m4 4 8 8M12 4l-8 8"/></svg>',dash:'<svg class="i" viewBox="0 0 16 16"><path d="M4 8h8"/></svg>'};
 let st=null,lastEsc=0,theme='system',byVoice=false;
 function applyTheme(t){theme=t||'system';if(t==='light'||t==='dark')document.documentElement.dataset.theme=t;else delete document.documentElement.dataset.theme;}
@@ -10,13 +10,20 @@ invoke('app_state').then(s=>applyTheme(s.settings.theme)).catch(()=>{});
 listen('settings',e=>applyTheme(e.payload&&e.payload.theme));
 
 function fresh(){return {steps:[],map:{},label:'Starting…',cost:0,confirm:null,ask:null,fin:null,paused:null};}
-function setRunning(on){
-  go.classList.toggle('stop',on);
-  go.innerHTML=on?'<svg class="i" viewBox="0 0 16 16"><rect x="4" y="4" width="8" height="8" rx="1.8"/></svg>':'<svg class="i" viewBox="0 0 16 16"><path d="M8 13V3M3.5 7.5 8 3l4.5 4.5"/></svg>';
-  go.title=on?'Stop':'Send';
+const ACT={send:'<svg class="i" viewBox="0 0 16 16"><path d="M8 13V3M3.5 7.5 8 3l4.5 4.5"/></svg>',stop:'<svg class="i" viewBox="0 0 16 16"><rect x="4" y="4" width="8" height="8" rx="1.8"/></svg>'};
+/* The one button at the end: the mic while the box is empty, Send once something is typed,
+   Stop while a task runs and nothing is typed. While listening it stays the mic. */
+function syncAct(){
+  const running=!!(st&&!st.fin),typed=!!inp.value.trim(),hearing=!!(window.__barV&&window.__barV.active);
+  const mode=hearing?'mic':typed?'send':running?'stop':'mic';
+  act.classList.toggle('mic',mode==='mic');act.classList.toggle('go',mode!=='mic');act.classList.toggle('stop',mode==='stop');
+  if(mode==='mic')act.classList.toggle('on',hearing);else act.classList.remove('on','wait');
+  if(act.dataset.mode!==mode){act.dataset.mode=mode;act.innerHTML=mode==='mic'?MMVoice.MIC:ACT[mode];}
+  act.title=mode==='mic'?(hearing?'Finish speaking':'Speak (⌘D)'):mode==='stop'?'Stop':running?'Send follow-up':'Send';
 }
+function setRunning(){syncAct();}
 /* ⌘D: switch between talking and typing. */
-document.addEventListener('keydown',e=>{if((e.metaKey||e.ctrlKey)&&!e.shiftKey&&!e.altKey&&e.key==='d'){e.preventDefault();mic.click();}});
+document.addEventListener('keydown',e=>{if((e.metaKey||e.ctrlKey)&&!e.shiftKey&&!e.altKey&&e.key==='d'){e.preventDefault();micToggle();}});
 function paint(){
   if(!st){run.hidden=true;run.innerHTML='';return;}
   run.hidden=false;
@@ -56,14 +63,13 @@ modeEl.addEventListener('click',e=>{
 let autoSend=true;
 invoke('app_state').then(s=>{autoSend=s.settings.voice_auto_send!==false;}).catch(()=>{});
 listen('settings',e=>{if(e.payload)autoSend=e.payload.voice_auto_send!==false;});
-const mic=$('#mic');
-mic.innerHTML=MMVoice.MIC;$('#vpill').innerHTML=MMVoice.BARS+'<span>Listening</span>';
+$('#vpill').innerHTML=MMVoice.BARS+'<span>Listening</span>';
 const V=MMVoice.create({
   target:'bar',
   getText:()=>inp.value,
   setText:t=>{inp.value=t;},
   canStart:()=>true,
-  onState:s=>{$('.in-row').classList.toggle('hearing',s!=='idle');inp.placeholder=s==='idle'?'Tell Marsmelo what to do…':'Listening…';},
+  onState:s=>{$('.in-row').classList.toggle('hearing',s!=='idle');inp.placeholder=s==='idle'?'Tell Marsmelo what to do…':'Listening…';syncAct();},
   onFinal:text=>{
     if(st&&!st.fin){followUp(text);inp.value='';return;}
     byVoice=true;
@@ -71,7 +77,8 @@ const V=MMVoice.create({
   },
   onError:m=>{inp.placeholder=m;setTimeout(()=>{if(!V.active)inp.placeholder='Tell Marsmelo what to do…';},4000);}
 });
-mic.onclick=()=>{invoke('speak_stop').catch(()=>{});if(V.active)V.toggle();else MMPerm.gate().then(ok=>{if(ok)V.toggle();});};
+window.__barV=V;
+function micToggle(){invoke('speak_stop').catch(()=>{});if(V.active)V.toggle();else MMPerm.gate().then(ok=>{if(ok)V.toggle();});}
 /* ---------- call mode (hands-free): see call.js. Hooks only. ---------- */
 const callBtn=$('#callbtn');callBtn.innerHTML=MMCall.ICON;
 MMCall.init({role:'bar',onMessage:(m)=>{inp.placeholder=m;setTimeout(()=>{if(!V.active)inp.placeholder='Tell Marsmelo what to do…';},5000);}});
@@ -83,29 +90,13 @@ let alwaysAsk=false;
 invoke('app_state').then(s=>{alwaysAsk=!!s.settings.always_ask;}).catch(()=>{});
 listen('settings',e=>{if(e.payload)alwaysAsk=!!e.payload.always_ask;});
 
-/* ---------- the one ongoing conversation ---------- */
-const th=$('#thread');
-const NEW_I='<svg class="i" viewBox="0 0 16 16"><path d="M8 3v10M3 8h10"/></svg>';
-async function loadThread(){
-  if(st&&!st.fin){th.hidden=true;return;}
-  const t=await invoke('bar_thread').catch(()=>null);
-  if(!t||!t.last||!t.last.length){th.hidden=true;th.innerHTML='';return;}
-  const who=r=>r==='user'?'You':'Marsmelo';
-  th.innerHTML=`<div class="th-h" data-tauri-drag-region><span class="ttl">${esc(t.title||'Conversation')}</span><button class="nc" id="nc" title="Start a new conversation (⌘N)">${NEW_I}New conversation</button></div>`+
-    t.last.map(m=>`<div class="ln" data-a="open"><b>${who(m.role)}</b><span>${esc(String(m.content||'').replace(/\s+/g,' '))}</span></div>`).join('');
-  th.hidden=false;
-}
+/* ---------- the one ongoing conversation (⌘N starts a new one) ---------- */
 async function newConversation(){
   if(st&&!st.fin)return;
   await invoke('new_conversation').catch(()=>{});
-  th.hidden=true;th.innerHTML='';inp.value='';inp.focus();
+  inp.value='';syncAct();inp.focus();
 }
-th.addEventListener('click',e=>{
-  if(e.target.closest('#nc'))newConversation();
-  else if(e.target.closest('[data-a=open]'))invoke('show_main');
-});
-listen('conversation',()=>loadThread());
-$('#grip').addEventListener('dblclick',()=>invoke('bar_reset_pos').catch(()=>{}));
+$('#logo').addEventListener('dblclick',()=>invoke('bar_reset_pos').catch(()=>{}));
 invoke('bar_glass').then(on=>document.documentElement.classList.toggle('nv',!!on)).catch(()=>{});
 document.addEventListener('keydown',e=>{if((e.metaKey||e.ctrlKey)&&!e.shiftKey&&!e.altKey&&e.key==='n'){e.preventDefault();newConversation();}});
 
@@ -117,25 +108,24 @@ function followUp(text){
     clearTimeout(st.noteT);st.noteT=setTimeout(()=>{if(st){st.note='';paint();}},2600);
   }).catch(()=>{});
 }
-function syncGo(){
-  const running=st&&!st.fin,typed=!!inp.value.trim();
-  go.classList.toggle('stop',running&&!typed);
-  go.innerHTML=running&&!typed?'<svg class="i" viewBox="0 0 16 16"><rect x="4" y="4" width="8" height="8" rx="1.8"/></svg>':'<svg class="i" viewBox="0 0 16 16"><path d="M8 13V3M3.5 7.5 8 3l4.5 4.5"/></svg>';
-  go.title=running&&!typed?'Stop':running?'Send follow-up':'Send';
-}
-inp.addEventListener('input',syncGo);
+inp.addEventListener('input',syncAct);
 function submit(){
   const t=inp.value.trim();
   if(!t)return;
-  if(st&&!st.fin){followUp(t);inp.value='';syncGo();return;}
+  if(st&&!st.fin){followUp(t);inp.value='';syncAct();return;}
   inp.value='';
-  st=fresh();setRunning(true);inp.placeholder='Add a follow-up…';th.hidden=true;paint();
+  st=fresh();setRunning(true);inp.placeholder='Add a follow-up…';paint();
   const bv=byVoice;byVoice=false;
   invoke('run_task',{task:t,chatId:null,byVoice:bv}).catch(e=>{
     st={...fresh(),fin:{status:'failed',summary:String(e),steps:0,ms:0}};setRunning(false);paint();
   });
 }
-go.onclick=()=>{if(st&&!st.fin&&!inp.value.trim())invoke('control',{c:{type:'stop'}});else submit();};
+act.onclick=()=>{
+  const m=act.dataset.mode;
+  if(m==='send')submit();
+  else if(m==='stop')invoke('control',{c:{type:'stop'}});
+  else micToggle();
+};
 inp.addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.isComposing){e.preventDefault();submit();}});
 document.addEventListener('keydown',e=>{
   if(e.key!=='Escape')return;
@@ -155,17 +145,26 @@ run.addEventListener('click',e=>{
 run.addEventListener('keydown',e=>{if(e.key==='Enter'&&e.target.id==='ask-in')sendAnswer();});
 function sendAnswer(){const i=$('#ask-in');if(!i||!i.value.trim())return;invoke('control',{c:{type:'answer',text:i.value.trim()}});st.ask=null;paint();}
 
-listen('bar-open',()=>{
+/* Opened by hovering the pill: fold back when the pointer leaves without using it. */
+let hoverOpen=false,leaveT=0;
+const card=$('#card');
+card.addEventListener('mouseenter',()=>clearTimeout(leaveT));
+card.addEventListener('mouseleave',()=>{
+  if(!hoverOpen)return;clearTimeout(leaveT);
+  leaveT=setTimeout(()=>{if(hoverOpen&&!V.active&&!inp.value.trim()){hoverOpen=false;invoke('bar_collapse').catch(()=>{});}},450);
+});
+['keydown','mousedown'].forEach(t=>document.addEventListener(t,()=>{hoverOpen=false;clearTimeout(leaveT);},true));
+listen('bar-open',e=>{
+  hoverOpen=!!(e.payload&&e.payload.hover);clearTimeout(leaveT);
   openedAt=Date.now();if(MMCall.state.active&&MMCall.state.minimized)invoke('call_expand',{openBar:false}).catch(()=>{});
   if(st&&st.fin){st=null;setRunning(false);inp.value='';paint();}
-  loadThread();
-  inp.focus();if(!V.active)inp.select();
+  inp.focus();if(!V.active)inp.select();syncAct();
 });
 listen('mm',e=>{
   const p=e.payload||{};
   if(p.type==='run_started'){
     if(!st||st.fin)st=fresh();
-    setRunning(true);inp.placeholder='Add a follow-up…';if(inp.value===p.task)inp.value='';syncGo();
+    setRunning(true);inp.placeholder='Add a follow-up…';if(inp.value===p.task)inp.value='';syncAct();
   }
   if(!st)return;
   switch(p.type){
@@ -193,5 +192,5 @@ listen('mm-error',e=>{
   if(st&&!st.fin){st.fin={status:'failed',summary:String(e.payload),steps:0,ms:0};setRunning(false);paint();}
 });
 new ResizeObserver(()=>invoke('bar_resize',{height:Math.ceil(document.body.scrollHeight)}).catch(()=>{})).observe(document.body);
-setRunning(false);loadThread();inp.focus();
+setRunning(false);inp.focus();
 })();

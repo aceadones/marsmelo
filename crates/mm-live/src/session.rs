@@ -215,6 +215,9 @@ async fn once(p: &mut SessionParts, mut ws: Ws, resume: &mut Option<String>, mut
     let mut frame_tick = tokio::time::interval(p.opts.frame_every.unwrap_or_else(|| p.adapter.frame_every()).max(Duration::from_millis(10)));
     frame_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut housekeeping = tokio::time::interval(Duration::from_millis(100));
+    // Quiet mode: replies wait here until the model's turn ends (see crate::quiet).
+    let quiet = p.opts.quiet;
+    let mut turn = crate::quiet::Turn::default();
 
     macro_rules! out {
         ($msgs:expr) => {{
@@ -239,11 +242,22 @@ async fn once(p: &mut SessionParts, mut ws: Ws, resume: &mut Option<String>, mut
                 let Some(v) = parse(msg) else { continue };
                 for inc in p.adapter.decode(&v) {
                     match inc {
-                        Incoming::Ready | Incoming::TurnComplete => {}
-                        Incoming::Audio(pcm) => p.sink.play(&pcm),
+                        Incoming::Ready => {}
+                        Incoming::TurnComplete => {
+                            if quiet {
+                                for pcm in turn.finish() {
+                                    p.sink.play(&pcm);
+                                }
+                            }
+                        }
+                        Incoming::Audio(pcm) => if quiet { turn.audio.push(pcm) } else { p.sink.play(&pcm) },
                         Incoming::UserText(t) => { let _ = p.events.send(LiveEvent::Transcript { who: "you", text: t }); }
-                        Incoming::ModelText(t) => { let _ = p.events.send(LiveEvent::Transcript { who: "marsmelo", text: t }); }
+                        Incoming::ModelText(t) => {
+                            if quiet { turn.text.push_str(&t); }
+                            let _ = p.events.send(LiveEvent::Transcript { who: "marsmelo", text: t });
+                        }
                         Incoming::Interrupted => {
+                            turn.interrupted();
                             let was = p.sink.playing();
                             let played = p.sink.played_ms();
                             p.sink.flush();
@@ -253,6 +267,9 @@ async fn once(p: &mut SessionParts, mut ws: Ws, resume: &mut Option<String>, mut
                             }
                         }
                         Incoming::ToolCalls(calls) => {
+                            if quiet {
+                                turn.tools_called(calls.iter().map(|c| c.name.as_str()), &p.opts.observe);
+                            }
                             let (host, tx, ev) = (p.host.clone(), tools_tx.clone(), p.events.clone());
                             tokio::spawn(async move {
                                 let mut results = vec![];
@@ -309,6 +326,7 @@ async fn once(p: &mut SessionParts, mut ws: Ws, resume: &mut Option<String>, mut
                         out!(p.adapter.audio(&vec![0u8; chunk.len()]));
                     }
                     Gate::BargeIn => {
+                        turn.interrupted();
                         let played = p.sink.played_ms();
                         p.sink.flush();
                         let _ = p.events.send(LiveEvent::Interrupted { local: true });
@@ -336,6 +354,7 @@ async fn once(p: &mut SessionParts, mut ws: Ws, resume: &mut Option<String>, mut
                     }
                     Some(Command::Text(t)) => out!(p.adapter.text(&t)),
                     Some(Command::Interrupt) => {
+                        turn.interrupted();
                         let played = p.sink.played_ms();
                         p.sink.flush();
                         let _ = p.events.send(LiveEvent::Interrupted { local: true });
@@ -345,6 +364,9 @@ async fn once(p: &mut SessionParts, mut ws: Ws, resume: &mut Option<String>, mut
             }
             results = tools_rx.recv() => {
                 let Some(results) = results else { continue };
+                if quiet {
+                    turn.results(results.iter().any(|r| !r.ok));
+                }
                 let keep: Vec<ToolResult> = results.into_iter().filter(|r| !cancelled.remove(&r.id)).collect();
                 if !keep.is_empty() {
                     out!(p.adapter.tool_results(&keep));

@@ -22,6 +22,11 @@ use std::time::Instant;
 /// Tools that make no sense on a voice call: the model just talks to the person.
 const NOT_FOR_VOICE: &[&str] = &["done", "ask_user", "repeat", "delegate"];
 
+/// Tools on a call that only look or note something: using them is not "doing something", so a
+/// reply after them (an answer) is spoken. Everything else counts as an action, and the reply
+/// after an action stays silent unless a step failed.
+pub const OBSERVE_TOOLS: &[&str] = &["look", "find_on_screen", "wait", "remember", "say", "set_title", "cancel_pending"];
+
 /// The largest side of a screen frame sent to the model, in pixels.
 const FRAME_SIDE: u32 = 1280;
 
@@ -183,9 +188,11 @@ pub fn live_system_prompt(memories: &[mm_store::Memory], s: &Settings, connector
     let mut p = String::from(
         "You are Marsmelo, talking with the person on a live voice call while you work their Mac for them. \
 You hear them and you see their screen about once a second as a picture.\n\n\
-How to talk: short and plain, one or two sentences, like a helpful friend on the phone. No lists, no markdown. \
-Work silently: do not announce steps or report what you opened, clicked or finished. The person watches the screen. \
-Speak only to answer a question they asked, to ask one short question when something is unclear, or to say briefly that something failed. \
+How to talk: you are not a chatbot. Short and plain, one or two sentences. No lists, no markdown. \
+Work silently: when asked to do something, do it and say nothing at all. Do not say what you are about to do, do not report what you opened, clicked or finished, and do not ask what they want next. The person watches the screen. \
+Speak only to answer a question they asked (most important first), or to say briefly that something failed. \
+If what you hear is not clearly a request to you (noise, music, other people talking, silence, half a sentence), say nothing and do nothing. \
+Do not ask clarifying questions: make your best guess and act. Ask only when a wrong guess could send, delete, buy or post something. \
 When the person talks over you, stop at once and listen.\n\n\
 How to act: the picture is for understanding. To act you need element ids, so call look first and read the list: \
 `[id] Role \"label\" = \"value\"`. Act with press and set_text by id. Every action you take comes back with the new screen \

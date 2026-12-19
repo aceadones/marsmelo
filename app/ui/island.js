@@ -45,9 +45,10 @@ function derive(){
   if(S.watchFire){const f=S.watchFire;return {s:'done',w:'Heads up',t:`${f.app}: ${clip(f.line,46)}`};}
   if(S.call.active){
     const st=S.call.status;
-    if(S.call.muted||st==='Muted')return {s:'paused',w:'Muted',t:'On a call',chip:true,call:true};
-    if(st==='Speaking')return {s:'working',w:'Speaking',t:'On a call',chip:true,call:true};
-    return {s:'listening',w:'Listening',t:st==='Hearing you'?'Hearing you':'On a call',chip:true,call:true};
+    /* Stop here ends the call (the Rust side hangs up when no task is running, and always on Live). */
+    if(S.call.muted||st==='Muted')return {s:'paused',w:'Muted',t:'On a call',stop:true,call:true};
+    if(st==='Speaking')return {s:'working',w:'Speaking',t:'On a call',stop:true,call:true};
+    return {s:'listening',w:'Listening',t:st==='Hearing you'?'Hearing you':'On a call',stop:true,call:true};
   }
   if(S.ptt)return {s:'listening',w:'Listening',t:''};
   /* Watch mode: a quiet reminder that Marsmelo is keeping an eye on something. */
@@ -129,6 +130,8 @@ listen('mm',e=>{
   const p=e.payload||{};
   switch(p.type){
     case 'run_started':
+      /* A Live call is one long "run": show it as a call, not as a task that thinks forever. */
+      if(p.task==='Live voice call'){S.live=true;break;}
       clearTimeout(finT);S.fin=null;S.run=true;S.brain=p.brain||'';S.task=p.task||'';S.title='';S.progress=null;S.working=false;S.paused=false;S.ask='';endCountdown();
       break;
     case 'title':S.title=p.text||'';break;
@@ -147,7 +150,7 @@ listen('mm',e=>{
       watchT=setTimeout(()=>{S.watchFire=null;paint();},KEEP?1e7:6000);
       break;
     case 'watch_stopped':S.watches=S.watches.filter(w=>w.id!==p.id);break;
-    case 'finished':finish(p);return;
+    case 'finished':if(S.live){S.live=false;S.run=false;break;}finish(p);return;
     default:return;
   }
   paint();

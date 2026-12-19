@@ -13,6 +13,7 @@ pub mod echo;
 pub mod gemini;
 pub mod openai;
 pub mod openrouter;
+pub mod quiet;
 pub mod resample;
 pub mod session;
 pub mod types;

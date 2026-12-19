@@ -113,6 +113,12 @@ pub fn running_bundle_path(bundle_id: &str) -> Option<std::path::PathBuf> {
 }
 
 /// Regular (Dock) apps that are running, without this process. Names only, no windows.
+/// Pid of the app macOS has in front (the one whose menu bar shows), even when none of its
+/// windows has keyboard focus: an empty desktop, Stage Manager, right after a Space switch.
+pub fn frontmost_pid() -> Option<i32> {
+    NSWorkspace::sharedWorkspace().frontmostApplication().map(|a| a.processIdentifier())
+}
+
 pub fn running_apps() -> Vec<RunningApp> {
     let me = std::process::id() as i32;
     let mut out: Vec<RunningApp> = NSWorkspace::sharedWorkspace()

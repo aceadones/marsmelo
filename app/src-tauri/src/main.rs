@@ -59,6 +59,8 @@ struct AppState {
 struct BarPos {
     placed: Option<(f64, f64)>,
     dragged: Option<(f64, f64)>,
+    /// Opened from the pill: the window's bottom edge stays here and it grows upwards.
+    anchor_bottom: Option<f64>,
 }
 
 impl AppState {
@@ -1093,11 +1095,23 @@ fn spawn_run(app: AppHandle, rt: Arc<Runtime>, slot: mm_core::Reservation, task:
 }
 
 #[tauri::command]
-fn control(st: State<'_, AppState>, c: Control) -> bool {
-    if matches!(c, Control::Stop) {
+fn control(app: AppHandle, st: State<'_, AppState>, c: Control) -> bool {
+    let stop = matches!(c, Control::Stop);
+    if stop {
         st.speaker.stop();
+        // On a Live call the whole call is the "task": Stop hangs up.
+        if st.live.active() {
+            live::end(&app);
+            return true;
+        }
     }
-    st.rt.control(c)
+    let landed = st.rt.control(c);
+    // Nothing was running but a call is on: Stop ends the call.
+    if stop && !landed && st.call.active() {
+        call::end(&app, "ended");
+        return true;
+    }
+    landed
 }
 
 /// Esc or the talk shortcut: silence the voice at once.
@@ -1405,10 +1419,9 @@ fn hide_bar(app: AppHandle) {
 /// The collapsed bar's window size (points), shadow padding included.
 const BAR_PILL: (f64, f64) = (190.0, 60.0);
 
-/// The bar shrinks to a small pill at the bottom right of the main screen, above the Dock.
-fn show_bar_pill(app: &AppHandle) {
-    let Some(w) = app.get_webview_window("barpill") else { return };
-    let (sx, sy, sw, sh) = match app.primary_monitor().ok().flatten() {
+/// Main screen as a logical rectangle (x, y, w, h).
+fn primary_rect(app: &AppHandle) -> (f64, f64, f64, f64) {
+    match app.primary_monitor().ok().flatten() {
         Some(m) => {
             let s = m.scale_factor();
             let p = m.position().to_logical::<f64>(s);
@@ -1419,8 +1432,35 @@ fn show_bar_pill(app: &AppHandle) {
             let (w, h) = mm_capture_size();
             (0.0, 0.0, w, h)
         }
-    };
-    let _ = w.set_position(tauri::LogicalPosition::new(sx + sw - BAR_PILL.0 - 8.0, sy + sh - BAR_PILL.1 - 76.0));
+    }
+}
+
+/// Where the pill window sits: bottom right of the main screen, above the Dock.
+fn bar_pill_origin(app: &AppHandle) -> (f64, f64) {
+    let (sx, sy, sw, sh) = primary_rect(app);
+    (sx + sw - BAR_PILL.0 - 8.0, sy + sh - BAR_PILL.1 - 76.0)
+}
+
+/// The pill page draws its capsule right-aligned with 12 pt padding, 34 pt tall, vertically centred.
+const PILL_INSET_RIGHT: f64 = 12.0;
+const PILL_H: f64 = 34.0;
+
+/// Where the bar window goes when it opens from the pill: its card's bottom-right corner on the
+/// pill's, so the pill seems to grow into the bar. Returns (x, y, bottom of the window).
+fn bar_above_pill(pill: (f64, f64), bar_h: f64, screen_x: f64) -> (f64, f64, f64) {
+    let pad = mm_core::pill::BAR_PAD;
+    let pill_right = pill.0 + BAR_PILL.0 - PILL_INSET_RIGHT;
+    let pill_bottom = pill.1 + (BAR_PILL.1 + PILL_H) / 2.0;
+    let x = (pill_right + pad - BAR_W).max(screen_x - pad);
+    let bottom = pill_bottom + pad;
+    (x, bottom - bar_h, bottom)
+}
+
+/// The bar shrinks to a small pill at the bottom right of the main screen, above the Dock.
+fn show_bar_pill(app: &AppHandle) {
+    let Some(w) = app.get_webview_window("barpill") else { return };
+    let (x, y) = bar_pill_origin(app);
+    let _ = w.set_position(tauri::LogicalPosition::new(x, y));
     // show() only: the pill never takes focus from the app being used.
     let _ = w.show();
 }
@@ -1431,10 +1471,33 @@ fn hide_bar_pill(app: &AppHandle) {
     }
 }
 
-/// The pill was clicked: open the full bar again.
+/// The pill was hovered or clicked: the bar opens right where the pill is, growing up out of it.
+/// `hover` tells the bar it may fold back when the pointer leaves without using it.
 #[tauri::command]
-fn bar_expand(app: AppHandle) {
-    show_bar(&app);
+fn bar_expand(app: AppHandle, hover: Option<bool>) {
+    let Some(w) = app.get_webview_window("bar") else { return };
+    mm_core::desktop::track_front_app();
+    let h = w.outer_size().ok().and_then(|s| w.scale_factor().ok().map(|f| s.to_logical::<f64>(f).height)).unwrap_or(72.0);
+    let (x, y, bottom) = bar_above_pill(bar_pill_origin(&app), h, primary_rect(&app).0);
+    let _ = w.set_position(tauri::LogicalPosition::new(x, y));
+    {
+        let st = app.state::<AppState>();
+        let mut b = st.bar.lock().unwrap();
+        b.placed = Some((x, y));
+        b.anchor_bottom = Some(bottom);
+    }
+    hide_bar_pill(&app);
+    let _ = w.show();
+    let _ = w.set_focus();
+    let _ = app.emit_to("bar", "bar-open", json!({"hover": hover.unwrap_or(false)}));
+}
+
+/// The pointer left a bar that was only opened by hovering the pill: fold it back and give
+/// the keyboard back to the app that had it.
+#[tauri::command]
+fn bar_collapse(app: AppHandle) {
+    collapse_bar(&app);
+    mm_core::desktop::give_focus_back();
 }
 
 /// The bar lost focus while open: tuck it into the pill instead of leaving it over the work.
@@ -1443,6 +1506,7 @@ fn collapse_bar(app: &AppHandle) {
     if !w.is_visible().unwrap_or(false) {
         return;
     }
+    app.state::<AppState>().bar.lock().unwrap().anchor_bottom = None;
     let _ = w.hide();
     show_bar_pill(app);
 }
@@ -1455,10 +1519,17 @@ const BAR_KEY: &str = "bar_pos";
 #[tauri::command]
 fn bar_resize(app: AppHandle, height: f64) {
     if let Some(w) = app.get_webview_window("bar") {
-        let _ = w.set_size(tauri::LogicalSize::new(BAR_W, guard::finite(height, 72.0).clamp(64.0, 760.0)));
-        // Resizing can shift the origin; it is not the user dragging.
-        if let Some(p) = logical_pos(&w) {
-            app.state::<AppState>().bar.lock().unwrap().placed = Some(p);
+        let h = guard::finite(height, 72.0).clamp(64.0, 760.0);
+        let _ = w.set_size(tauri::LogicalSize::new(BAR_W, h));
+        let st = app.state::<AppState>();
+        let mut b = st.bar.lock().unwrap();
+        // Opened from the pill: keep the bottom edge still so it grows upwards.
+        if let (Some(bottom), Some(p)) = (b.anchor_bottom, logical_pos(&w)) {
+            let _ = w.set_position(tauri::LogicalPosition::new(p.0, bottom - h));
+            b.placed = Some((p.0, bottom - h));
+        } else if let Some(p) = logical_pos(&w) {
+            // Resizing can shift the origin; it is not the user dragging.
+            b.placed = Some(p);
         }
     }
 }
@@ -1478,6 +1549,7 @@ fn note_bar_moved(window: &tauri::Window) {
     let mut b = st.bar.lock().unwrap();
     if b.placed.is_none_or(|q| (q.0 - p.0).abs() > 1.5 || (q.1 - p.1).abs() > 1.5) {
         b.dragged = Some(p);
+        b.anchor_bottom = None;
     }
 }
 
@@ -1585,12 +1657,13 @@ fn show_bar(app: &AppHandle) {
     mm_core::desktop::track_front_app();
     // Already on screen (just refocusing): leave it where the user put it.
     if !w.is_visible().unwrap_or(false) {
+        app.state::<AppState>().bar.lock().unwrap().anchor_bottom = None;
         place_bar(app, true);
     }
     hide_bar_pill(app);
     let _ = w.show();
     let _ = w.set_focus();
-    let _ = app.emit_to("bar", "bar-open", ());
+    let _ = app.emit_to("bar", "bar-open", json!({"hover": false}));
 }
 
 /// True once the bar has a real macOS vibrancy layer behind its card.
@@ -2060,6 +2133,7 @@ fn main() {
             show_main,
             hide_bar,
             bar_reset_pos,
+            bar_collapse,
             bar_thread,
             active_chat,
             new_conversation,

@@ -123,8 +123,8 @@ function paintCall(){
   });
   $$('.callbtn').forEach(b=>{
     const live=L.mode&&canLive();
-    b.classList.toggle('on',C.active||L.on);b.classList.toggle('live',live&&!C.active&&!L.on);
-    b.title=L.on?'End the live call':C.active?'End the call':live?'Start a live call: talk and Marsmelo watches your screen':'Start a call: hands-free, Marsmelo keeps listening';
+    b.classList.toggle('on',C.active||L.on);
+    b.title=L.on?'End the live call':C.active?'End the call':live?'Start a call (Live): talk and Marsmelo watches your screen':'Start a call: hands-free, Marsmelo keeps listening';
   });
   document.documentElement.classList.toggle('oncall',C.active||L.on);
 }
@@ -137,8 +137,9 @@ function reset(){C.active=C.minimized=C.muted=false;C.status='Listening';C.queue
 
 
 /* ---------------- Live (voice + screen, real time) ---------------- */
+/* L.mode: the call button starts a Live call (Settings, Voice, "Live calls"). */
 const L={on:false,muted:false,state:'',speaking:false,who:'',line:'',err:'',hist:new Array(36).fill(0),support:null,mode:false};
-try{L.mode=localStorage.getItem('mm-live-mode')==='1';}catch(e){}
+invoke('app_state').then(s=>{L.mode=!!(s&&s.settings&&s.settings.call_live);paintCall();}).catch(()=>{});
 const canLive=()=>!!(L.support&&L.support.available);
 const LIVE_WORD={connecting:'Connecting…',connected:'Connected',reconnecting:'Reconnecting…'};
 function liveHTML(){
@@ -147,13 +148,6 @@ function liveHTML(){
     <div class="cs-wave">${'<i></i>'.repeat(36)}</div><div class="cs-tx dim"></div></div>`;
 }
 function paintLive(){
-  $$('.livesw').forEach(b=>{
-    b.hidden=!(canLive()||L.on);
-    b.classList.toggle('on',L.mode||L.on);
-    b.setAttribute('aria-pressed',String(L.mode||L.on));
-    b.disabled=L.on||C.active;
-    b.title=L.on?'A live call is on':L.mode?'Live is on: the call button starts a live call. Click to go back to the hands-free call.':'Live: talk and Marsmelo watches your screen and acts, like a phone call'+(L.support&&L.support.label?` (${L.support.label})`:'');
-  });
   if(!L.on)return;
   $$('[data-slot=call]').forEach(slot=>{
     slot.hidden=false;
@@ -216,13 +210,6 @@ async function startLive(){
   }
 }
 document.addEventListener('click',e=>{
-  const sw=e.target.closest('.livesw');
-  if(sw){
-    if(sw.disabled)return;
-    L.mode=!L.mode;try{localStorage.setItem('mm-live-mode',L.mode?'1':'0');}catch(e2){}
-    if(L.mode)refreshLive().then(s=>{if(s&&!s.available)say(s.reason,'err');});
-    paintCall();return;
-  }
   const b=e.target.closest('[data-lv]');if(!b)return;
   switch(b.dataset.lv){
     case 'mute':invoke('live_mute').catch(()=>{});break;
@@ -231,7 +218,7 @@ document.addEventListener('click',e=>{
   }
 });
 window.addEventListener('focus',()=>{refreshLive();});
-listen('settings',()=>{refreshLive();});
+listen('settings',e=>{if(e.payload&&'call_live' in e.payload)L.mode=!!e.payload.call_live;refreshLive();});
 
 listen('call',async e=>{
   const p=e.payload||{};

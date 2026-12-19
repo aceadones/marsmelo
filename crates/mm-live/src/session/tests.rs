@@ -577,3 +577,58 @@ async fn openrouter_session_ignores_keepalives_and_answers_tool_calls() {
     let reason = tokio::time::timeout(Duration::from_secs(5), &mut rig.done).await.unwrap().unwrap();
     assert_eq!(reason, "Out of credit.");
 }
+
+// ------------------------------------------------------------------ quiet mode
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn quiet_mode_drops_preambles_and_reports_but_speaks_answers() {
+    let server = Server::bind().await;
+    let opts = Options { quiet: true, observe: vec!["look".into()], ..quick() };
+    let mut rig = start(Box::new(OpenRouterAdapter::new("or-key", None).with_url(format!("{}/api/alpha/realtime", server.url))), opts, true);
+    let mut c = server.accept().await;
+    c.recv().await;
+    c.send(json!({"type": "session.updated"})).await;
+    wait_event(&mut rig, |e| matches!(e, LiveEvent::State { state: "connected", .. })).await;
+    let say = |item: &str, words: &str| {
+        (
+            json!({"type": "response.output_audio.delta", "item_id": item, "content_index": 0, "delta": crate::adapter::b64(&[1u8; 480])}),
+            json!({"type": "response.output_audio_transcript.delta", "item_id": item, "delta": words}),
+        )
+    };
+
+    // "Open Claude": a preamble, the call, then a report. None of it is heard.
+    let (a, t) = say("i1", "Okay, I'll pull that up for you.");
+    c.send(a).await;
+    c.send(t).await;
+    c.send(json!({"type": "response.done", "response": {"status": "completed", "output": [
+        {"type": "function_call", "call_id": "call_1", "name": "press", "arguments": "{\"id\": 2}"}]}}))
+        .await;
+    c.recv_where(|v| (v["type"] == "response.create").then_some(())).await;
+    let (a, t) = say("i2", "Claude is open now. What do you want to do there?");
+    c.send(a).await;
+    c.send(t).await;
+    c.send(json!({"type": "response.done", "response": {"status": "completed", "output": [{"type": "message"}]}})).await;
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert!(rig.sink.played.lock().unwrap().is_empty(), "nothing is said after doing something");
+
+    // "What's on my screen?": it looks, then answers. The answer is heard.
+    c.send(json!({"type": "response.done", "response": {"status": "completed", "output": [
+        {"type": "function_call", "call_id": "call_2", "name": "look", "arguments": "{}"}]}}))
+        .await;
+    c.recv_where(|v| (v["type"] == "response.create").then_some(())).await;
+    let (a, t) = say("i3", "You're in Spotify on Liked Songs. Nothing needs your attention.");
+    c.send(a).await;
+    c.send(t).await;
+    c.send(json!({"type": "response.done", "response": {"status": "completed", "output": [{"type": "message"}]}})).await;
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while rig.sink.played.lock().unwrap().is_empty() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the answer is played");
+    assert_eq!(rig.sink.played.lock().unwrap().len(), 1);
+
+    rig.cmd.send(Command::End).unwrap();
+    rig.done.await.unwrap();
+}

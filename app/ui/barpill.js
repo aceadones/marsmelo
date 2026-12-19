@@ -1,5 +1,5 @@
-/* The collapsed bar: a small pill at the bottom right. It shows what Marsmelo is doing, and a
-   click opens the full bar again. */
+/* The collapsed bar: a small pill at the bottom right. It shows what Marsmelo is doing; hovering
+   or clicking it opens the bar right above it. */
 (()=>{
 const {invoke}=window.__TAURI__.core,{listen}=window.__TAURI__.event;
 const $=s=>document.querySelector(s);
@@ -15,5 +15,10 @@ listen('mm',e=>{
   if(p.type==='step'&&p.status==='running')set(p.pill||p.label||'Working…',true);
   if(p.type==='finished'){set(p.status==='done'||p.status==='answered'?'Done':p.status==='stopped'?'Stopped':'Needs you',false);idle=setTimeout(()=>set('Marsmelo',false),4000);}
 });
-$('#bp').addEventListener('click',()=>invoke('bar_expand').catch(()=>{}));
+/* Hover (a short rest, so passing over it does nothing) or click: the bar grows up out of the pill. */
+const bp=$('#bp');let restT=0;
+const open=hover=>{clearTimeout(restT);invoke('bar_expand',{hover}).catch(()=>{});};
+bp.addEventListener('mouseenter',()=>{clearTimeout(restT);restT=setTimeout(()=>open(true),220);});
+bp.addEventListener('mouseleave',()=>clearTimeout(restT));
+bp.addEventListener('click',()=>open(false));
 })();

@@ -124,6 +124,9 @@ pub struct Settings {
     pub call_hotkey: String,
     /// Talk back during a call even if "Speak replies" is off.
     pub call_speak_replies: bool,
+    /// The call button starts a Live call (a realtime voice model hears you and sees the screen)
+    /// instead of the hands-free call (this Mac's speech recognition and the chosen model).
+    pub call_live: bool,
     /// "system" | "light" | "dark"
     pub theme: String,
     /// Colour of the Island, the bar's pill and the call pill: "#rrggbb", empty for the default.
@@ -260,6 +263,7 @@ impl Default for Settings {
             push_to_talk_hotkey: if cfg!(windows) { "Ctrl+Alt+Shift+Space" } else { "Alt+Shift+Space" }.into(),
             call_hotkey: if cfg!(windows) { "Ctrl+Alt+Shift+C" } else { "Alt+Shift+C" }.into(),
             call_speak_replies: true,
+            call_live: false,
             theme: "system".into(),
             pill_color: String::new(),
             onboarded: false,

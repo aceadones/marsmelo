@@ -131,7 +131,8 @@ async fn start_inner(app: &AppHandle) -> R<Value> {
     let parts = SessionParts {
         adapter,
         cfg: session.cfg.clone(),
-        opts: Options::default(),
+        // Work silently: only answers, and failures, are heard (see mm_live::quiet).
+        opts: Options { quiet: true, observe: mm_core::live::OBSERVE_TOOLS.iter().map(|s| s.to_string()).collect(), ..Options::default() },
         mic: mic_rx,
         frames: session.host.clone(),
         host: session.host.clone(),

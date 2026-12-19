@@ -166,6 +166,12 @@ pub struct Options {
     pub barge_rms: f32,
     /// Loud chunks in a row before that counts.
     pub barge_chunks: u32,
+    /// Work silently: the model's voice is held back until its turn ends, and then played only
+    /// when nothing was done on screen in that turn (an answer) or a step failed. Words said
+    /// before a tool call ("Okay, let me open that") are dropped. See [`crate::quiet`].
+    pub quiet: bool,
+    /// Tools that only look or note something; using them does not count as doing something.
+    pub observe: Vec<String>,
 }
 
 impl Default for Options {
@@ -177,6 +183,8 @@ impl Default for Options {
             backoff: vec![Duration::from_millis(500), Duration::from_secs(1), Duration::from_secs(2), Duration::from_secs(4), Duration::from_secs(8)],
             barge_rms: 0.10,
             barge_chunks: 3,
+            quiet: false,
+            observe: vec![],
         }
     }
 }

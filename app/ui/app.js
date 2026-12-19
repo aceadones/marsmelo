@@ -129,7 +129,7 @@ const hasThread=()=>S.chatId!=null||S.msgs.length>0||!!S.R;
 /* ---------- composer ---------- */
 const running=()=>!!(S.R&&!S.R.fin);
 function compBox(ph){
-  return `<div data-slot="perm" hidden></div><div data-slot="call" hidden></div><div class="comp-box"><textarea id="cin" rows="1" placeholder="${esc(ph)}" spellcheck="true"></textarea><span class="vpill">${MMVoice.BARS}<span>Listening</span></span><button class="livesw" hidden>Live</button><button class="callbtn" data-act="call">${MMCall.ICON}</button><button class="mic" data-act="mic" title="Speak (click to start, click again to finish)">${ic('mic')}</button><button class="send" id="send" data-act="send" title="Send">${ic('up')}</button></div>`;
+  return `<div data-slot="perm" hidden></div><div data-slot="call" hidden></div><div class="comp-box"><textarea id="cin" rows="1" placeholder="${esc(ph)}" spellcheck="true"></textarea><span class="vpill">${MMVoice.BARS}<span>Listening</span></span><button class="callbtn" data-act="call">${MMCall.ICON}</button><button class="mic" data-act="mic" title="Speak (click to start, click again to finish)">${ic('mic')}</button><button class="send" id="send" data-act="send" title="Send">${ic('up')}</button></div>`;
 }
 /* ---------- voice ---------- */
 const V=MMVoice.create({
@@ -603,6 +603,7 @@ async function pSettings(){
   <h2>Voice</h2><div class="card rows">
     ${MMPerm.dictationSupported?`${row('Call shortcut','Press to start or end a hands-free call. Leave empty to turn it off.',`<input class="input mono" data-s="call_hotkey" value="${esc(s.call_hotkey||'')}" placeholder="Alt+Shift+C" style="width:150px">`)}
     ${row('Talk back during calls','Speak replies while on a call, even if “Speak replies” below is off.',sw('call_speak_replies',s.call_speak_replies!==false))}
+    ${row('Live calls','The call button uses a realtime voice model that hears you and watches your screen (Gemini, OpenAI or OpenRouter). It costs more and talks in its own voice. Off uses this Mac’s speech recognition and your model.',sw('call_live',!!s.call_live))}
     ${row('Send when I stop talking','Start the task as soon as push-to-talk finishes. Off means the words wait in the box for you.',sw('voice_auto_send',s.voice_auto_send!==false))}
     ${sttRows(s)}
     ${row('Language','Speech language, like en-US or de-DE. Leave empty to use your Mac’s language.',`<input class="input mono" data-s="voice_locale" value="${esc(s.voice_locale||'')}" placeholder="System language" style="width:150px">`)}
