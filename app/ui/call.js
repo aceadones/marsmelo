@@ -122,7 +122,7 @@ function paintCall(){
     paintBars(sec);
   });
   $$('.callbtn').forEach(b=>{
-    const live=L.mode&&canLive();
+    const live=(L.mode||!dictationSupported)&&canLive();
     b.classList.toggle('on',C.active||L.on);
     b.title=L.on?'End the live call':C.active?'End the call':live?'Start a call (Live): talk and Marsmelo watches your screen':'Start a call: hands-free, Marsmelo keeps listening';
   });
@@ -268,7 +268,8 @@ async function start(){
 const toggle=()=>{
   if(L.on)return invoke('live_stop').catch(()=>{});
   if(C.active)return invoke('call_stop').catch(()=>{});
-  if(L.mode)return startLive();
+  /* Windows has no hands-free call (no system speech recognition yet): the call button goes Live there. */
+  if(L.mode||(!dictationSupported&&canLive()))return startLive();
   return start();
 };
 
