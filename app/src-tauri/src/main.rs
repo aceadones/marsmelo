@@ -40,6 +40,10 @@ struct AppState {
     speaker: mm_core::speech::Speaker,
     /// The current run was asked for by voice (drives "speak when asked").
     by_voice: AtomicBool,
+    /// The current request is a question (it gets a spoken answer); commands run silently.
+    question: AtomicBool,
+    /// Apps this run opened, and whether it did anything else (for the call's follow-up question).
+    opened: Mutex<(Vec<String>, bool)>,
     /// Last agent cursor position in screen points (for placing the countdown pill).
     cursor: Mutex<(f64, f64)>,
     /// Where the bar window's top-left was last put by code, and where the user
@@ -986,7 +990,20 @@ fn talk_and_pill(app: &AppHandle, e: &Event) {
             st.speaker.speak(text, &cfg.speech_voice, cfg.speech_rate);
         }
     };
+    let question = || st.question.load(Ordering::SeqCst);
     match e {
+        Event::RunStarted { task, .. } => {
+            st.question.store(mm_core::speech::is_question(task), Ordering::SeqCst);
+            *st.opened.lock().unwrap() = (Vec::new(), false);
+        }
+        Event::Step { tool, label, status: mm_core::events::StepStatus::Ok, .. } => {
+            let mut o = st.opened.lock().unwrap();
+            if tool == "open_app" {
+                o.0.push(label.trim_start_matches("Open ").trim_start_matches("Opening ").trim().to_string());
+            } else if !matches!(tool.as_str(), "say" | "set_title" | "done" | "wait") {
+                o.1 = true;
+            }
+        }
         Event::Cursor { x, y, .. } => {
             if let Ok(mut c) = st.cursor.lock() {
                 *c = (*x, *y);
@@ -999,7 +1016,7 @@ fn talk_and_pill(app: &AppHandle, e: &Event) {
         Event::ConfirmResolved { .. } => hide_pill_ctl(app),
         Event::AskUser { question } => speak(question),
         // The model's say is reserved for answers and things the person must know (see the prompt).
-        Event::Say { text } => speak(&one_sentence(text)),
+        Event::Say { text } if question() => speak(&mm_core::speech::answer_text(text)),
         Event::WatchFired { app: name, line, .. } => {
             use mm_core::speech::SpeakReplies;
             if matches!(cfg.speak_replies, SpeakReplies::Always) || (cfg.speak_replies == SpeakReplies::WhenAsked && st.by_voice.load(Ordering::SeqCst)) {
@@ -1009,8 +1026,12 @@ fn talk_and_pill(app: &AppHandle, e: &Event) {
         Event::Finished { status, summary, .. } => {
             hide_pill_ctl(app);
             // Quiet unless there is something to hear: an answer or a failure. No "Opened Spotify", no "Done".
-            if let Some(line) = mm_core::speech::finish_line(*status, summary) {
+            if let Some(line) = mm_core::speech::finish_line(*status, summary, question()) {
                 speak(&line);
+            }
+            let (apps, other) = st.opened.lock().unwrap().clone();
+            if *status == mm_core::events::RunStatus::Done && !other && let Some(name) = apps.last() {
+                call::opened_app(app, name);
             }
         }
         _ => {}
@@ -1825,6 +1846,8 @@ fn main() {
             live: Default::default(),
             speaker: Default::default(),
             by_voice: AtomicBool::new(false),
+            question: AtomicBool::new(false),
+            opened: Mutex::new((Vec::new(), false)),
             cursor: Mutex::new((0.0, 0.0)),
             bar: Mutex::new(BarPos::default()),
             remote: std::sync::OnceLock::new(),

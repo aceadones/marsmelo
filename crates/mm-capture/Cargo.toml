@@ -17,5 +17,5 @@ foreign-types = "0.5"
 
 [target.'cfg(windows)'.dependencies]
 jpeg-encoder = "0.7"
-mm-sys = { version = "0.1.6", path = "../mm-sys" }
+mm-sys = { version = "0.1.7", path = "../mm-sys" }
 windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Gdi"] }

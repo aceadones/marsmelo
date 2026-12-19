@@ -186,6 +186,22 @@ impl Endpointer {
     }
 }
 
+/// Is this transcript just our own voice coming back through the microphone? Most of its words
+/// are in the line Marsmelo is speaking. Anything else heard while it talks is the person
+/// interrupting.
+pub fn is_echo(heard: &str, spoken: &str) -> bool {
+    let norm = |s: &str| normalize(s).split(' ').filter(|w| !w.is_empty()).map(String::from).collect::<Vec<_>>();
+    let (h, s) = (norm(heard), norm(spoken));
+    if h.is_empty() {
+        return true;
+    }
+    if s.is_empty() {
+        return false;
+    }
+    let hits = h.iter().filter(|w| s.contains(w)).count();
+    hits * 10 >= h.len() * 6
+}
+
 // ------------------------------------------------------------------ meaning
 
 /// What a finished utterance asks for.
@@ -523,6 +539,16 @@ mod tests {
         feed(&mut ep, 0, "wait use gmail instead");
         assert!(!ep.holding());
         assert_eq!(ep.tick(1_000), Some("wait use gmail instead".into()));
+    }
+
+    #[test]
+    fn own_voice_versus_the_person_talking_over_it() {
+        let said = "Your screen shows Spotify with the Liked Songs playlist open.";
+        assert!(is_echo("your screen shows spotify with the", said));
+        assert!(is_echo("liked songs playlist", said));
+        assert!(!is_echo("no stop open youtube instead", said));
+        assert!(!is_echo("wait what about the other window", said));
+        assert!(!is_echo("open youtube", ""));
     }
 
     #[test]

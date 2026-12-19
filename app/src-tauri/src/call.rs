@@ -16,7 +16,7 @@
 //!   ended       {reason}
 
 use super::{AppState, R, err, sidecar_path};
-use mm_core::call::{CONTINUE_MS, CallQueue, CallUi, Endpointer, Intent, UiAction, classify_follow, status_label};
+use mm_core::call::{is_echo, CONTINUE_MS, CallQueue, CallUi, Endpointer, Intent, UiAction, classify_follow, status_label};
 use mm_core::events::Control;
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
@@ -74,11 +74,26 @@ struct Core {
     committed_gen: i64,
     mic_muted: bool,
     hold_until: u64,
+    /// Until then, what the mic hears is checked against Marsmelo's own spoken line.
+    echo_until: u64,
     last_send: u64,
     awaiting: bool,
     last_status: String,
     last_queued: usize,
     last_text: String,
+    /// "open Claude" finished and nothing was said since: ask once what to do there, at this time.
+    follow_up: Option<(u64, String)>,
+}
+
+/// Silence after an app opened before Marsmelo asks what to do in it.
+const FOLLOW_UP_MS: u64 = 5_000;
+
+/// A run that only opened an app finished: during a call, ask what to do there if the person stays quiet.
+pub fn opened_app(app: &AppHandle, name: &str) {
+    let st = app.state::<AppState>();
+    let Some(live) = st.call.live.lock().unwrap().clone() else { return };
+    let now = live.now();
+    live.core.lock().unwrap().follow_up = Some((now + FOLLOW_UP_MS, name.to_string()));
 }
 
 impl Live {
@@ -256,6 +271,25 @@ fn on_sidecar(app: &AppHandle, live: &Arc<Live>, v: Value) {
             if g <= c.committed_gen || c.mic_muted {
                 return;
             }
+            // While Marsmelo talks the mic stays open: its own voice coming back is dropped, and the
+            // person talking over it stops the voice at once so they are heard.
+            if now < c.echo_until {
+                let st = app.state::<AppState>();
+                if is_echo(text, &st.speaker.last_line()) {
+                    live.send("commit");
+                    c.committed_gen = c.latest_gen;
+                    c.ep.reset();
+                    c.last_text.clear();
+                    return;
+                }
+                if text.split_whitespace().count() < 2 {
+                    return;
+                }
+                st.speaker.stop();
+                c.echo_until = 0;
+                c.hold_until = 0;
+                emit(app, json!({"type": "barge_in"}));
+            }
             if t == "partial" { c.ep.partial(now, text) } else { c.ep.segment(now, text) }
             let shown = c.ep.text();
             if shown != c.last_text {
@@ -299,10 +333,12 @@ fn tick_loop(app: &AppHandle, live: &Arc<Live>) {
         {
             let mut c = live.core.lock().unwrap();
             if speaking {
-                // Do not hear our own voice: stay deaf until a moment after it stops.
+                // Our own voice is filtered out (see on_sidecar) for a moment after it stops too;
+                // the mic stays open so the person can interrupt.
                 c.hold_until = now + 700;
+                c.echo_until = now + 1500;
             }
-            let want_mute = ui.muted || now < c.hold_until;
+            let want_mute = ui.muted;
             if want_mute != c.mic_muted {
                 if want_mute {
                     let pending = c.ep.text();
@@ -325,6 +361,18 @@ fn tick_loop(app: &AppHandle, live: &Arc<Live>) {
                 c.committed_gen = c.latest_gen;
                 c.last_text.clear();
                 utts.push(t);
+            }
+            // "open Claude" and then silence: one short question, once.
+            if let Some((at, name)) = c.follow_up.clone()
+                && now >= at
+            {
+                c.follow_up = None;
+                if c.ep.is_empty() && !running && !speaking && c.queue.is_empty() && !ui.muted {
+                    let cfg = st.rt.settings();
+                    if cfg.speak_replies != mm_core::speech::SpeakReplies::Off {
+                        st.speaker.speak(&format!("What should I do in {name}?"), &cfg.speech_voice, cfg.speech_rate);
+                    }
+                }
             }
             // Free again: run the next thing that was said while it was busy.
             let busy = running || speaking || now < c.hold_until || now < c.last_send + 2000 || c.awaiting;
@@ -362,6 +410,7 @@ fn emit_send(app: &AppHandle, text: &str) {
 fn handle_utterance(app: &AppHandle, live: &Arc<Live>, text: &str) {
     let st = app.state::<AppState>();
     let now = live.now();
+    live.core.lock().unwrap().follow_up = None;
     // Steps that already started while the person was talking are not run again: only the rest goes on.
     let plan = early_driver(app).finish(text);
     let Some(text) = plan.remaining.as_deref() else {

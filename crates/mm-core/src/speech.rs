@@ -26,18 +26,75 @@ pub fn should_speak(mode: SpeakReplies, by_voice: bool) -> bool {
     }
 }
 
+/// Did the person ask a question (something to answer out loud), rather than give a command?
+/// "what's on my screen", "can you see the error?", "tell me the time" are questions;
+/// "open Claude", "can you open Spotify", "play" are commands and get no spoken reply.
+pub fn is_question(task: &str) -> bool {
+    let t = task.trim();
+    if t.ends_with('?') {
+        return true;
+    }
+    let lower = t.to_lowercase();
+    let mut w: Vec<&str> = lower.split(|c: char| !(c.is_alphanumeric() || c == '\'')).filter(|x| !x.is_empty()).collect();
+    const FILLER: &[&str] = &["hey", "hi", "ok", "okay", "yo", "so", "bro", "dude", "marsmelo", "please", "um", "uh", "and", "also"];
+    while w.first().is_some_and(|x| FILLER.contains(x)) {
+        w.remove(0);
+    }
+    let Some(&first) = w.first() else { return false };
+    const ASK: &[&str] = &["what", "what's", "whats", "who", "who's", "whose", "where", "where's", "when", "why", "how", "how's", "which",
+        "is", "are", "am", "was", "were", "do", "does", "did", "have", "has", "should", "shall"];
+    const ASK_VERBS: &[&str] = &["see", "tell", "describe", "explain", "summarize", "summarise", "read", "list", "check", "know",
+        "guess", "compare", "count", "hear", "find"];
+    if ASK.contains(&first) {
+        return true;
+    }
+    if ASK_VERBS.contains(&first) {
+        return true;
+    }
+    // "can you see ...", "could you tell me ..." ask; "can you open ..." commands.
+    if matches!(first, "can" | "could" | "would" | "will")
+        && w.get(1) == Some(&"you")
+        && w.get(2).is_some_and(|v| ASK_VERBS.contains(v))
+    {
+        return true;
+    }
+    false
+}
+
 /// What to say when a run ends. Finished actions say nothing (the person sees them happen);
 /// only an answer to a question or a failure is worth hearing.
-pub fn finish_line(status: crate::events::RunStatus, summary: &str) -> Option<String> {
+pub fn finish_line(status: crate::events::RunStatus, summary: &str, question: bool) -> Option<String> {
     use crate::events::RunStatus::*;
     match status {
         Done | Stopped => None,
-        Answered => Some(one_sentence(summary)).filter(|s| !s.is_empty()),
+        // A command needs no spoken recap, even when the model wrote one.
+        Answered if !question => None,
+        Answered => Some(answer_text(summary)).filter(|s| !s.is_empty()),
         Failed | GaveUp => {
             let s = one_sentence(summary);
             Some(if s.is_empty() { "I could not finish that.".into() } else { s })
         }
     }
+}
+
+/// An answer to a spoken question: up to three sentences, so "what's on my screen" gets the
+/// important things, not just the first one.
+pub fn answer_text(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text.trim();
+    for _ in 0..3 {
+        let one = one_sentence(rest);
+        if one.is_empty() {
+            break;
+        }
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(&one);
+        let Some(i) = rest.find(&one) else { break };
+        rest = rest[i + one.len()..].trim_start();
+    }
+    out
 }
 
 /// The first sentence of a summary, short enough to listen to.
@@ -183,6 +240,8 @@ pub fn voices() -> Vec<Voice> {
 #[derive(Default)]
 pub struct Speaker {
     cur: Mutex<Option<Child>>,
+    /// The line being (or last) spoken, so the microphone can tell our own voice from the person's.
+    last: Mutex<String>,
 }
 
 impl Speaker {
@@ -191,6 +250,9 @@ impl Speaker {
         self.stop();
         if text.is_empty() {
             return;
+        }
+        if let Ok(mut l) = self.last.lock() {
+            *l = text.to_string();
         }
         #[cfg(windows)]
         let mut cmd = {
@@ -233,6 +295,11 @@ impl Speaker {
         }
     }
 
+    /// The line being (or last) spoken.
+    pub fn last_line(&self) -> String {
+        self.last.lock().map(|l| l.clone()).unwrap_or_default()
+    }
+
     pub fn is_speaking(&self) -> bool {
         self.cur.lock().ok().and_then(|mut g| g.as_mut().map(|c| matches!(c.try_wait(), Ok(None)))).unwrap_or(false)
     }
@@ -251,10 +318,21 @@ mod tests {
     #[test]
     fn finished_actions_stay_quiet() {
         use crate::events::RunStatus::*;
-        assert_eq!(finish_line(Done, "Opened Spotify."), None);
-        assert_eq!(finish_line(Stopped, "Stopped."), None);
-        assert_eq!(finish_line(Answered, "It is 24 degrees and sunny. More detail."), Some("It is 24 degrees and sunny.".into()));
-        assert_eq!(finish_line(Failed, ""), Some("I could not finish that.".into()));
+        assert_eq!(finish_line(Done, "Opened Spotify.", false), None);
+        assert_eq!(finish_line(Stopped, "Stopped.", true), None);
+        assert_eq!(finish_line(Answered, "I opened Claude. You can look at your chats.", false), None, "a command gets no recap");
+        assert_eq!(finish_line(Answered, "It is 24 degrees and sunny. Rain later.", true), Some("It is 24 degrees and sunny. Rain later.".into()));
+        assert_eq!(finish_line(Failed, "", false), Some("I could not finish that.".into()));
+    }
+
+    #[test]
+    fn questions_and_commands() {
+        for q in ["what can you see on my screen", "What's the time", "is Spotify open", "can you see the error", "tell me what this says", "hey marsmelo, how many tabs are open", "open the settings?"] {
+            assert!(is_question(q), "{q}");
+        }
+        for c in ["open Claude", "can you open Spotify", "play", "pause the music", "yo bro open spotify", "click on liked songs", "go to youtube and search lofi"] {
+            assert!(!is_question(c), "{c}");
+        }
     }
 
     #[test]
