@@ -51,6 +51,9 @@ pub enum Action {
     SetVolume { level: u8 },
     /// Named system helpers: "mute", "unmute", "zoom_window".
     System { op: String },
+    /// Press the on-screen element (button, link, row, tab) whose name matches, read from the
+    /// accessibility tree at run time: "click on Liked Songs", "open Downloads".
+    PressLabel { label: String },
 }
 
 impl Action {
@@ -83,6 +86,7 @@ impl Action {
             Action::Media { key } => ("media", json!({"key": key.name()})),
             Action::SetVolume { level } => ("set_volume", json!({"level": level})),
             Action::System { op } => ("system", json!({"op": op})),
+            Action::PressLabel { label } => ("press", json!({"label": label})),
         }
     }
 
@@ -111,6 +115,7 @@ impl Action {
             Action::Media { key } => format!("Media key {}", key.name()),
             Action::SetVolume { level } => format!("Set volume to {level}%"),
             Action::System { op } => format!("System: {op}"),
+            Action::PressLabel { label } => format!("Click \"{}\"", crate::short(label, 40)),
         }
     }
 

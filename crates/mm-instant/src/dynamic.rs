@@ -431,6 +431,53 @@ pub fn open_target(toks: &[Tok], ctx: &Ctx) -> Option<Instant> {
     None
 }
 
+// ------------------------------------------------------------------ on-screen targets
+
+const CLICK_VERBS: &[&[&str]] = &[
+    &["click", "on"], &["click"], &["tap", "on"], &["tap"], &["hit"], &["press", "on"], &["press"], &["select"],
+    &["choose"], &["pick"], &["open", "up"], &["open"], &["go", "into"], &["go", "to"], &["goto"], &["jump", "to"],
+    &["switch", "to"], &["take", "me", "to"], &["navigate", "to"], &["show", "me"], &["show"], &["head", "to"],
+];
+
+/// Words around a name that are not part of it ("the Liked Songs playlist button").
+const TARGET_NOISE_FRONT: &[&str] = &["the", "a", "an", "my", "on", "that", "this", "your"];
+const TARGET_NOISE_BACK: &[&str] = &["button", "link", "tab", "option", "icon", "item", "menu", "section", "page", "folder", "playlist", "please", "one"];
+
+const BY_LOOK: &[&str] = &[
+    "and", "then", "also", "until", "after", "before", "with", "from", "to", "into", "if", "when", "where", "which",
+    "red", "blue", "green", "yellow", "orange", "purple", "pink", "black", "white", "grey", "gray", "top", "bottom",
+    "left", "right", "middle", "first", "second", "third", "last", "next", "previous", "big", "small", "little", "it",
+    "them", "something", "anything", "everything",
+];
+
+/// "click on Liked Songs", "open downloads", "go to library": press whatever on screen has
+/// that name. Resolved against the accessibility tree when it runs (or before, by the runtime);
+/// it only parses when nothing more specific (an app, a site, a table command) matched.
+pub fn press_label(toks: &[Tok]) -> Option<Instant> {
+    let l = lows(toks);
+    let verb = CLICK_VERBS.iter().find(|v| starts_with(&l, v))?;
+    let mut words: Vec<&Tok> = toks[verb.len()..].iter().collect();
+    while words.first().is_some_and(|t| TARGET_NOISE_FRONT.contains(&t.low.as_str())) {
+        words.remove(0);
+    }
+    while words.len() > 1 && words.last().is_some_and(|t| TARGET_NOISE_BACK.contains(&t.low.as_str())) {
+        words.pop();
+    }
+    if words.is_empty() || words.len() > 6 {
+        return None;
+    }
+    // Several steps, or a target picked by look or place ("the red button", "the first result"):
+    // the chain parser or the model handles those.
+    if words.iter().any(|t| t.comma || BY_LOOK.contains(&t.low.as_str())) {
+        return None;
+    }
+    let label = words.iter().map(|t| t.orig.trim_matches(|c: char| !c.is_alphanumeric())).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ");
+    if label.is_empty() {
+        return None;
+    }
+    Some(inst("press_label", format!("Clicking {label}"), vec![Action::PressLabel { label }]))
+}
+
 fn app_verb(toks: &[Tok], verbs: &[&[&str]], ctx: &Ctx) -> Option<(String, Option<String>)> {
     let l = lows(toks);
     let verb = verbs.iter().find(|v| starts_with(&l, v))?;

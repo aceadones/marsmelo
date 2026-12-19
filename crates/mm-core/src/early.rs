@@ -68,7 +68,8 @@ fn action_safe(a: &Action) -> bool {
             let c = fold(combo);
             SAFE_KEYS.iter().any(|k| fold(k) == c)
         }
-        Action::Type { .. } | Action::QuitApp { .. } => false,
+        // Clicking something on screen waits for the whole sentence (it may be "Send").
+        Action::Type { .. } | Action::QuitApp { .. } | Action::PressLabel { .. } => false,
     }
 }
 

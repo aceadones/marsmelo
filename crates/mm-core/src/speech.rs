@@ -85,6 +85,30 @@ pub fn parse_voices(out: &str) -> Vec<Voice> {
         .collect()
 }
 
+/// The most natural English voice installed: a downloaded "(Premium)" one, then "(Enhanced)".
+/// None means the system default. (System Settings > Accessibility > Spoken Content > System
+/// voice > Manage Voices downloads them for free.)
+pub fn best_voice(voices: &[Voice]) -> Option<String> {
+    let english = |v: &&Voice| v.locale.starts_with("en");
+    ["(Premium)", "(Enhanced)"].iter().find_map(|tag| voices.iter().filter(english).find(|v| v.name.contains(tag)).map(|v| v.name.clone()))
+}
+
+/// [`best_voice`] of this Mac, looked up again every few minutes (a voice may have been downloaded).
+#[cfg(not(windows))]
+fn default_voice() -> Option<String> {
+    use std::time::{Duration, Instant};
+    static CACHE: Mutex<Option<(Instant, Option<String>)>> = Mutex::new(None);
+    let mut c = CACHE.lock().unwrap();
+    if let Some((at, v)) = c.as_ref()
+        && at.elapsed() < Duration::from_secs(300)
+    {
+        return v.clone();
+    }
+    let v = best_voice(&voices());
+    *c = Some((Instant::now(), v.clone()));
+    v
+}
+
 /// `SpeechSynthesizer.Rate` runs from -10 to 10 with 0 normal; our rate is a multiplier.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub fn sapi_rate(rate: f32) -> i32 {
@@ -168,7 +192,9 @@ impl Speaker {
         cmd.arg("-r").arg(words_per_minute(rate).to_string());
         #[cfg(not(windows))]
         {
-            let v = voice.trim();
+            // No voice chosen: the most natural one installed rather than the robotic default.
+            let picked = if voice.trim().is_empty() { default_voice().unwrap_or_default() } else { voice.trim().to_string() };
+            let v = picked.as_str();
             if !v.is_empty() && v.chars().all(|c| c.is_alphanumeric() || " ()-_.'".contains(c)) {
                 cmd.arg("-v").arg(v);
             }
@@ -208,6 +234,15 @@ impl Speaker {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn picks_the_most_natural_english_voice() {
+        let v = |n: &str, l: &str| Voice { name: n.into(), locale: l.into() };
+        let list = vec![v("Samantha", "en_US"), v("Zoe (Enhanced)", "en_US"), v("Amélie (Premium)", "fr_CA"), v("Ava (Premium)", "en_US")];
+        assert_eq!(best_voice(&list).as_deref(), Some("Ava (Premium)"));
+        assert_eq!(best_voice(&list[..3]).as_deref(), Some("Zoe (Enhanced)"));
+        assert_eq!(best_voice(&list[..1]), None);
+    }
+
     use super::*;
 
     #[test]

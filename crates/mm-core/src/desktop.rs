@@ -52,6 +52,82 @@ impl View {
     pub fn node(&self, id: u32) -> Option<&ViewNode> {
         self.nodes.iter().find(|n| n.id == id)
     }
+
+    /// The element a spoken name points at ("liked" -> the "Liked Songs" row), found with no
+    /// model: exact name, then a name that starts with the words, then one that contains them
+    /// all. Pressable elements win; a plain label with a frame can still be clicked.
+    pub fn find_label(&self, target: &str) -> Option<LabelHit> {
+        let want = words_of(target);
+        if want.is_empty() {
+            return None;
+        }
+        let mut best: Option<(i32, usize, LabelHit)> = None;
+        for n in &self.nodes {
+            if n.disabled {
+                continue;
+            }
+            let Some(label) = n.label.as_deref().filter(|l| !l.trim().is_empty()) else { continue };
+            let have = words_of(label);
+            let score = if have == want {
+                100
+            } else if have.len() > want.len() && have[..want.len()] == want[..] {
+                80
+            } else if want.iter().all(|w| have.contains(w)) && have.len() <= want.len() + 4 {
+                60
+            } else {
+                continue;
+            };
+            let (score, hit) = if n.actionable {
+                (score, LabelHit::Press { id: n.id, label: label.to_string() })
+            } else if let Some(f) = n.frame.filter(|f| f.w > 0.0 && f.h > 0.0) {
+                (score - 15, LabelHit::Click { x: f.x + f.w / 2.0, y: f.y + f.h / 2.0, label: label.to_string() })
+            } else {
+                continue;
+            };
+            // Higher score first; on a tie the shorter name (closer to what was said).
+            if best.as_ref().is_none_or(|(s, len, _)| score > *s || (score == *s && have.len() < *len)) {
+                best = Some((score, have.len(), hit));
+            }
+        }
+        best.filter(|(s, _, _)| *s >= 45).map(|(_, _, h)| h)
+    }
+}
+
+/// Where [`View::find_label`] landed.
+#[derive(Clone, Debug, PartialEq)]
+pub enum LabelHit {
+    Press { id: u32, label: String },
+    Click { x: f64, y: f64, label: String },
+}
+
+fn words_of(s: &str) -> Vec<String> {
+    s.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(String::from).collect()
+}
+
+/// Find `label` on the front window and press it, waiting up to `wait_ms` for it to appear
+/// (an app that was just opened is still drawing).
+pub fn press_label(d: &dyn Desktop, label: &str, wait_ms: u64) -> Result<String> {
+    let start = std::time::Instant::now();
+    loop {
+        if let Ok(view) = d.snapshot()
+            && let Some(hit) = view.find_label(label)
+        {
+            return match hit {
+                LabelHit::Press { id, label } => {
+                    d.press(id)?;
+                    Ok(label)
+                }
+                LabelHit::Click { x, y, label } => {
+                    d.click(x, y, Button::Left, 1)?;
+                    Ok(label)
+                }
+            };
+        }
+        if start.elapsed().as_millis() as u64 >= wait_ms {
+            bail!("could not find \"{label}\" on screen");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(150));
+    }
 }
 
 /// One line of the screen list for a model.
@@ -1138,6 +1214,24 @@ impl Desktop for PracticeDesktop {
 
 #[cfg(test)]
 mod tests {
+    fn vnode(id: u32, label: &str, actionable: bool) -> ViewNode {
+        ViewNode { id, role: "AXButton".into(), label: Some(label.into()), value: None, frame: Some(Rect { x: 10.0, y: 20.0, w: 100.0, h: 20.0 }), actionable, focused: false, disabled: false }
+    }
+
+    #[test]
+    fn spoken_names_find_the_element() {
+        let v = View { app: "Spotify".into(), window: None, text: String::new(), took_ms: 0, nodes: vec![
+            vnode(1, "Home", true), vnode(2, "Liked Songs", true), vnode(3, "Liked Songs by Sam", true), vnode(4, "Your Library", true), vnode(5, "Made For You", false),
+        ]};
+        let id = |t: &str| match v.find_label(t) { Some(LabelHit::Press { id, .. }) => Some(id), Some(LabelHit::Click { .. }) => Some(99), None => None };
+        assert_eq!(id("liked songs"), Some(2));
+        assert_eq!(id("liked"), Some(2), "shortest name that starts with the words");
+        assert_eq!(id("library"), Some(4));
+        assert_eq!(id("home"), Some(1));
+        assert_eq!(id("made for you"), Some(99), "a plain label is clicked at its centre");
+        assert_eq!(id("podcasts"), None);
+    }
+
     use super::*;
 
     fn id_of(v: &View, label: &str) -> u32 {

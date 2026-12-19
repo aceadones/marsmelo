@@ -43,6 +43,11 @@ const FRONT: &[&[&str]] = &[
     &["ok"],
     &["okay"],
     &["yo"],
+    // Who the person is talking to: "yo bro can you open Spotify".
+    &["bro"], &["bruh"], &["dude"], &["man"], &["buddy"], &["mate"], &["boss"], &["sir"], &["yaar"],
+    &["sweetheart"], &["sweetie"], &["babe"], &["baby"], &["honey"], &["dear"], &["marsmelo"], &["hey", "there"],
+    &["could", "you", "please"], &["can", "you", "please"], &["do", "me", "a", "favor", "and"], &["do", "me", "a", "favour", "and"],
+    &["i", "want", "you", "to", "go", "ahead", "and"], &["try", "to"], &["help", "me"],
     &["so"],
     &["um"],
     &["uh"],
@@ -96,6 +101,8 @@ const BACK: &[&[&str]] = &[
     &["okay"],
     &["thanks", "a", "lot"],
     &["marsmelo"],
+    &["bro"], &["bruh"], &["dude"], &["buddy"], &["mate"], &["boss"], &["yaar"], &["sweetheart"], &["babe"],
+    &["for", "me", "please"], &["will", "you"], &["can", "you"], &["ok", "thanks"],
 ];
 
 fn starts(toks: &[Tok], pat: &[&str]) -> bool {

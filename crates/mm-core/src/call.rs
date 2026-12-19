@@ -36,6 +36,19 @@ const RELEASE_ENDS: &[&str] = &[
     "now go", "go go", "done",
 ];
 
+/// Silence that ends an utterance whose last word leaves it hanging ("go to the").
+pub const DANGLING_MS: u64 = 2_200;
+
+/// Words a finished request never ends on.
+const DANGLING_ENDS: &[&str] = &[
+    "the", "a", "an", "to", "and", "or", "my", "your", "of", "on", "in", "into", "at", "for", "with", "from", "then",
+    "also", "but", "so", "is", "are", "can", "could", "um", "uh", "some", "about", "by",
+];
+
+fn ends_mid_sentence(norm: &str) -> bool {
+    norm.rsplit(' ').next().is_some_and(|w| DANGLING_ENDS.contains(&w))
+}
+
 /// Does this (normalised) text open with a hold phrase? Returns its length in words.
 fn hold_prefix_words(norm: &str) -> Option<usize> {
     HOLD_STARTS.iter().find(|p| starts_with_phrase(norm, p)).map(|p| p.split(' ').count())
@@ -155,8 +168,10 @@ impl Endpointer {
             }
             return None;
         }
-        let quiet = now.saturating_sub(self.last_voice) >= self.silence_ms;
-        let stale = now.saturating_sub(self.last_change) >= self.silence_ms * 2;
+        // "and go to the ...": the sentence is clearly not over, so a short pause does not end it.
+        let silence = if ends_mid_sentence(&norm) { DANGLING_MS } else { self.silence_ms };
+        let quiet = now.saturating_sub(self.last_voice) >= silence;
+        let stale = now.saturating_sub(self.last_change) >= silence * 2;
         let long = now.saturating_sub(self.started) >= MAX_UTTERANCE_MS;
         if quiet || stale || long {
             self.reset();
@@ -508,6 +523,19 @@ mod tests {
         feed(&mut ep, 0, "wait use gmail instead");
         assert!(!ep.holding());
         assert_eq!(ep.tick(1_000), Some("wait use gmail instead".into()));
+    }
+
+    #[test]
+    fn a_dangling_word_waits_longer() {
+        let mut ep = Endpointer::default();
+        feed(&mut ep, 0, "open spotify and go to the");
+        assert_eq!(ep.tick(1_500), None, "0.9 s is not enough after 'the'");
+        feed(&mut ep, 1_600, "open spotify and go to the liked playlist");
+        assert_eq!(ep.tick(2_400), None);
+        assert_eq!(ep.tick(2_600), Some("open spotify and go to the liked playlist".into()));
+        let mut ep = Endpointer::default();
+        feed(&mut ep, 0, "and go to the");
+        assert_eq!(ep.tick(DANGLING_MS), Some("and go to the".into()), "still ends eventually");
     }
 
     #[test]

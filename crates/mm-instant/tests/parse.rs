@@ -18,8 +18,11 @@ fn acts(text: &str) -> Vec<Action> {
 }
 
 fn none(text: &str) {
-    if let Some(i) = p(text) {
-        panic!("should go to the model: {text:?} -> {i:?}");
+    match p(text) {
+        // A bare "click X" is only a guess: the runtime keeps it local only when X is on screen.
+        Some(i) if matches!(i.actions.as_slice(), [Action::PressLabel { .. }]) => {}
+        Some(i) => panic!("should go to the model: {text:?} -> {i:?}"),
+        None => {}
     }
 }
 
@@ -277,5 +280,27 @@ fn not_instant() {
 fn polite_and_noisy_forms() {
     for t in ["Hey Marsmelo, could you please open a new tab?", "ok marsmelo new tab", "NEW TAB!!", "  new   tab  ", "can you new tab for me", "please, just open a new tab now"] {
         assert_eq!(key(t), "cmd+t", "{t}");
+    }
+}
+
+#[test]
+fn casual_phrasing_and_on_screen_names() {
+    for t in ["yo bro can you open Spotify", "bro open spotify", "sweetheart open spotify please", "dude, could you please open spotify for me bro"] {
+        assert!(matches!(acts(t).as_slice(), [Action::OpenApp { name, .. }] if name == "Spotify"), "{t}");
+    }
+    let label = |t: &str| match acts(t).as_slice() {
+        [Action::PressLabel { label }] => label.clone(),
+        other => panic!("{t}: {other:?}"),
+    };
+    assert_eq!(label("click on Liked Songs"), "Liked Songs");
+    assert_eq!(label("open liked"), "liked");
+    assert_eq!(label("go to my library"), "library");
+    assert_eq!(label("tap the Downloads folder"), "Downloads");
+    assert_eq!(label("click on the like button"), "like");
+    assert_eq!(label("select Inbox"), "Inbox");
+    // App names and table commands still win over a screen name.
+    assert!(matches!(acts("open spotify and click on liked songs").as_slice(), [Action::OpenApp { .. }, Action::PressLabel { label }] if label == "liked songs"));
+    for t in ["click the blue button", "press the red button", "click the first result", "open the pdf and summarize it"] {
+        assert!(!matches!(p(t).map(|i| i.actions), Some(a) if matches!(a.as_slice(), [Action::PressLabel { .. }])), "{t}");
     }
 }

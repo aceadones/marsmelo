@@ -479,6 +479,10 @@ impl Agent {
         let id = id.or_else(|| draw::is_draw_tool(&call.name).then(|| draw::parse_target(args).ok()).flatten());
         let node = id.and_then(|i| view.node(i)).cloned();
         let mut label = node.as_ref().and_then(|n| n.label.clone());
+        // press by name: the name is what the safety checks and the step list see.
+        if label.is_none() && call.name == "press" {
+            label = args["name"].as_str().map(str::to_string).filter(|n| !n.trim().is_empty());
+        }
         if call.name == "click_at" {
             let (x, y) = (args["x"].as_f64(), args["y"].as_f64());
             if x.is_none() || y.is_none() {
@@ -691,6 +695,13 @@ impl Agent {
         let s = |k: &str| args[k].as_str().unwrap_or("").to_string();
         let center = id.and_then(|i| view.node(i)).and_then(|n| n.frame).map(|f| f.center());
         Ok(match call.name.as_str() {
+            "press" if id.is_none() && args["name"].is_string() => {
+                // Looked up on a fresh screen, waiting a moment for an app that is still opening.
+                let name = s("name");
+                let hit = blocking(move || crate::desktop::press_label(&*d, &name, 2500)).await?;
+                tokio::time::sleep(Duration::from_millis(120)).await;
+                StepResult { stop_batch: true, ..StepResult::ok(format!("pressed \"{hit}\"")) }
+            }
             "press" => {
                 let i = id.unwrap_or(0);
                 let pressed = blocking(move || d.press(i)).await?;
@@ -990,8 +1001,12 @@ impl Agent {
             let exec = async {
                 let mut results: Vec<(ToolCall, StepResult)> = Vec::new();
                 let mut halt = false;
+                // A failed or finishing step ends the batch outright.
+                let mut over = false;
                 while let Some(call) = rx.recv().await {
-                    if halt || self.inbox.stopped() {
+                    // After the screen changed, ids are stale, but steps that do not use them
+                    // (press by name, keys, typing, opening things) still go ahead in the same reply.
+                    if over || (halt && !survives_screen_change(&call)) || self.inbox.stopped() {
                         results.push((call, StepResult::fail("skipped: the screen changed, look again")));
                         continue;
                     }
@@ -1000,7 +1015,8 @@ impl Agent {
                     if r.ok && r.finished.is_none() && self.pauses_after(&call.name) {
                         tokio::time::sleep(Duration::from_millis(self.settings.action_speed.step_pause_ms())).await;
                     }
-                    halt = r.stop_batch || r.finished.is_some();
+                    halt |= r.stop_batch;
+                    over |= !r.ok || r.finished.is_some();
                     results.push((call, r));
                 }
                 results
@@ -1202,6 +1218,16 @@ nothing new, reply with the single word none.",
 
 #[allow(dead_code)]
 fn _value(_: Value) {}
+
+/// Can this call still run after an earlier step in the same reply changed the screen?
+fn survives_screen_change(call: &ToolCall) -> bool {
+    let a = &call.arguments;
+    match call.name.as_str() {
+        "press" => a["id"].is_null() && a["name"].is_string(),
+        "key" | "type_text" | "open_app" | "open_url" | "wait" | "say" | "done" | "set_title" => true,
+        _ => false,
+    }
+}
 
 #[cfg(test)]
 mod tests {

@@ -25,8 +25,10 @@ pub fn builtin_tools(can_delegate: bool) -> Vec<ToolSpec> {
 
 fn mac_tools(can_delegate: bool) -> Vec<ToolSpec> {
     let mut t = vec![
-        spec("press", "Press a button, link, menu item, checkbox, tab or row by its [id] from the screen list.",
-             obj(json!({"id": {"type": "integer"}}), &["id"])),
+        spec("press", "Press a button, link, menu item, checkbox, tab or row by its [id] from the screen list. \
+             Or give its visible name instead of an id when it will only appear after an earlier step in this \
+             same reply (open_app Spotify, then press name \"Liked Songs\"), so several steps fit in one reply.",
+             obj(json!({"id": {"type": "integer"}, "name": {"type": "string"}}), &[])),
         spec("set_text", "Replace the text in a text field or text area [id]. Prefer this over clicking and typing.",
              obj(json!({"id": {"type": "integer"}, "text": {"type": "string"}}), &["id", "text"])),
         spec("click", "Move the pointer to element [id] and click it with the real mouse. Use when press did not work.",

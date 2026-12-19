@@ -49,7 +49,19 @@ impl Runtime {
         }
         let apps = self.app_index().await;
         let last = self.instant.lock().unwrap().last.clone();
-        mm_instant::parse(text, &Ctx { apps: &apps, last: last.as_ref() })
+        let plan = mm_instant::parse(text, &Ctx { apps: &apps, last: last.as_ref() })?;
+        // "click on X" first thing: X must be on screen now, otherwise the model decides.
+        // (After "open Spotify and ..." the name is looked for once Spotify is up.)
+        if let Some(Action::PressLabel { label }) = plan.actions.first() {
+            let desktop = self.desktop(&self.settings());
+            if desktop.kind() == "practice" {
+                return None;
+            }
+            let label = label.clone();
+            let hit = tokio::task::spawn_blocking(move || desktop.snapshot().ok().and_then(|v| v.find_label(&label))).await.ok().flatten();
+            hit.as_ref()?;
+        }
+        Some(plan)
     }
 
     /// Run a planned instant command as a normal run: events, stored run, chat messages.
@@ -116,7 +128,11 @@ impl Runtime {
                 }
                 crate::rules::Verdict::Ask { reason, .. } => Some(reason.clone()),
             };
-            let risk = plan.risk.clone().or_else(|| tools::risk(tool, &args, None)).or_else(|| match action {
+            let label = match action {
+                Action::PressLabel { label } => Some(label.as_str()),
+                _ => None,
+            };
+            let risk = plan.risk.clone().or_else(|| tools::risk(tool, &args, label)).or_else(|| match action {
                 Action::System { op } if op == "empty_recycle_bin" => Some("This empties the Recycle Bin".into()),
                 Action::Key { combo } if matches!(combo.as_str(), "delete" | "shift+delete") => Some("This shortcut deletes".into()),
                 _ => None,
@@ -226,6 +242,7 @@ fn run_action(d: &dyn Desktop, a: &Action) -> Result<()> {
         Action::Media { key } => d.system("media", key.name()),
         Action::SetVolume { level } => d.system("set_volume", &level.to_string()),
         Action::System { op } => d.system(op, ""),
+        Action::PressLabel { label } => crate::desktop::press_label(d, label, 2500).map(|_| ()),
     }
 }
 

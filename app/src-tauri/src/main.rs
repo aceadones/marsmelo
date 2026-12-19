@@ -1310,6 +1310,62 @@ fn runs(st: State<'_, AppState>) -> R<Value> {
 
 // ------------------------------------------------------------------ windows
 
+/// The bold "Marsmelo" menu at the top left of the screen, plus Edit (copy and paste in text
+/// fields need it) and Window. Replaces the default menu.
+#[cfg(target_os = "macos")]
+fn app_menu(app: &AppHandle) -> tauri::Result<()> {
+    use tauri::menu::{AboutMetadata, Submenu};
+    let item = |id: &str, label: &str, accel: Option<&str>| MenuItem::with_id(app, id, label, true, accel);
+    let sep = || PredefinedMenuItem::separator(app);
+    let about = PredefinedMenuItem::about(app, Some("About Marsmelo"), Some(AboutMetadata { name: Some("Marsmelo".into()), ..Default::default() }))?;
+    let marsmelo = Submenu::with_items(app, "Marsmelo", true, &[
+        &about,
+        &item("am-update", "Check for Updates…", None)?,
+        &sep()?,
+        &item("am-settings", "Settings…", Some("CmdOrCtrl+,"))?,
+        &item("am-permissions", "Permissions…", None)?,
+        &sep()?,
+        &item("am-new", "New Task…", Some("CmdOrCtrl+N"))?,
+        &item("am-stop", "Stop Current Task", Some("CmdOrCtrl+."))?,
+        &sep()?,
+        &PredefinedMenuItem::hide(app, None)?,
+        &PredefinedMenuItem::hide_others(app, None)?,
+        &PredefinedMenuItem::show_all(app, None)?,
+        &sep()?,
+        &PredefinedMenuItem::quit(app, Some("Quit Marsmelo"))?,
+    ])?;
+    let edit = Submenu::with_items(app, "Edit", true, &[
+        &PredefinedMenuItem::undo(app, None)?,
+        &PredefinedMenuItem::redo(app, None)?,
+        &sep()?,
+        &PredefinedMenuItem::cut(app, None)?,
+        &PredefinedMenuItem::copy(app, None)?,
+        &PredefinedMenuItem::paste(app, None)?,
+        &PredefinedMenuItem::select_all(app, None)?,
+    ])?;
+    let window = Submenu::with_items(app, "Window", true, &[
+        &PredefinedMenuItem::minimize(app, None)?,
+        &PredefinedMenuItem::close_window(app, None)?,
+    ])?;
+    let menu = Menu::with_items(app, &[&marsmelo, &edit, &window])?;
+    app.set_menu(menu)?;
+    app.on_menu_event(|app, e| match e.id.as_ref() {
+        _ if reset::in_progress() => (),
+        "am-update" => updates::on_tray(app),
+        "am-settings" | "am-permissions" => {
+            show_main(app.clone());
+            let section = if e.id.as_ref() == "am-permissions" { "Permissions" } else { "" };
+            let _ = app.emit_to("main", "menu-nav", json!({"page": "settings", "section": section}));
+        }
+        "am-new" => toggle_bar(app),
+        "am-stop" => {
+            app.state::<AppState>().rt.control(Control::Stop);
+        }
+        _ => {}
+    });
+    Ok(())
+}
+
 #[tauri::command]
 fn show_main(app: AppHandle) {
     if let Some(w) = app.get_webview_window("main") {
@@ -1751,6 +1807,8 @@ fn main() {
                     }
                 });
             }
+            #[cfg(target_os = "macos")]
+            app_menu(&handle)?;
             let icon = tauri::image::Image::from_bytes(include_bytes!("../icons/tray.png"))?;
             TrayIconBuilder::with_id("tray")
                 .icon_templated(icon)

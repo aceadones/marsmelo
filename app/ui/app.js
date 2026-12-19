@@ -702,6 +702,9 @@ async function newTask(){
   await navigate('home',null);
 }
 // A new conversation started elsewhere (the command bar): the next request is a fresh chat.
+// The top-left Marsmelo menu: Settings… and Permissions….
+listen('menu-nav',async e=>{const o=e.payload||{};await navigate(o.page||'settings');if(!o.section)return;
+  for(let i=0;i<40;i++){const h=[...document.querySelectorAll('#view h2')].find(x=>x.textContent.trim()===o.section);if(h){h.scrollIntoView({block:'start',behavior:'smooth'});return;}await new Promise(r=>setTimeout(r,50));}});
 listen('conversation',()=>{if(S.page==='home'&&!running()&&S.chatId!=null){navigate('home',null);}});
 document.addEventListener('click',async e=>{
   const el=e.target.closest('[data-act]');if(!el)return;

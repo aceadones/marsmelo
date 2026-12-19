@@ -128,6 +128,7 @@ fn parse_tokens(toks: &[Tok], ctx: &Ctx) -> Option<Instant> {
         .or_else(|| dynamic::hide_app(toks, ctx))
         .or_else(|| dynamic::open_target(toks, ctx))
         .or_else(|| if key.len() <= 40 { t.fuzzy(&key).and_then(|c| from_cmd(c, ctx)) } else { None })
+        .or_else(|| dynamic::press_label(toks))
 }
 
 /// "open safari and go to youtube.com", "copy and paste": every part must be
