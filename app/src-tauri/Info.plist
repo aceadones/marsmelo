@@ -4,6 +4,8 @@
 <dict>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Marsmelo listens to your voice so you can speak tasks instead of typing them. Audio is transcribed on this Mac and never leaves it.</string>
+	<key>NSAppleEventsUsageDescription</key>
+	<string>Marsmelo uses this app's menus and windows to do the tasks you ask for. macOS asks once for each app.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
 	<string>Marsmelo turns your speech into text on this Mac so you can speak tasks instead of typing them.</string>
 </dict>

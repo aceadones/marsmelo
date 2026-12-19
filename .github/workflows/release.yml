@@ -111,6 +111,8 @@ jobs:
               codesign -d -r- "$BIN" 2>&1 | grep -iF "$SIGNING_IDENTITY"
               codesign -d --entitlements :- "$BIN" 2>/dev/null | grep -q com.apple.security.device.audio-input
             done
+            # Without it macOS cannot remember "Allow" for controlling other apps and asks on every step.
+            codesign -d --entitlements :- "$APP" 2>/dev/null | grep -q com.apple.security.automation.apple-events
           fi
 
       - name: Build CLI
