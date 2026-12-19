@@ -138,10 +138,10 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - name: Is there a mobile app on this ref?
+      - name: Is there an Android app on this ref?
         id: chk
         run: |
-          if [ -d mobile/src-tauri ]; then echo "present=true" >> "$GITHUB_OUTPUT"; else echo "present=false" >> "$GITHUB_OUTPUT"; echo "No mobile/src-tauri here; skipping Android."; fi
+          if [ -f android/settings.gradle.kts ]; then echo "present=true" >> "$GITHUB_OUTPUT"; else echo "present=false" >> "$GITHUB_OUTPUT"; echo "No android/ here; skipping Android."; fi
 
       - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
         if: steps.chk.outputs.present == 'true'
@@ -149,73 +149,34 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3
-        if: steps.chk.outputs.present == 'true'
-
-      - name: Install NDK and platform
+      - name: Android platform
         if: steps.chk.outputs.present == 'true'
         run: |
-          sdkmanager --install "platforms;android-36" "build-tools;36.0.0" "ndk;27.2.12479018"
-          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
-          echo "NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "platforms;android-36" "build-tools;36.0.0" > /dev/null
 
-      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      # The full APK (this-phone mode) goes on the release. The Play build is compiled and tested
+      # here too, but uploaded to Google Play by hand, not attached to the release.
+      - name: Build and test
         if: steps.chk.outputs.present == 'true'
-        with:
-          targets: aarch64-linux-android,armv7-linux-androideabi,i686-linux-android,x86_64-linux-android
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        if: steps.chk.outputs.present == 'true'
-        with:
-          workspaces: mobile/src-tauri
-
-      - name: Install tauri-cli
-        if: steps.chk.outputs.present == 'true'
-        run: cargo install tauri-cli --version "^2" --locked
-
-      - name: Build UI
-        if: steps.chk.outputs.present == 'true'
-        working-directory: mobile
-        run: ./build-ui.sh
-
-      - name: Build APK
-        if: steps.chk.outputs.present == 'true'
-        id: build
-        working-directory: mobile
-        env:
-          HAS_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_B64 != '' }}
-        run: |
-          if [ "$HAS_KEYSTORE" = "true" ]; then
-            cargo tauri android build --apk
-          else
-            cargo tauri android build --apk --debug
-          fi
-          find . -name "*.apk" -path "*outputs*" -print
-
-      - name: Sign or name the APK
-        if: steps.chk.outputs.present == 'true'
+        working-directory: android
         env:
           KS_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
-          KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          MM_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          MM_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          MM_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          mkdir -p out
-          VERSION="${GITHUB_REF_NAME:-dev}"
-          BT="$ANDROID_HOME/build-tools/36.0.0"
           if [ -n "$KS_B64" ]; then
-            APK="$(find mobile -name "*release-unsigned.apk" -path "*outputs*" | head -n1)"
             echo "$KS_B64" | base64 --decode > "$RUNNER_TEMP/release.keystore"
-            "$BT/zipalign" -p -f 4 "$APK" "$RUNNER_TEMP/aligned.apk"
-            "$BT/apksigner" sign --ks "$RUNNER_TEMP/release.keystore" \
-              --ks-key-alias "$KEY_ALIAS" --ks-pass env:KS_PASS --key-pass env:KEY_PASS \
-              --out "out/Marsmelo-${VERSION}-android.apk" "$RUNNER_TEMP/aligned.apk"
-            "$BT/apksigner" verify "out/Marsmelo-${VERSION}-android.apk"
-            rm -f "$RUNNER_TEMP/release.keystore"
+            export MM_KEYSTORE="$RUNNER_TEMP/release.keystore"
           else
-            APK="$(find mobile -name "*debug.apk" -path "*outputs*" | head -n1)"
-            cp "$APK" "out/Marsmelo-${VERSION}-android-debug.apk"
+            echo "No ANDROID_KEYSTORE_B64 secret: the APK is signed with a throwaway debug key, so it cannot update a previous install."
           fi
-          ls -l out
+          ./gradlew --no-daemon --console=plain testFullDebugUnitTest testPlayDebugUnitTest assemblePlayRelease assembleFullRelease
+          rm -f "$RUNNER_TEMP/release.keystore"
+          mkdir -p ../out
+          VERSION="${GITHUB_REF_NAME:-dev}"
+          cp app/build/outputs/apk/full/release/app-full-release.apk "../out/Marsmelo-${VERSION}-android.apk"
+          ls -l ../out
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: steps.chk.outputs.present == 'true'

@@ -37,8 +37,10 @@ const ago = ts => { if (!ts) return ''; const d = Date.now() / 1000 - ts; if (d 
 const greet = () => { const h = new Date().getHours(); return h < 5 ? 'Good evening' : h < 12 ? 'Good morning' : h < 18 ? 'Good afternoon' : 'Good evening'; };
 
 /* ---------- pairing ---------- */
-// The Android app (Tauri) is not served by the relay, so it keeps the relay address (u) from the pairing link.
-const IN_APP = !!window.__TAURI_INTERNALS__;
+// The Android apps (Tauri, and the native MarsMelo app's MMAndroid bridge) are not served by the relay,
+// so they keep the relay address (u) from the pairing link.
+const NATIVE = window.MMAndroid || null;
+const IN_APP = !!window.__TAURI_INTERNALS__ || !!NATIVE;
 function parseFrag(h, base) {
   const p = new URLSearchParams(String(h).replace(/^#/, '')), r = p.get('r'), k = p.get('k');
   if (!r || !k || !/^[A-Za-z0-9_-]{32,128}$/.test(r)) return null;
@@ -365,7 +367,12 @@ function applyLink(text) {
   if (!p.u) { toast('This link has no relay address. Copy the full link from your Mac.', true); return; }
   localStorage.setItem(LS, JSON.stringify(p)); location.reload();
 }
+// The native app scans with the system QR scanner and hands the text back through these.
+window.__mmScanned = t => { if (t) applyLink(t); };
+window.__mmLink = t => applyLink(t);
+window.__mmPrefill = t => { const c = $('#cin'); if (!c) return; c.value = String(t || ''); grow(); paintDock(); c.focus(); };
 async function scanQR() {
+  if (NATIVE) { NATIVE.scan(); return; }
   const bs = window.__TAURI__ && window.__TAURI__.barcodeScanner;
   if (!bs) { toast('Scanner not available, paste the link instead', true); return; }
   try {

@@ -54,3 +54,24 @@ jobs:
         run: cargo clippy --workspace --exclude marsmelo-app --exclude marsmelo-remote --all-targets -- -D warnings
       - name: Tests (neutral logic and the Windows backends that need no window)
         run: cargo test -p mm-sys -p mm-ax -p mm-input -p mm-capture -p mm-instant -p mm-core -p mm-update
+
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Android platform
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "platforms;android-36" "build-tools;36.0.0" > /dev/null
+      - name: Build both flavours and run the tests
+        working-directory: android
+        run: ./gradlew --no-daemon --console=plain testFullDebugUnitTest testPlayDebugUnitTest assemblePlayDebug assembleFullDebug
+      - name: The Play build has no phone agent
+        working-directory: android
+        run: |
+          if unzip -p app/build/outputs/apk/play/debug/app-play-debug.apk 'classes*.dex' | strings | grep -q 'com/marsmelo/phone/AgentService'; then
+            echo "The Play build contains the Accessibility agent"; exit 1
+          fi
+

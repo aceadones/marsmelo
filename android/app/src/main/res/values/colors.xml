@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="sky_top">#EAF5FF</color>
+    <color name="sky_bottom">#CFE7FF</color>
+    <color name="ink">#0B1530</color>
+    <color name="ink2">#4A5878</color>
+    <color name="accent">#1F63E0</color>
+    <color name="glass">#B3FFFFFF</color>
+    <color name="glass_line">#80FFFFFF</color>
+</resources>

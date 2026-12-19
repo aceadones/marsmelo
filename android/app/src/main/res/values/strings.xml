@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">MarsMelo</string>
+    <string name="tab_computers">Computers</string>
+    <string name="tab_phone">This phone</string>
+    <string name="task_hint">What should I do?</string>
+    <string name="go">Go</string>
+    <string name="mic">Speak</string>
+    <string name="play_phone_note">Alarms, timers, calls and opening apps happen right here. Anything else goes to one of your computers.</string>
+    <string name="a11y_label">MarsMelo phone agent</string>
+    <string name="a11y_description">Lets MarsMelo read the screen and tap, type and scroll in other apps when you ask it to. It only acts while a task you gave it is running, and never in password fields, on the lock screen, in the app installer or on permission screens. Stop it any time from the pill or the notification.</string>
+    <string name="tile_label">MarsMelo</string>
+</resources>

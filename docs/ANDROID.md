@@ -1,42 +1,89 @@
-# Marsmelo Remote (Android)
+# MarsMelo for Android
 
-A Tauri 2 shell (`mobile/`, crate `marsmelo-remote`, id `app.marsmelo.remote`) around the same phone web UI the relay serves (`crates/mm-relay/web`). `mobile/build-ui.sh` copies those files into `mobile/ui/` (git-ignored) at build time, so there is one copy of the UI. When the page is not served by the relay, `phone.js` keeps the relay address from the pairing link and connects to `wss://<relay>/ws` (`ws://` for http relays).
+A native Kotlin app in `android/`. One codebase, two builds (Gradle flavours):
+
+| | **play** (`com.marsmelo.app`) | **full** (`com.marsmelo.full`) |
+|---|---|---|
+| Computers mode: send tasks to your Mac or PC through the relay | yes | yes |
+| Phone shortcuts: alarms, timers, calls, opening apps, links | yes | yes |
+| This-phone mode: works inside other apps (Accessibility) | no | yes |
+| Stop pill, Stop notification, Quick Settings tile | no | yes |
+| Where | Google Play | GitHub release APK |
+
+Google Play does not allow AI agents that drive other apps through Accessibility, so the Play build's
+manifest and code simply do not contain the agent (`app/src/full/` only). CI checks this on every push.
+The Play build never downloads, installs or links to the APK.
+
+The old Tauri remote in `mobile/` is replaced by Computers mode and can be removed once the new app
+has been tested on phones.
+
+## How this-phone mode works
+
+Same design as the Mac: read the screen as a list, act on elements by number, screenshot never needed
+for ordinary apps.
+
+- `AgentService` (Accessibility service) turns the front app into a numbered list:
+  `[4] button "Internet · AndroidWifi"`. A tappable row is named by the text inside it.
+- `Agent` sends the task and that list to the person's own OpenAI-compatible model (OpenRouter,
+  DeepSeek, OpenAI, Gemini, Ollama, LM Studio) with tools: press (by id, or by name after a screen
+  change), type, scroll, key (back/home/recents/notifications), open_app, open_url, wait, say, ask, done.
+  Several steps go in one model call; steps that need fresh ids are skipped after the screen changes.
+  Each request carries only the current screen.
+- Quiet: commands end silently. Only a question ("what's on my screen?") is answered out loud.
+- Safety: no acting on the lock screen, the app installer or permission screens; never types into
+  password fields; Send, Delete, Pay, Buy, Post and similar wait for a 3-second countdown with Cancel.
+  Stop from the pill or the notification at any time.
+- The API key is sealed with an Android Keystore key and stays on the phone.
+- Shortcuts run first with no model (`Shortcuts.kt`).
 
 ## Build
 
-Needs JDK 17+, Android SDK (platform 36, build-tools, NDK 27), the rustup Android targets and `cargo tauri` 2.x. Use rustup's cargo, not a Homebrew one (it has no Android std).
+Needs JDK 17 and the Android SDK (platform 36, build-tools 36).
 
 ```sh
-export PATH=$HOME/.rustup/toolchains/stable-aarch64-apple-darwin/bin:/opt/homebrew/opt/openjdk@17/bin:$PATH
 export JAVA_HOME=/opt/homebrew/opt/openjdk@17
 export ANDROID_HOME=/opt/homebrew/share/android-commandlinetools
-export NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018
-cd mobile && cargo tauri android build --apk --debug --target aarch64 --ci
-cp src-tauri/gen/android/app/build/outputs/apk/universal/debug/app-universal-debug.apk ../dist/marsmelo-remote-debug.apk
+cd android
+./gradlew testFullDebugUnitTest testPlayDebugUnitTest assembleFullRelease assemblePlayRelease
 ```
 
-Debug APKs are large (about 130 MB, unstripped). For an x86_64 emulator add `--target x86_64`.
+APKs land in `app/build/outputs/apk/<flavour>/<type>/`. Without `MM_KEYSTORE` (+ `MM_KEYSTORE_PASSWORD`,
+`MM_KEY_ALIAS`, `MM_KEY_PASSWORD`) release builds are signed with the debug key.
 
-## Install
+The release workflow attaches `Marsmelo-<tag>-android.apk` (full build). Set the repository secrets
+`ANDROID_KEYSTORE_B64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` and `ANDROID_KEY_PASSWORD`
+so every release is signed with the same key; without them each release has a throwaway key and
+cannot update the previous install.
 
-`adb install dist/marsmelo-remote-debug.apk`, or copy the file to the phone and open it (allow "install unknown apps" for your file manager).
+## Install the full APK
 
-## Pair
+1. Open the APK on the phone and allow your browser or file manager to install apps.
+2. Open MarsMelo, tap **This phone**, add your model address and key.
+3. Android 13+: Settings > Apps > MarsMelo > ⋮ > **Allow restricted settings** (needed once for apps
+   installed outside Play).
+4. Settings > Accessibility > **MarsMelo phone agent** > on.
 
-On the Mac: Settings, Phone, turn it on. In the app tap **Scan QR** (camera permission) or paste the pairing link (`<relay>/#r=<room>&k=<key>`) and tap **Pair**. The link is stored on the phone; "Forget this Mac" in the menu removes it.
+## Test on an emulator
 
-## Cleartext (http) relays
+```sh
+adb install -r -g app/build/outputs/apk/full/debug/app-full-debug.apk
+adb shell settings put secure enabled_accessibility_services com.marsmelo.full.debug/com.marsmelo.phone.AgentService
+adb shell "am start -n com.marsmelo.full.debug/com.marsmelo.MainActivity --es task 'open settings'"
+```
 
-Debug builds allow cleartext traffic so a LAN relay like `http://192.168.1.20:8787` works. Release builds set it to `false` (`manifestPlaceholders` in `mobile/src-tauri/gen/android/app/build.gradle.kts`), so a release app needs an https relay. Turning it on in release lets anyone on the Wi-Fi see relay metadata (the content stays end-to-end encrypted) and enables downgrade attacks, so prefer https.
+The `task` extra works in debug builds only.
 
 ## Play Store checklist
 
-- A release keystore you create (`keytool -genkeypair ...`), kept private and backed up; configure signing in the Gradle project (`keystore.properties`) and build with `cargo tauri android build --aab`.
-- A Google Play Console developer account (one-time fee).
-- A privacy policy URL, the Data safety form (camera for QR only; messages are end-to-end encrypted) and content rating.
-- Target SDK must meet Play's current requirement (now 35; raise `targetSdk` as Google requires) and 64-bit builds (aarch64 is included; add x86_64 if you want emulator or Chromebook support).
-- Android App Bundle (.aab) upload, store listing, icon and screenshots.
+- Developer account (US$25). A personal account made after Nov 13, 2023 needs a 12-tester closed
+  test for 14 days before going public.
+- Upload key and `bundlePlayRelease` (.aab).
+- Privacy policy page, Data safety form (tasks go to the person's own devices; the relay sees only
+  sealed messages), content rating, listing, target API 36.
 
-## Not done
+## Not done yet (Day 2 of the plan)
 
-Deep link `marsmelo://pair#r=..&k=..&u=<relay>` is parsed by the UI but no Android intent filter / deep-link plugin is wired yet.
+- Accounts with many devices, device approval by QR or code, the planner that splits one task across
+  computers.
+- The phone taking parts of a task from your computers.
+- Voice wake and live voice on the phone; touch-to-pause.
