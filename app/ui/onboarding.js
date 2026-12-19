@@ -66,7 +66,12 @@ function stepHtml(){
         ${permRow('Screen Recording','Optional · for screenshots when apps can’t be read directly.','screen')}
         ${permRow('Microphone','Optional · for voice input.','mic')}
       </div><p class="ob-note">These update automatically when you return. macOS may ask you to restart Marsmelo.</p></div>`;
-    case 'connect':return `<div class="ob"><h3 id="ob-title">Connect a model</h3><p>We recommend OpenRouter. <a class="ob-link" href="https://openrouter.ai/keys" data-ob="key-link">Get a key</a> and paste it below, or try practice mode for free.</p>
+    case 'connect':return `<div class="ob"><h3 id="ob-title">Connect a model</h3>
+      <div class="plans" role="radiogroup" aria-label="How Marsmelo gets its models">
+        <div class="plan on" role="radio" aria-checked="true"><b>Use your own key</b><small>Free. Paste a key from OpenRouter, OpenAI or Gemini, or use a model on your own computer. You pay the provider directly.</small></div>
+        <div class="plan soon" role="radio" aria-checked="false" aria-disabled="true" title="Coming soon"><b>Marsmelo Plus <span class="badge">Coming soon</span></b><small>One subscription with the models included. No keys to set up.</small></div>
+      </div>
+      <p>We recommend OpenRouter. <a class="ob-link" href="https://openrouter.ai/keys" data-ob="key-link">Get a key</a> and paste it below, or try practice mode for free.</p>
       <div class="card pad cm cm-ob" id="ob-cm"></div>
       <p class="ob-note" id="ob-connected" aria-live="polite">${OB.connected?'Model connected. You can continue.':'Connect, then select Save and use to finish setting up your key.'}</p></div>`;
     case 'try':{

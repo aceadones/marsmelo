@@ -441,6 +441,15 @@ kbd{font:11px var(--font);color:var(--text-3);letter-spacing:.04em}
 .cm-ob.ob-unconnected .cm-cur{display:none}
 .cm-ob .model-row .cm-px,.cm-ob .model-row .cm-ct{min-width:0}
 .cm-ob .cm-det,.cm-ob .cm-rec-h,.cm-ob .cm-foot{flex-wrap:wrap}
+/* How Marsmelo gets its models: your own key now, Marsmelo Plus later (shown, not clickable). */
+.plans{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:4px 0 14px}
+.plan{display:flex;flex-direction:column;gap:4px;padding:12px 14px;border:1px solid var(--border);border-radius:14px;background:var(--surface-2);color:var(--text)}
+.plan b{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.plan small{color:var(--text-2);font-size:12.5px;line-height:1.35}
+.plan.on{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent) inset}
+.plan.soon,.plus-card{opacity:.6;cursor:not-allowed;user-select:none}
+.plus-card{margin-top:10px}
+@media (max-width:560px){.plans{grid-template-columns:1fr}}
 .ob-tip{display:flex;gap:14px;align-items:center;padding:14px 16px;border:1px solid var(--border);border-radius:14px;background:var(--surface-2);margin:14px 0 4px;color:var(--text)}
 .ob-tip small{display:block;color:var(--text-2);font-size:12.5px;margin-top:1px}
 .ob-key{font:600 18px var(--font);padding:8px 14px;border-radius:10px;background:var(--surface);border:1px solid var(--border-strong);white-space:nowrap;box-shadow:var(--shadow-s),inset 0 -2px 0 var(--border)}

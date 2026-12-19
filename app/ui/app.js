@@ -553,6 +553,7 @@ async function pSettings(){
   return `<div class="page"><h1>Settings</h1><p class="sub">Changes save automatically.</p>
   <h2>Local models</h2><div class="card pad cm lm" id="lm"></div>
   <h2>Model</h2><div class="card pad cm" id="cm"></div>
+  <div class="card rows plus-card" aria-disabled="true">${row('Marsmelo Plus','One subscription with the models included, no keys to set up. Your own key stays free.','<span class="badge">Coming soon</span>')}</div>
   <h2 class="sub-h">Manual setup</h2><div class="card rows">
     ${row('Provider','Where Marsmelo’s thinking comes from.',seg('provider',[['openrouter','OpenRouter'],['openai-compatible','Custom API'],['demo','Offline demo']],s.provider))}
     ${s.provider!=='demo'?row('API key',st.key_notice?esc(st.key_notice):st.has_key?'A key is saved in your Keychain.':'Paste a key to get started.',`<div style="display:flex;gap:8px;align-items:center"><input class="input" id="keyin" type="password" placeholder="${st.has_key?'••••••••••••':'sk-or-…'}" style="width:200px" autocomplete="off"><button class="btn sm primary" data-act="key-save">Save</button>${st.has_key?'<button class="btn sm" data-act="key-remove">Remove</button><button class="btn sm" data-act="key-test">Test</button>':''}</div>`)+`<div class="row" id="key-res" hidden></div>`:''}
