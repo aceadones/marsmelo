@@ -81,19 +81,6 @@ struct Core {
     last_status: String,
     last_queued: usize,
     last_text: String,
-    /// "open Claude" finished and nothing was said since: ask once what to do there, at this time.
-    follow_up: Option<(u64, String)>,
-}
-
-/// Silence after an app opened before Marsmelo asks what to do in it.
-const FOLLOW_UP_MS: u64 = 5_000;
-
-/// A run that only opened an app finished: during a call, ask what to do there if the person stays quiet.
-pub fn opened_app(app: &AppHandle, name: &str) {
-    let st = app.state::<AppState>();
-    let Some(live) = st.call.live.lock().unwrap().clone() else { return };
-    let now = live.now();
-    live.core.lock().unwrap().follow_up = Some((now + FOLLOW_UP_MS, name.to_string()));
 }
 
 impl Live {
@@ -362,18 +349,6 @@ fn tick_loop(app: &AppHandle, live: &Arc<Live>) {
                 c.last_text.clear();
                 utts.push(t);
             }
-            // "open Claude" and then silence: one short question, once.
-            if let Some((at, name)) = c.follow_up.clone()
-                && now >= at
-            {
-                c.follow_up = None;
-                if c.ep.is_empty() && !running && !speaking && c.queue.is_empty() && !ui.muted {
-                    let cfg = st.rt.settings();
-                    if cfg.speak_replies != mm_core::speech::SpeakReplies::Off {
-                        st.speaker.speak(&format!("What should I do in {name}?"), &cfg.speech_voice, cfg.speech_rate);
-                    }
-                }
-            }
             // Free again: run the next thing that was said while it was busy.
             let busy = running || speaking || now < c.hold_until || now < c.last_send + 2000 || c.awaiting;
             if !busy && let Some(next) = c.queue.pop() {
@@ -410,7 +385,6 @@ fn emit_send(app: &AppHandle, text: &str) {
 fn handle_utterance(app: &AppHandle, live: &Arc<Live>, text: &str) {
     let st = app.state::<AppState>();
     let now = live.now();
-    live.core.lock().unwrap().follow_up = None;
     // Steps that already started while the person was talking are not run again: only the rest goes on.
     let plan = early_driver(app).finish(text);
     let Some(text) = plan.remaining.as_deref() else {

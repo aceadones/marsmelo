@@ -6,6 +6,8 @@
 //! The rule: say nothing after doing something unless a step failed; an answer to a question
 //! (a turn where the model only looked) is spoken, except replies that are only a question back,
 //! filler ("Got it", "Sorry about that") or "I didn't catch that" (usually noise, not a request).
+//! One exception before acting: a tiny hum ("Mm-hm") right as the model starts on a request plays
+//! at once, the way a person nods, so the person knows they were heard.
 
 /// What happened in the model's turn so far.
 #[derive(Default, Debug)]
@@ -20,17 +22,28 @@ pub struct Turn {
     pub failed: bool,
     /// Batches of tool calls still running.
     pub in_flight: usize,
+    /// A hum already played for this request (one is enough).
+    pub hummed: bool,
 }
 
 impl Turn {
-    /// The model is about to call tools: what it said first was a preamble, drop it.
-    pub fn tools_called<'a>(&mut self, names: impl IntoIterator<Item = &'a str>, observe: &[String]) {
-        self.audio.clear();
-        self.text.clear();
-        if names.into_iter().any(|n| !observe.iter().any(|o| o == n)) {
+    /// The model is about to call tools: what it said first was a preamble, dropped, unless it is
+    /// only a short hum ("Mm-hm") before acting: that is returned, to play right away.
+    pub fn tools_called<'a>(&mut self, names: impl IntoIterator<Item = &'a str>, observe: &[String]) -> Vec<Vec<u8>> {
+        let audio = std::mem::take(&mut self.audio);
+        let text = std::mem::take(&mut self.text);
+        let acting = names.into_iter().any(|n| !observe.iter().any(|o| o == n));
+        if acting {
             self.acted = true;
         }
         self.in_flight += 1;
+        let bytes: usize = audio.iter().map(Vec::len).sum();
+        if acting && !self.hummed && bytes <= HUM_MAX_BYTES && is_hum(&text) {
+            self.hummed = true;
+            audio
+        } else {
+            vec![]
+        }
     }
 
     pub fn results(&mut self, any_failed: bool) {
@@ -53,6 +66,7 @@ impl Turn {
         if self.in_flight == 0 {
             self.acted = false;
             self.failed = false;
+            self.hummed = false;
         }
         if speak { audio } else { vec![] }
     }
@@ -62,6 +76,24 @@ const FILLER: &[&str] = &[
     "ok", "okay", "sure", "alright", "all right", "got it", "done", "on it", "no problem", "sorry", "sorry about that",
     "one moment", "one sec", "just a moment", "here you go", "there you go", "of course", "certainly", "absolutely",
 ];
+
+/// Hums a person makes to say "heard you" without words.
+const HUMS: &[&str] = &["mm", "mmm", "mm-hm", "mm-hmm", "mhm", "mmhm", "mmhmm", "mm hm", "mm hmm", "hm", "hmm", "uh-huh", "uh huh", "aha"];
+
+/// The longest hum that is played: about 1.6 s of 24 kHz 16-bit mono.
+const HUM_MAX_BYTES: usize = 76_800;
+
+/// The reply is only a hum or two ("Mm-hm.", "Mhm, mm-hm").
+pub fn is_hum(text: &str) -> bool {
+    let parts: Vec<String> = text
+        .to_lowercase()
+        .replace(['‐', '‑', '–', '—'], "-")
+        .split(['.', ',', '!', '?', '\n'])
+        .map(|s| s.trim().trim_matches(|c: char| !c.is_alphanumeric()).to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    !parts.is_empty() && parts.len() <= 2 && parts.iter().all(|p| HUMS.contains(&p.as_str()))
+}
 
 const NOT_HEARD: &[&str] = &["didn't catch", "did not catch", "didnt catch", "say that again", "repeat that", "not sure what you", "couldn't hear", "could not hear"];
 
@@ -76,6 +108,10 @@ pub fn should_speak(text: &str, acted: bool, failed: bool) -> bool {
     let t = text.trim();
     if t.is_empty() {
         return true;
+    }
+    // A hum with nothing done: it was reacting to noise or small talk.
+    if is_hum(t) {
+        return false;
     }
     let lower = t.to_lowercase();
     if NOT_HEARD.iter().any(|p| lower.contains(p)) {
@@ -144,6 +180,40 @@ mod tests {
         t.audio.push(vec![5]);
         t.text.push_str("It's 4 PM.");
         assert_eq!(t.finish(), vec![vec![5]]);
+    }
+
+    #[test]
+    fn a_short_hum_before_acting_plays_at_once_but_only_once_and_never_alone() {
+        let observe = vec!["look".to_string()];
+        let mut t = Turn::default();
+        t.audio.push(vec![1, 2]);
+        t.text.push_str("Mm-hm.");
+        assert_eq!(t.tools_called(["open_app"], &observe), vec![vec![1, 2]]);
+        t.results(false);
+        // A second hum in the same request stays quiet.
+        t.audio.push(vec![3]);
+        t.text.push_str("Mhm.");
+        assert!(t.tools_called(["press"], &observe).is_empty());
+        t.results(false);
+        assert!(t.finish().is_empty());
+        // Words are a preamble, not a hum; a hum before only looking is not played either.
+        t.audio.push(vec![4]);
+        t.text.push_str("Mm-hm, opening Claude now.");
+        assert!(t.tools_called(["open_app"], &observe).is_empty());
+        t.results(false);
+        t.finish();
+        t.audio.push(vec![5]);
+        t.text.push_str("Hmm.");
+        assert!(t.tools_called(["look"], &observe).is_empty());
+        t.results(false);
+        // A hum with nothing done (noise, small talk) is dropped, and so is a long one.
+        t.audio.push(vec![6]);
+        t.text.push_str("Mm-hm.");
+        assert!(t.finish().is_empty());
+        t.audio.push(vec![0; HUM_MAX_BYTES + 2]);
+        t.text.push_str("Mmm.");
+        assert!(t.tools_called(["press"], &observe).is_empty());
+        assert!(is_hum("Mhm, mm-hm.") && is_hum("Uh-huh!") && !is_hum("Okay.") && !is_hum(""));
     }
 
     #[test]

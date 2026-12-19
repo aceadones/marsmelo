@@ -213,8 +213,22 @@ pub(crate) fn speed(s: &str) -> MouseSpeed {
     }
 }
 
+/// The longest one screen action (a press, typing, opening an app) may take. Past it the run
+/// gets an error and goes on, instead of waiting forever on an app that stopped answering.
+pub(crate) const ACTION_LIMIT: Duration = Duration::from_secs(60);
+
 pub(crate) async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T> + Send + 'static) -> Result<T> {
-    tokio::task::spawn_blocking(f).await.map_err(|e| anyhow::anyhow!("task failed: {e}"))?
+    blocking_for(ACTION_LIMIT, f).await
+}
+
+pub(crate) async fn blocking_for<T: Send + 'static>(
+    limit: Duration,
+    f: impl FnOnce() -> Result<T> + Send + 'static,
+) -> Result<T> {
+    match tokio::time::timeout(limit, tokio::task::spawn_blocking(f)).await {
+        Ok(r) => r.map_err(|e| anyhow::anyhow!("task failed: {e}"))?,
+        Err(_) => anyhow::bail!("the app did not respond within {} seconds; try another way", limit.as_secs()),
+    }
 }
 
 impl Agent {
@@ -1234,6 +1248,17 @@ mod tests {
     use super::*;
     use crate::desktop::PracticeDesktop;
     use mm_models::ChatResponse;
+
+    #[tokio::test]
+    async fn a_stuck_action_ends_with_an_error_instead_of_freezing_the_run() {
+        let stuck = blocking_for(Duration::from_millis(50), || {
+            std::thread::sleep(Duration::from_millis(400));
+            Ok(())
+        })
+        .await;
+        assert!(stuck.unwrap_err().to_string().contains("did not respond"));
+        assert_eq!(blocking_for(Duration::from_secs(5), || Ok(7)).await.unwrap(), 7);
+    }
 
     #[tokio::test]
     async fn a_decision_or_answer_before_its_prompt_is_dropped() {

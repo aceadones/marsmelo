@@ -145,17 +145,13 @@ run.addEventListener('click',e=>{
 run.addEventListener('keydown',e=>{if(e.key==='Enter'&&e.target.id==='ask-in')sendAnswer();});
 function sendAnswer(){const i=$('#ask-in');if(!i||!i.value.trim())return;invoke('control',{c:{type:'answer',text:i.value.trim()}});st.ask=null;paint();}
 
-/* Opened by hovering the pill: fold back when the pointer leaves without using it. */
-let hoverOpen=false,leaveT=0;
-const card=$('#card');
-card.addEventListener('mouseenter',()=>clearTimeout(leaveT));
-card.addEventListener('mouseleave',()=>{
-  if(!hoverOpen)return;clearTimeout(leaveT);
-  leaveT=setTimeout(()=>{if(hoverOpen&&!V.active&&!inp.value.trim()){hoverOpen=false;invoke('bar_collapse').catch(()=>{});}},450);
-});
-['keydown','mousedown'].forEach(t=>document.addEventListener(t,()=>{hoverOpen=false;clearTimeout(leaveT);},true));
+/* Opened by hovering the pill: the app folds it back when the pointer leaves (it watches the
+   pointer natively, since a web view gets no hover events while Marsmelo is in the background).
+   Typing, clicking or speaking here keeps it open. */
+let hoverOpen=false;
+['keydown','mousedown'].forEach(t=>document.addEventListener(t,()=>{if(hoverOpen){hoverOpen=false;invoke('bar_hover_used').catch(()=>{});}},true));
 listen('bar-open',e=>{
-  hoverOpen=!!(e.payload&&e.payload.hover);clearTimeout(leaveT);
+  hoverOpen=!!(e.payload&&e.payload.hover);
   openedAt=Date.now();if(MMCall.state.active&&MMCall.state.minimized)invoke('call_expand',{openBar:false}).catch(()=>{});
   if(st&&st.fin){st=null;setRunning(false);inp.value='';paint();}
   inp.focus();if(!V.active)inp.select();syncAct();

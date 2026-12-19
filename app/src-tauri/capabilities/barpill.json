@@ -9,6 +9,7 @@
     "core:event:allow-listen",
     "core:event:allow-unlisten",
     "allow-app-state",
-    "allow-bar-expand"
+    "allow-bar-expand",
+    "allow-bar-glass"
   ]
 }

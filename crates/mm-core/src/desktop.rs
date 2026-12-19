@@ -624,8 +624,10 @@ impl MacDesktop {
     }
 
     /// Where to click an element: re-read live, after scrolling it into view when it is off the window.
-    fn click_point(&self, el: &mm_ax::Element, node: &mm_ax::Node) -> Option<(f64, f64)> {
-        let window = self.last.lock().unwrap().as_ref().and_then(|(s, _)| s.window_frame);
+    /// Takes the window frame rather than locking `last`: its callers already hold that lock, and
+    /// std's Mutex is not re-entrant (locking it again froze every Background press, and with it
+    /// the whole run, Stop included).
+    fn click_point(window: Option<mm_ax::Rect>, el: &mm_ax::Element, node: &mm_ax::Node) -> Option<(f64, f64)> {
         let live = el.frame().or(node.frame)?;
         let visible = window.is_none_or(|w| w.intersects(&live));
         let frame = if visible {
@@ -639,10 +641,20 @@ impl MacDesktop {
 
 
     fn with_el<T>(&self, id: u32, f: impl FnOnce(&mm_ax::Node, &mm_ax::Element) -> Result<T>) -> Result<T> {
+        self.with_el_in(id, |_, node, el| f(node, el))
+    }
+
+    /// `with_el` that also hands over the snapshot's window frame. `f` runs while `last` is
+    /// locked, so it must never call anything that locks `last` again.
+    fn with_el_in<T>(
+        &self,
+        id: u32,
+        f: impl FnOnce(Option<mm_ax::Rect>, &mm_ax::Node, &mm_ax::Element) -> Result<T>,
+    ) -> Result<T> {
         let guard = self.last.lock().unwrap();
         let (snap, ids) = guard.as_ref().ok_or_else(|| anyhow!("no screen snapshot yet"))?;
         let i = ids.iter().position(|x| *x == id).ok_or_else(|| anyhow!("element [{id}] is not on the current screen"))?;
-        f(&snap.nodes[i], &snap.handles[i])
+        f(snap.window_frame, &snap.nodes[i], &snap.handles[i])
     }
 }
 
@@ -711,8 +723,8 @@ impl Desktop for MacDesktop {
             return self.with_el(id, |_, el| mm_ax::press(el));
         }
         let pid = self.target_pid()?;
-        self.with_el(id, |node, el| {
-            let click = self.click_point(el, node).map(|(x, y)| move || mm_input::click_to_pid(pid, x, y, Button::Left, 1));
+        self.with_el_in(id, |window, node, el| {
+            let click = Self::click_point(window, el, node).map(|(x, y)| move || mm_input::click_to_pid(pid, x, y, Button::Left, 1));
             background::dispatch(|| mm_ax::press(el), click).map(|_| true)
         })
     }

@@ -268,7 +268,9 @@ async fn once(p: &mut SessionParts, mut ws: Ws, resume: &mut Option<String>, mut
                         }
                         Incoming::ToolCalls(calls) => {
                             if quiet {
-                                turn.tools_called(calls.iter().map(|c| c.name.as_str()), &p.opts.observe);
+                                for pcm in turn.tools_called(calls.iter().map(|c| c.name.as_str()), &p.opts.observe) {
+                                    p.sink.play(&pcm);
+                                }
                             }
                             let (host, tx, ev) = (p.host.clone(), tools_tx.clone(), p.events.clone());
                             tokio::spawn(async move {

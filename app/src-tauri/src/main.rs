@@ -42,8 +42,6 @@ struct AppState {
     by_voice: AtomicBool,
     /// The current request is a question (it gets a spoken answer); commands run silently.
     question: AtomicBool,
-    /// Apps this run opened, and whether it did anything else (for the call's follow-up question).
-    opened: Mutex<(Vec<String>, bool)>,
     /// Last agent cursor position in screen points (for placing the countdown pill).
     cursor: Mutex<(f64, f64)>,
     /// Where the bar window's top-left was last put by code, and where the user
@@ -996,15 +994,6 @@ fn talk_and_pill(app: &AppHandle, e: &Event) {
     match e {
         Event::RunStarted { task, .. } => {
             st.question.store(mm_core::speech::is_question(task), Ordering::SeqCst);
-            *st.opened.lock().unwrap() = (Vec::new(), false);
-        }
-        Event::Step { tool, label, status: mm_core::events::StepStatus::Ok, .. } => {
-            let mut o = st.opened.lock().unwrap();
-            if tool == "open_app" {
-                o.0.push(label.trim_start_matches("Open ").trim_start_matches("Opening ").trim().to_string());
-            } else if !matches!(tool.as_str(), "say" | "set_title" | "done" | "wait") {
-                o.1 = true;
-            }
         }
         Event::Cursor { x, y, .. } => {
             if let Ok(mut c) = st.cursor.lock() {
@@ -1030,10 +1019,6 @@ fn talk_and_pill(app: &AppHandle, e: &Event) {
             // Quiet unless there is something to hear: an answer or a failure. No "Opened Spotify", no "Done".
             if let Some(line) = mm_core::speech::finish_line(*status, summary, question()) {
                 speak(&line);
-            }
-            let (apps, other) = st.opened.lock().unwrap().clone();
-            if *status == mm_core::events::RunStatus::Done && !other && let Some(name) = apps.last() {
-                call::opened_app(app, name);
             }
         }
         _ => {}
@@ -1416,8 +1401,16 @@ fn hide_bar(app: AppHandle) {
     }
 }
 
-/// The collapsed bar's window size (points), shadow padding included.
-const BAR_PILL: (f64, f64) = (190.0, 60.0);
+/// The collapsed bar's window size (points): a fixed 146 x 34 capsule with 12 pt of padding
+/// all round, so the native glass layer behind it matches it exactly.
+const BAR_PILL: (f64, f64) = (170.0, 58.0);
+/// The pill window's padding around its capsule (points).
+const BAR_PILL_PAD: f64 = 12.0;
+
+/// The pill is on screen (hover opens the bar from it).
+static PILL_SHOWN: AtomicBool = AtomicBool::new(false);
+/// The bar was opened by hovering the pill and not used yet: it folds back when the pointer leaves.
+static HOVER_OPEN: AtomicBool = AtomicBool::new(false);
 
 /// Main screen as a logical rectangle (x, y, w, h).
 fn primary_rect(app: &AppHandle) -> (f64, f64, f64, f64) {
@@ -1463,12 +1456,79 @@ fn show_bar_pill(app: &AppHandle) {
     let _ = w.set_position(tauri::LogicalPosition::new(x, y));
     // show() only: the pill never takes focus from the app being used.
     let _ = w.show();
+    PILL_SHOWN.store(true, Ordering::SeqCst);
 }
 
 fn hide_bar_pill(app: &AppHandle) {
+    PILL_SHOWN.store(false, Ordering::SeqCst);
     if let Some(w) = app.get_webview_window("barpill") {
         let _ = w.hide();
     }
+}
+
+/// The pointer is over `label`'s window, less `pad` points of transparent padding.
+fn pointer_over(app: &AppHandle, label: &str, pad: f64, at: tauri::PhysicalPosition<f64>) -> bool {
+    let Some(w) = app.get_webview_window(label) else { return false };
+    let (Ok(p), Ok(z), Ok(f)) = (w.outer_position(), w.outer_size(), w.scale_factor()) else { return false };
+    let inset = pad * f;
+    at.x >= p.x as f64 + inset
+        && at.x <= (p.x + z.width as i32) as f64 - inset
+        && at.y >= p.y as f64 + inset
+        && at.y <= (p.y + z.height as i32) as f64 - inset
+}
+
+/// Hover is watched natively, not by the pages: a web view gets no mouse-over events while
+/// Marsmelo is not the active app, which is nearly always the case for the pill. Resting on the
+/// pill for 220 ms opens the bar above it; leaving a hover-opened bar, unused, for 500 ms folds it
+/// back. After it folds, the pointer must leave the pill once before hovering opens it again
+/// (otherwise the bar would flap open and shut under a resting pointer).
+fn watch_pill_hover(app: AppHandle) {
+    use std::time::Instant;
+    std::thread::spawn(move || {
+        let mut armed = true;
+        let mut over_since: Option<Instant> = None;
+        let mut away_since: Option<Instant> = None;
+        loop {
+            std::thread::sleep(Duration::from_millis(60));
+            let Ok(at) = app.cursor_position() else { continue };
+            if PILL_SHOWN.load(Ordering::SeqCst) {
+                away_since = None;
+                if !pointer_over(&app, "barpill", BAR_PILL_PAD, at) {
+                    armed = true;
+                    over_since = None;
+                    continue;
+                }
+                if armed && over_since.get_or_insert_with(Instant::now).elapsed() >= Duration::from_millis(220) {
+                    armed = false;
+                    over_since = None;
+                    let a = app.clone();
+                    let _ = app.run_on_main_thread(move || bar_expand(a, Some(true)));
+                }
+            } else if HOVER_OPEN.load(Ordering::SeqCst) {
+                over_since = None;
+                if pointer_over(&app, "bar", mm_core::pill::BAR_PAD, at) {
+                    away_since = None;
+                    continue;
+                }
+                if away_since.get_or_insert_with(Instant::now).elapsed() >= Duration::from_millis(500) {
+                    away_since = None;
+                    armed = false;
+                    HOVER_OPEN.store(false, Ordering::SeqCst);
+                    let a = app.clone();
+                    let _ = app.run_on_main_thread(move || bar_collapse(a));
+                }
+            } else {
+                over_since = None;
+                away_since = None;
+            }
+        }
+    });
+}
+
+/// The person typed, clicked or spoke in a bar that hovering opened: it stays open now.
+#[tauri::command]
+fn bar_hover_used() {
+    HOVER_OPEN.store(false, Ordering::SeqCst);
 }
 
 /// The pill was hovered or clicked: the bar opens right where the pill is, growing up out of it.
@@ -1487,6 +1547,7 @@ fn bar_expand(app: AppHandle, hover: Option<bool>) {
         b.anchor_bottom = Some(bottom);
     }
     hide_bar_pill(&app);
+    HOVER_OPEN.store(hover == Some(true), Ordering::SeqCst);
     let _ = w.show();
     let _ = w.set_focus();
     let _ = app.emit_to("bar", "bar-open", json!({"hover": hover.unwrap_or(false)}));
@@ -1507,6 +1568,7 @@ fn collapse_bar(app: &AppHandle) {
         return;
     }
     app.state::<AppState>().bar.lock().unwrap().anchor_bottom = None;
+    HOVER_OPEN.store(false, Ordering::SeqCst);
     let _ = w.hide();
     show_bar_pill(app);
 }
@@ -1661,6 +1723,7 @@ fn show_bar(app: &AppHandle) {
         place_bar(app, true);
     }
     hide_bar_pill(app);
+    HOVER_OPEN.store(false, Ordering::SeqCst);
     let _ = w.show();
     let _ = w.set_focus();
     let _ = app.emit_to("bar", "bar-open", json!({"hover": false}));
@@ -1802,6 +1865,8 @@ fn build_windows(app: &AppHandle) -> tauri::Result<()> {
         .inner_size(BAR_PILL.0, BAR_PILL.1)
         .visible(false)
         .build()?;
+    // Real macOS glass behind the capsule, light like the Island's, active even when not focused.
+    native_glass_for(app, "barpill", BAR_PILL_PAD, (BAR_PILL.1 - 2.0 * BAR_PILL_PAD) / 2.0, true);
 
     // The call-mode pill: a tiny always-on-top capsule shown while a call is minimised.
     // Never focused (it must not steal focus from the app being used); padded so its shadow is not clipped.
@@ -1920,7 +1985,6 @@ fn main() {
             speaker: Default::default(),
             by_voice: AtomicBool::new(false),
             question: AtomicBool::new(false),
-            opened: Mutex::new((Vec::new(), false)),
             cursor: Mutex::new((0.0, 0.0)),
             bar: Mutex::new(BarPos::default()),
             remote: std::sync::OnceLock::new(),
@@ -1930,6 +1994,7 @@ fn main() {
         .setup(move |app| {
             let handle = app.handle().clone();
             build_windows(&handle)?;
+            watch_pill_hover(handle.clone());
             reconcile_shortcuts(&handle, &rt.settings());
 
             // Menu bar icon (the system tray on Windows).
@@ -2134,6 +2199,7 @@ fn main() {
             hide_bar,
             bar_reset_pos,
             bar_collapse,
+            bar_hover_used,
             bar_thread,
             active_chat,
             new_conversation,

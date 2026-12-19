@@ -15,10 +15,9 @@ listen('mm',e=>{
   if(p.type==='step'&&p.status==='running')set(p.pill||p.label||'Working…',true);
   if(p.type==='finished'){set(p.status==='done'||p.status==='answered'?'Done':p.status==='stopped'?'Stopped':'Needs you',false);idle=setTimeout(()=>set('Marsmelo',false),4000);}
 });
-/* Hover (a short rest, so passing over it does nothing) or click: the bar grows up out of the pill. */
-const bp=$('#bp');let restT=0;
-const open=hover=>{clearTimeout(restT);invoke('bar_expand',{hover}).catch(()=>{});};
-bp.addEventListener('mouseenter',()=>{clearTimeout(restT);restT=setTimeout(()=>open(true),220);});
-bp.addEventListener('mouseleave',()=>clearTimeout(restT));
-bp.addEventListener('click',()=>open(false));
+/* Click: the bar grows up out of the pill. Hover is watched by the app itself (a web view gets
+   no hover events while Marsmelo is in the background), which opens it after a short rest. */
+$('#bp').addEventListener('click',()=>invoke('bar_expand',{hover:false}).catch(()=>{}));
+/* On a Mac the capsule sits on real, always-active glass: it only needs a light tint. */
+invoke('bar_glass').then(on=>document.documentElement.classList.toggle('nv',!!on)).catch(()=>{});
 })();
