@@ -16,7 +16,7 @@ objc2-app-kit = { version = "0.3", default-features = false, features = ["std", 
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSGeometry", "NSString", "NSArray", "NSObject", "NSEnumerator", "NSURL"] }
 
 [target.'cfg(windows)'.dependencies]
-mm-sys = { version = "0.1.7", path = "../mm-sys" }
+mm-sys = { version = "0.1.8", path = "../mm-sys" }
 windows = { version = "0.62", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
