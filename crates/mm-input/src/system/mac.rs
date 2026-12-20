@@ -104,6 +104,13 @@ fn running(target: &str) -> Vec<objc2::rc::Retained<objc2_app_kit::NSRunningAppl
         .collect()
 }
 
+/// Where an application is installed, whether or not it is running.
+pub fn installed_bundle_path(bundle_id: &str) -> Option<std::path::PathBuf> {
+    let id = objc2_foundation::NSString::from_str(bundle_id);
+    let url = NSWorkspace::sharedWorkspace().URLForApplicationWithBundleIdentifier(&id)?;
+    Some(std::path::PathBuf::from(url.path()?.to_string()))
+}
+
 /// Bundle path of a running application, including tray-only apps.
 pub fn running_bundle_path(bundle_id: &str) -> Option<std::path::PathBuf> {
     running(bundle_id).into_iter().find_map(|app| {

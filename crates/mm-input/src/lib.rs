@@ -123,7 +123,9 @@ pub struct TakeoverWatch {
 
 impl Default for TakeoverWatch {
     fn default() -> Self {
-        TakeoverWatch { tolerance: 6.0 }
+        // Resting a hand on the trackpad or bumping the mouse while talking is not
+        // taking over, so it must not skip the step the run was about to do.
+        TakeoverWatch { tolerance: 24.0 }
     }
 }
 

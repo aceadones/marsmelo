@@ -59,7 +59,7 @@ fn mac_tools(can_delegate: bool) -> Vec<ToolSpec> {
              obj(json!({"text": {"type": "string"}}), &["text"])),
         spec("remember", "Save a lasting fact: kind \"user\" for facts about the person (name, preferences, who people are), \"note\" for how an app or workflow works.",
              obj(json!({"kind": {"type": "string", "enum": ["user", "note"]}, "content": {"type": "string"}}), &["kind", "content"])),
-        spec("ask_user", "Ask the person one short question when you truly cannot continue without them.",
+        spec("ask_user", "Ask the person one short question, only when you cannot continue without something only they have (never to confirm a clear command, never to ask what they meant).",
              obj(json!({"question": {"type": "string"}}), &["question"])),
         spec("set_title", "Name this task in 2 to 4 words for the status capsule, e.g. \"Email to Sam\" or \"Play liked songs\". Call it once, first.",
              obj(json!({"title": {"type": "string"}}), &["title"])),

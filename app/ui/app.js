@@ -598,7 +598,7 @@ async function pSettings(){
     ${perm(p.accessibility,'Accessibility','Lets Marsmelo click and type for you.','accessibility')}
     ${perm(p.screen_recording,'Screen Recording','Lets Marsmelo see what is on screen. After switching it on, quit and reopen Marsmelo.','screen')}
     ${MMPerm.dictationSupported?vperm('mic','Microphone','Lets Marsmelo hear you. Speech is turned into text on this Mac.')+vperm('speech','Speech Recognition','Turns what you say into text, on this Mac.'):''}
-    ${row('Automation','Lets Marsmelo use Mail, Notes, Calendar, Music, Finder and other apps directly, without clicking. macOS asks the first time; switch each app on here. If it is off, Marsmelo falls back to clicking.',`<button class="btn sm" data-act="perm-open" data-pane="automation">Open Settings</button>`)}
+    ${row('Automation','Lets Marsmelo use Mail, Notes, Calendar, Music, Finder and other apps directly, without clicking. Press Ask for all apps once so macOS does not interrupt a task later. If an app is off, Marsmelo falls back to clicking.',`<button class="btn sm primary" data-act="perm-automation">Ask for all apps</button><button class="btn sm" data-act="perm-open" data-pane="automation">Open Settings</button>`)}
     ${row('Switched on but still says Needed?','This happens after an update. Reset Marsmelo’s permissions, press Grant, switch both on, then restart Marsmelo.',`<button class="btn sm" data-act="perm-reset">Reset permissions</button>`)}</div>
   <h2>Shortcut</h2><div class="card rows">${row('Command bar','Open the command bar from anywhere.',`<input class="input mono" data-s="hotkey" value="${esc(s.hotkey)}" style="width:150px">`)}</div>
   <h2>Voice</h2><div class="card rows">
@@ -731,6 +731,7 @@ document.addEventListener('click',async e=>{
     case 'mic':inv('speak_stop');if(V.active)V.toggle();else MMPerm.gate().then(ok=>{if(ok)V.toggle();});break;
     case 'call':MMCall.toggle();break;
     case 'perm-voice':{if(!MMPerm.dictationSupported)break;await MMPerm.gate();await MMPerm.refresh(true);const st=MMPerm.state;const miss=st.mic!=='authorized'?'mic':st.speech!=='authorized'?'speech':null;if(miss){await inv('open_privacy',{pane:miss});toast(miss==='mic'?'Switch Marsmelo on under Microphone, then restart it.':'Switch Marsmelo on under Speech Recognition, then restart it.');}S.page==='settings'&&renderMain();break;}
+    case 'perm-automation':{if(window.__autoBusy)break;window.__autoBusy=true;try{toast('macOS will ask once for each app. Click Allow each time.');const r=await inv('automation_permissions',{request:true});const bad=((r&&r!==ERR&&r.apps)||[]).filter(a=>a.state==='denied').map(a=>a.name);if(bad.length){await inv('open_privacy',{pane:'automation'});toast('Switched off for '+bad.join(', ')+'. Turn them on under Automation.');}else toast('Done. macOS will not ask again for these apps.');}finally{window.__autoBusy=false;}break;}
     case 'perm-voice-check':await MMPerm.refresh(false);S.page==='settings'&&renderMain();break;
     case 'stop':inv('control',{c:{type:'stop'}});break;
     case 'chip':{const t=$('#cin');if(t){t.value=el.dataset.t;autogrow();updateSend();t.focus();}break;}
@@ -743,7 +744,7 @@ document.addEventListener('click',async e=>{
     case 'upd-check':window.MMUpdate&&window.MMUpdate.openSheet(true);break;
     case 'perm-grant':{const r=await inv('open_privacy',{pane:el.dataset.pane});if(r!==ERR&&S.page==='settings'){const y=view.scrollTop;await renderMain();view.scrollTop=y;}break;}
     case 'perm-open':inv('open_privacy',{pane:el.dataset.pane});break;
-    case 'perm-reset':{await inv('reset_permissions');toast('Permissions reset. Press Grant to be asked again, then restart Marsmelo.');const r=await inv('request_permissions');if(r!==ERR){S.st.permissions=r;updateFoot();S.page==='settings'&&renderMain();}break;}
+    case 'perm-reset':{try{localStorage.removeItem('mm-auto-ok');}catch(e){}await inv('reset_permissions');toast('Permissions reset. Press Grant to be asked again, then restart Marsmelo.');const r=await inv('request_permissions');if(r!==ERR){S.st.permissions=r;updateFoot();S.page==='settings'&&renderMain();}break;}
     case 'key-save':{const v=$('#keyin').value.trim();if(!v){toast('Paste a key first','err');break;}const r=await inv('set_api_key',{key:v});if(r!==ERR){toast('Key saved');renderMain();}break;}
     case 'key-remove':{const r=await inv('set_api_key',{key:null});if(r!==ERR){toast('Key removed');renderMain();}break;}
     case 'key-test':{const r=await inv('test_key');if(r===ERR)break;const d=(r&&r.data)||r||{};const b=$('#key-res');

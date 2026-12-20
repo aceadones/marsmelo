@@ -574,8 +574,43 @@ impl Agent {
             self.emit(Event::Blocked { code: crate::privacy::LOCAL_ONLY_CODE.into(), reason: reason.clone() });
             return StepResult::fail(format!("Marsmelo blocked this step: {reason}"));
         }
+        // A "press by name" step carries no element id, so the gate had nothing to inspect and stopped it as
+        // "could not tell what that control is". Find the element on the live screen first and let the gate
+        // check that very element (password fields, app and website rules). Nothing found: nothing is pressed.
+        let mut gate_tool = call.name.clone();
+        let mut gate_args = args.clone();
+        let mut gate_node = node.as_ref().map(|n| n.id);
+        let mut named_hit: Option<crate::desktop::LabelHit> = None;
+        if call.name == "press"
+            && id.is_none()
+            && let Some(name) = args["name"].as_str().map(str::trim).filter(|n| !n.is_empty())
+        {
+            let (d, wanted) = (self.desktop.clone(), name.to_string());
+            match tokio::task::spawn_blocking(move || crate::desktop::find_label_live(&*d, &wanted, 2500)).await.ok().flatten() {
+                Some(hit) => {
+                    // What gets pressed is this element, and its own name (not the shorter one the model asked
+                    // for: "Yes" can match "Yes, Delete") is what the risk check reads.
+                    match &hit {
+                        crate::desktop::LabelHit::Press { id, label: l } => {
+                            gate_node = Some(*id);
+                            label = Some(l.clone());
+                        }
+                        crate::desktop::LabelHit::Click { x, y, label: l } => {
+                            gate_tool = "click_at".into();
+                            gate_args = json!({"x": x, "y": y});
+                            label = Some(l.clone());
+                        }
+                    }
+                    named_hit = Some(hit);
+                }
+                None => {
+                    self.emit(step(StepStatus::Failed, Some("not on screen".into())));
+                    return StepResult::fail(format!("Could not find \"{name}\" on screen. Look at the new screen list and use an id."));
+                }
+            }
+        }
         let rules = self.rt.app_rules();
-        let gated = crate::rules::gate_seen(&self.desktop, rules.clone(), &call.name, args, node.as_ref().map(|n| n.id)).await;
+        let gated = crate::rules::gate_seen(&self.desktop, rules.clone(), &gate_tool, &gate_args, gate_node).await;
         match gated.verdict.clone() {
             crate::rules::Verdict::Allow => {}
             crate::rules::Verdict::Block { reason, code } => {
@@ -667,7 +702,7 @@ impl Agent {
             }
             // The countdown took time. Look again: the thing the person agreed to must still be what is
             // under the cursor and in focus, and the rules must still allow it.
-            let again = crate::rules::gate_seen(&self.desktop, self.rt.app_rules(), &call.name, args, node.as_ref().map(|n| n.id)).await;
+            let again = crate::rules::gate_seen(&self.desktop, self.rt.app_rules(), &gate_tool, &gate_args, gate_node).await;
             if let crate::rules::Verdict::Block { reason, code } = &again.verdict {
                 self.emit(step(StepStatus::Failed, Some(reason.clone())));
                 self.emit(Event::Blocked { code: (*code).into(), reason: reason.clone() });
@@ -688,7 +723,10 @@ impl Agent {
 
         }
 
-        let result = self.act(call, view, node.as_ref().map(|n| n.id)).await;
+        let result = match &named_hit {
+            Some(hit) => self.act_hit(hit).await,
+            None => self.act(call, view, node.as_ref().map(|n| n.id)).await,
+        };
         match &result {
             Ok(r) => {
                 let st = if r.ok { StepStatus::Ok } else { StepStatus::Failed };
@@ -701,6 +739,26 @@ impl Agent {
             Err(e) => self.emit(step(StepStatus::Failed, Some(format!("{e:#}")))),
         }
         result.unwrap_or_else(|e| StepResult::fail(format!("Failed: {e:#}")))
+    }
+
+    /// Press exactly the element the safety gate looked at (a "press by name" step), not whatever happens to
+    /// match the name a moment later: a permission prompt or a better match may have appeared since.
+    async fn act_hit(&self, hit: &crate::desktop::LabelHit) -> Result<StepResult> {
+        let d = self.desktop.clone();
+        let shown = match hit {
+            crate::desktop::LabelHit::Press { id, label } => {
+                let i = *id;
+                let _pressed = blocking(move || d.press(i)).await?;
+                label.clone()
+            }
+            crate::desktop::LabelHit::Click { x, y, label } => {
+                let (x, y) = (*x, *y);
+                blocking(move || d.click(x, y, Button::Left, 1)).await?;
+                label.clone()
+            }
+        };
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        Ok(StepResult { stop_batch: true, ..StepResult::ok(format!("pressed \"{shown}\"")) })
     }
 
     async fn act(&self, call: &ToolCall, view: &View, id: Option<u32>) -> Result<StepResult> {
@@ -1486,6 +1544,46 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    /// Scripted `press{name}` steps on the pretend Mail window; returns what the run emitted.
+    async fn named_press_run(names: &[&str], inspectable: bool) -> Vec<Event> {
+        let rt = Runtime::open_in_memory().unwrap();
+        let events = Arc::new(Mutex::new(vec![]));
+        let ev = events.clone();
+        let emit: Emit = Arc::new(move |e| ev.lock().unwrap().push(e));
+        let mut settings = rt.settings();
+        settings.practice = true;
+        let calls: Vec<ToolCall> = names.iter().map(|n| call("press", json!({"name": n}))).collect();
+        let desktop = PracticeDesktop::default();
+        desktop.inspectable.store(inspectable, std::sync::atomic::Ordering::Relaxed);
+        let agent = Agent::new(
+            rt,
+            Arc::new(desktop),
+            Arc::new(Scripted(Mutex::new(calls.into()))),
+            "scripted".into(),
+            settings,
+            Arc::new(Inbox::default()),
+            emit,
+            1,
+            ["done", "press"].iter().map(|s| s.to_string()),
+        );
+        let _ = agent.run("t", vec![], "sys".into(), vec![]).await;
+        events.lock().unwrap().clone()
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn press_by_name_finds_its_element_before_the_gate_and_never_presses_a_missing_one() {
+        // `true` is how a real Mac behaves: elements can be inspected, and one that cannot be read stops the step.
+        // Before the fix every press by name died there with "could not tell what that control is".
+        for inspectable in [false, true] {
+            let evs = named_press_run(&["New Message", "No such button anywhere"], inspectable).await;
+            let f = failures(&evs);
+            assert_eq!(f.len(), 1, "inspectable={inspectable} {evs:?}");
+            assert_eq!(f[0].1, "not on screen", "inspectable={inspectable} {f:?}");
+            assert!(evs.iter().any(|e| matches!(e, Event::Step { tool, status: StepStatus::Ok, .. } if tool == "press")), "inspectable={inspectable} {evs:?}");
+            assert!(!evs.iter().any(|e| matches!(e, Event::Blocked { .. })), "inspectable={inspectable} {evs:?}");
+        }
     }
 
     #[tokio::test(flavor = "multi_thread")]

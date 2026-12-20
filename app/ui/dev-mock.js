@@ -273,6 +273,7 @@ const H={
   stt_test:async({url})=>{await sleep(500);if(!url)throw 'No speech server address is set. Add one in Settings, Voice, or switch back to the Mac\'s own dictation.';return {ms:640,text:'',base_url:url,local:/127\.0\.0\.1|localhost/.test(url)};},
   list_models:({filter})=>{const f=(filter||'').toLowerCase();return MODELS.filter(m=>!f||(m.id+m.name).toLowerCase().includes(f));},
   request_permissions:()=>{db.perms={accessibility:true,screen_recording:true};return db.perms;},
+  automation_permissions:()=>({supported:true,apps:[{bundle:'com.apple.finder',name:'Finder',state:'authorized'},{bundle:'com.apple.Safari',name:'Safari',state:'authorized'},{bundle:'com.apple.mail',name:'Mail',state:'authorized'}]}),
   open_openrouter_keys:()=>{console.log('[mock] open https://openrouter.ai/keys');return null;},
   chats:()=>db.chats.slice().sort((a,b)=>b.updated_at-a.updated_at),
   messages:({chatId})=>db.messages[chatId]||[],

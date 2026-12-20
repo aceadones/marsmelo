@@ -372,6 +372,22 @@ async fn request_permissions() -> R<Value> {
         .map_err(err)
 }
 
+/// "Control other apps" (Automation): what macOS says per app, or with `request` ask for all of them now.
+#[tauri::command]
+async fn automation_permissions(request: bool) -> R<Value> {
+    #[cfg(target_os = "macos")]
+    {
+        tauri::async_runtime::spawn_blocking(move || if request { mac_permissions::request_automation() } else { mac_permissions::check_automation() })
+            .await
+            .map_err(err)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = request;
+        Ok(json!({"supported": false, "apps": []}))
+    }
+}
+
 // Onboarding's fixed external link; no arbitrary URL is accepted from the webview.
 #[tauri::command]
 fn open_openrouter_keys() -> R<()> {
@@ -420,7 +436,7 @@ fn open_privacy_blocking(pane: String) -> R<()> {
             #[cfg(target_os = "macos")]
             mac_permissions::request_speech();
         }
-        // Automation is asked per app the first time a bridge runs; nothing to request up front.
+        // Automation is asked for every app together by `automation_permissions`; this only opens its page.
         "automation" => {}
         _ => mm_core::desktop::request_accessibility(),
     }
@@ -2150,6 +2166,7 @@ fn main() {
             stt_find,
             stt_test,
             request_permissions,
+            automation_permissions,
             reset_permissions,
             open_privacy,
             reveal_app,

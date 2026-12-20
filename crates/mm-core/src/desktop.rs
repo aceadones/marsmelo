@@ -9,7 +9,7 @@ use mm_ax::Rect;
 use mm_input::{Button, MouseSpeed};
 use serde::Serialize;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 #[derive(Clone, Debug, Serialize)]
 pub struct ViewNode {
@@ -107,24 +107,31 @@ fn words_of(s: &str) -> Vec<String> {
 /// Find `label` on the front window and press it, waiting up to `wait_ms` for it to appear
 /// (an app that was just opened is still drawing).
 pub fn press_label(d: &dyn Desktop, label: &str, wait_ms: u64) -> Result<String> {
+    match find_label_live(d, label, wait_ms) {
+        Some(LabelHit::Press { id, label }) => {
+            d.press(id)?;
+            Ok(label)
+        }
+        Some(LabelHit::Click { x, y, label }) => {
+            d.click(x, y, Button::Left, 1)?;
+            Ok(label)
+        }
+        None => bail!("could not find \"{label}\" on screen"),
+    }
+}
+
+/// Look for `label` on a fresh screen, waiting up to `wait_ms` for it to appear. Nothing is pressed:
+/// the safety checks use this to see the very element a "press by name" step is about to hit.
+pub fn find_label_live(d: &dyn Desktop, label: &str, wait_ms: u64) -> Option<LabelHit> {
     let start = std::time::Instant::now();
     loop {
         if let Ok(view) = d.snapshot()
             && let Some(hit) = view.find_label(label)
         {
-            return match hit {
-                LabelHit::Press { id, label } => {
-                    d.press(id)?;
-                    Ok(label)
-                }
-                LabelHit::Click { x, y, label } => {
-                    d.click(x, y, Button::Left, 1)?;
-                    Ok(label)
-                }
-            };
+            return Some(hit);
         }
         if start.elapsed().as_millis() as u64 >= wait_ms {
-            bail!("could not find \"{label}\" on screen");
+            return None;
         }
         std::thread::sleep(std::time::Duration::from_millis(150));
     }
@@ -971,6 +978,8 @@ pub struct PracticeDesktop {
     pub sent: Mutex<Vec<(String, String, String)>>,
     /// The email a bridge `mail compose` left open, waiting for `mail send`.
     pub bridge_draft: Mutex<Option<(String, String, String)>>,
+    /// Behave like a real Mac for the safety checks: elements can be inspected, so an unreadable one stops a step.
+    pub inspectable: AtomicBool,
 }
 
 impl PracticeDesktop {
@@ -1015,6 +1024,7 @@ impl Default for PracticeDesktop {
             log: Mutex::new(vec![]),
             sent: Mutex::new(vec![]),
             bridge_draft: Mutex::new(None),
+            inspectable: AtomicBool::new(false),
         }
     }
 }
@@ -1094,6 +1104,10 @@ impl PracticeDesktop {
 impl Desktop for PracticeDesktop {
     fn kind(&self) -> &'static str {
         "practice"
+    }
+
+    fn can_inspect(&self) -> bool {
+        self.inspectable.load(Ordering::Relaxed)
     }
 
     fn snapshot(&self) -> Result<View> {

@@ -65,6 +65,7 @@
     "allow-remove-telegram-chat",
     "allow-rename-chat",
     "allow-request-permissions",
+    "allow-automation-permissions",
     "allow-reset-memory",
     "allow-reset-everything",
     "allow-reset-permissions",

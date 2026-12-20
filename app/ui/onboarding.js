@@ -3,7 +3,8 @@
 'use strict';
 const A=()=>window.MMApp;
 const STEPS=(window.MMPlat&&MMPlat.win)?['welcome','connect','try']:['welcome','perms','connect','try'];
-const OB={step:0,mic:'unknown',micAsked:false,poll:null,checking:null,granting:false,connected:false,choice:null,finishing:false};
+const AUTO0=()=>({done:false,ok:false,granted:0,total:0,denied:[],pending:[]});
+const OB={step:0,mic:'unknown',micAsked:false,poll:null,checking:null,granting:false,connected:false,choice:null,finishing:false,auto:AUTO0()};
 
 const active=id=>!!document.querySelector('.ob-m')&&STEPS[OB.step]===id;
 const kbd=hk=>(window.MMPlat&&MMPlat.win)?String(hk||'Ctrl+Alt+Space'):String(hk||'Alt+Space').split('+').map(k=>({alt:'Option',option:'Option',cmd:'Command',ctrl:'Control'}[k.toLowerCase()]||k)).join(' + ');
@@ -14,7 +15,8 @@ const connected=()=>{
 };
 
 function open(){
-  OB.step=0;OB.mic='unknown';OB.micAsked=false;OB.connected=connected();OB.choice=null;OB.finishing=false;
+  OB.step=0;OB.mic='unknown';OB.micAsked=false;OB.connected=connected();OB.choice=null;OB.finishing=false;OB.auto=AUTO0();
+  try{const n=Number(localStorage.getItem('mm-auto-ok'));if(n>0)OB.auto={...OB.auto,done:true,ok:true,granted:n,total:n};}catch(e){}
   MMConnect.reset();
   document.getElementById('app').inert=true;
   render();
@@ -36,7 +38,7 @@ async function readPerms(){
 
 function permissions(){
   const p=(A().S.st&&A().S.st.permissions)||{};
-  return {accessibility:!!p.accessibility,screen:!!p.screen_recording,mic:OB.mic==='authorized'};
+  return {accessibility:!!p.accessibility,screen:!!p.screen_recording,mic:OB.mic==='authorized',automation:!!OB.auto.ok};
 }
 function finderHelp(ok){
   if(window.MMPlat&&MMPlat.win)return '';
@@ -47,11 +49,24 @@ function micHelp(){
   if(OB.mic==='restricted')return 'This Mac restricts microphone access.';
   return 'Allow microphone access when macOS asks.';
 }
+function autoLabel(ok){
+  const a=OB.auto;
+  if(ok)return `Granted · ${a.granted} app${a.granted===1?'':'s'}`;
+  if(a.done&&a.denied.length)return `Off for ${a.denied.slice(0,2).join(', ')}${a.denied.length>2?` +${a.denied.length-2}`:''}`;
+  return 'Not granted';
+}
+function autoHelp(){
+  const a=OB.auto;
+  if(a.done&&a.denied.length)return `Switched off for ${a.denied.join(', ')}. Turn them on in System Settings → Privacy & Security → Automation → Marsmelo.`;
+  if(a.done&&a.pending.length)return `${a.pending.join(', ')} did not answer in time. Click Grant to ask again.`;
+  return 'macOS asks once for each app you have. Marsmelo opens each one for a moment to ask, then closes the ones it opened.';
+}
 function permRow(title,sub,key){
   const ok=permissions()[key];
+  const plain=key==='mic'||key==='automation';
   return `<div class="row ob-perm" data-perm="${key}" ${key==='mic'?`title="${A().esc(OB.mic)}"`:''}>
-    <div class="lbl"><b>${title}</b><small>${sub}</small><small class="ob-perm-help" ${ok?'hidden':''}>${key==='mic'?micHelp():'Respond to the macOS prompt. If Settings does not open, click Grant again.'}${key==='mic'?'':finderHelp(ok)}</small></div>
-    <span class="badge ob-status" aria-live="polite">${ok?'Granted':'Not granted'}</span>
+    <div class="lbl"><b>${title}</b><small>${sub}</small><small class="ob-perm-help" ${ok?'hidden':''}>${key==='mic'?micHelp():key==='automation'?autoHelp():'Respond to the macOS prompt. If Settings does not open, click Grant again.'}${plain?'':finderHelp(ok)}</small></div>
+    <span class="badge ob-status" aria-live="polite">${key==='automation'?autoLabel(ok):ok?'Granted':'Not granted'}</span>
     <button class="btn sm" data-ob="grant" data-k="${key}" aria-label="Grant ${title}" ${ok?'hidden':''}>Grant</button>
   </div>`;
 }
@@ -64,8 +79,9 @@ function stepHtml(){
       <div class="card rows ob-perms">
         ${permRow('Accessibility','Needed to click and type in your apps.','accessibility')}
         ${permRow('Screen Recording','Optional · for screenshots when apps can’t be read directly.','screen')}
-        ${permRow('Microphone','Optional · for voice input.','mic')}
-      </div><p class="ob-note">These update automatically when you return. macOS may ask you to restart Marsmelo.</p></div>`;
+        ${permRow('Microphone and speech','Optional · for voice input. Speech is turned into text on this Mac.','mic')}
+        ${window.MMPlat&&MMPlat.win?'':permRow('Control other apps','Optional · lets Marsmelo use Mail, Safari, Music and more without stopping to ask later.','automation')}
+      </div><p class="ob-note"><button class="btn sm primary" data-ob="grant-all" ${OB.granting?'disabled':''}>Allow everything</button> Asks for all of these now, so nothing pops up in the middle of a task. Accessibility and Screen Recording still need their switch turned on in System Settings. macOS may ask you to restart Marsmelo.</p></div>`;
     case 'connect':return `<div class="ob"><h3 id="ob-title">Connect a model</h3>
       <div class="plans" role="radiogroup" aria-label="How Marsmelo gets its models">
         <div class="plan on" role="radio" aria-checked="true"><b>Use your own key</b><small>Free. Paste a key from OpenRouter, OpenAI or Gemini, or use a model on your own computer. You pay the provider directly.</small></div>
@@ -133,6 +149,10 @@ function paintPerms(){
     if(row.dataset.perm==='mic'){
       row.title=OB.mic;
       help.textContent=micHelp();
+    }else if(row.dataset.perm==='automation'){
+      const label=autoLabel(ok);
+      if(status.textContent!==label)status.textContent=label;
+      help.textContent=autoHelp();
     }else{
       row.querySelector('.perm-finder').hidden=ok;
     }
@@ -146,6 +166,14 @@ async function grant(k){
   paintPerms();
   try{
     await OB.checking;
+    if(k==='automation'){
+      const r=await inv('automation_permissions',{request:true});
+      setAuto(r);
+      if(active('perms'))paintPerms();
+      // Something was answered "Don't Allow": the only way back is the Automation page in System Settings.
+      if(OB.auto.denied.length)await inv('open_privacy',{pane:'automation'});
+      return;
+    }
     if(k==='mic'){
       OB.micAsked=true;
       OB.mic=(await MMPerm.refresh(true)).mic;
@@ -158,6 +186,26 @@ async function grant(k){
     if(active('perms'))paintPerms();
   }
   await readPerms();
+}
+
+function setAuto(r){
+  const apps=(r&&r.apps)||[];
+  const granted=apps.filter(a=>a.state==='authorized');
+  const denied=apps.filter(a=>a.state==='denied').map(a=>a.name);
+  const pending=apps.filter(a=>!['authorized','denied'].includes(a.state)).map(a=>a.name);
+  OB.auto={done:true,ok:apps.length>0&&!denied.length&&!pending.length,granted:granted.length,total:apps.length,denied,pending};
+  try{if(OB.auto.ok)localStorage.setItem('mm-auto-ok',String(granted.length));}catch(e){}
+}
+
+/* Everything in one go: the easy ones first, the two that need a switch in System Settings last. */
+async function grantAll(){
+  if(OB.granting)return;
+  for(const k of ['mic','automation','screen','accessibility']){
+    if(!active('perms')||OB.finishing)return;
+    if(k==='automation'&&window.MMPlat&&MMPlat.win)continue;
+    if(permissions()[k])continue;
+    await grant(k);
+  }
 }
 
 async function finish(){
@@ -184,6 +232,7 @@ document.addEventListener('click',async e=>{
     case 'back':OB.step--;render();break;
     case 'finish':await finish();break;
     case 'grant':await grant(el.dataset.k);break;
+    case 'grant-all':await grantAll();break;
     case 'key-link':e.preventDefault();await A().inv('open_openrouter_keys');break;
     case 'practice':OB.choice='practice';OB.step++;render();break;
   }
