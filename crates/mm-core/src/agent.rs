@@ -660,9 +660,10 @@ impl Agent {
             // A lasting note or a follow-up task is saved for later: a countdown that runs out is not consent.
             let lasting = matches!(call.name.as_str(), "remember" | "watch");
             let needs_click = self.settings.always_ask || repeat || lasting || self.origin.needs_click();
-            let go = if self.origin == crate::RunOrigin::Webview && self.desktop.kind() != "practice" {
-                let message = reason.clone();
-                tokio::task::spawn_blocking(move || mm_sys::native_confirm("Approve Marsmelo action?", &message)).await.unwrap_or(false) && !self.inbox.stopped()
+            let dialog = self.origin == crate::RunOrigin::Webview && self.desktop.kind() != "practice";
+            let go = if dialog {
+                let (message, inbox) = (reason.clone(), self.inbox.clone());
+                tokio::task::spawn_blocking(move || mm_sys::native_confirm_until("Approve Marsmelo action?", &message, || inbox.stopped())).await.unwrap_or(false)
             } else {
                 self.inbox.expect(index);
                 self.emit(Event::Confirm { id: index, reason: reason.clone(), seconds: secs, needs_click, action: crate::pill::confirm_action(&reason) });
@@ -681,7 +682,12 @@ impl Agent {
             }
             // The countdown took time. Look again: the thing the person agreed to must still be what is
             // under the cursor and in focus, and the rules must still allow it.
-            let again = crate::rules::gate_seen(&self.desktop, self.rt.app_rules(), &call.name, args, node.as_ref().map(|n| n.id)).await;
+            let node_id = node.as_ref().map(|n| n.id);
+            let again = if dialog {
+                crate::rules::gate_after_dialog(&self.desktop, self.rt.app_rules(), &call.name, args, node_id, &gated).await
+            } else {
+                crate::rules::gate_seen(&self.desktop, self.rt.app_rules(), &call.name, args, node_id).await
+            };
             if let crate::rules::Verdict::Block { reason, code } = &again.verdict {
                 self.emit(step(StepStatus::Failed, Some(reason.clone())));
                 self.emit(Event::Blocked { code: (*code).into(), reason: reason.clone() });

@@ -441,9 +441,16 @@ impl Runtime {
         #[cfg(not(test))]
         {
             let message = format!("{}\nRequested by an MCP client.", req.reason);
+            // Nobody is left to act on the answer once the asker is gone: the question closes too.
+            let gone = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let (inbox, gone2) = (slot.inbox.clone(), gone.clone());
+            let ask = move || mm_sys::native_confirm_until("Approve Marsmelo action?", &message, || inbox.stopped() || gone2.load(std::sync::atomic::Ordering::SeqCst));
             let approved = tokio::select! {
-                answer = tokio::task::spawn_blocking(move || mm_sys::native_confirm("Approve Marsmelo action?", &message)) => answer.unwrap_or(false),
-                _ = hung_up => false,
+                answer = tokio::task::spawn_blocking(ask) => answer.unwrap_or(false),
+                _ = hung_up => {
+                    gone.store(true, std::sync::atomic::Ordering::SeqCst);
+                    false
+                }
             };
             let approved = approved && !slot.inbox.stopped();
             drop(slot);
