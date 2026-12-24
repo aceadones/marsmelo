@@ -46,7 +46,7 @@ pub fn close_confirms() {
 }
 
 /// [`native_confirm`], with a way out: when `cancelled` turns true (Stop was pressed) the box closes and the
-/// answer is no. Windows cannot take its box down; the answer given there no longer counts.
+/// answer is no.
 pub fn native_confirm_unless(title: &str, message: &str, cancelled: impl Fn() -> bool) -> bool {
     // One box at a time: two questions on top of each other are easy to answer wrongly.
     static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -64,18 +64,32 @@ pub fn native_confirm_unless(title: &str, message: &str, cancelled: impl Fn() ->
     #[cfg(target_os = "macos")]
     {
         let mut c = std::process::Command::new("/usr/bin/osascript");
-        c            .args(["-e", "on run argv\n display alert (item 1 of argv) message (item 2 of argv) as warning buttons {\"Cancel\", \"Continue\"} default button \"Cancel\" cancel button \"Cancel\"\nend run", title, message]);
+        c.args(["-e", "on run argv\n display alert (item 1 of argv) message (item 2 of argv) as warning buttons {\"Cancel\", \"Continue\"} default button \"Cancel\" cancel button \"Cancel\"\nend run", title, message]);
         wait_unless(c, cancelled)
     }
     #[cfg(windows)]
     {
-        use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_YESNO, MB_DEFBUTTON2, MB_ICONWARNING, MB_SETFOREGROUND, MB_TOPMOST, IDYES};
-        use windows::core::PCWSTR;
-        let title: Vec<u16> = title.encode_utf16().chain([0]).collect();
-        let message: Vec<u16> = message.encode_utf16().chain([0]).collect();
+        use windows::Win32::Foundation::{LPARAM, WPARAM};
+        use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, IDNO, IDYES, MB_DEFBUTTON2, MB_ICONWARNING, MB_SETFOREGROUND, MB_TOPMOST, MB_YESNO, MessageBoxW, PostMessageW, WM_COMMAND};
+        use windows::core::{PCWSTR, w};
+        let wide = |s: &str| -> Vec<u16> { s.encode_utf16().chain([0]).collect() };
+        let (title, message) = (wide(title), wide(message));
         // On top: the task works in another app, and a question that opens behind it looks like a hang.
         let style = MB_YESNO | MB_DEFBUTTON2 | MB_ICONWARNING | MB_SETFOREGROUND | MB_TOPMOST;
-        unsafe { MessageBoxW(None, PCWSTR(message.as_ptr()), PCWSTR(title.as_ptr()), style) == IDYES && !cancelled() }
+        let title2 = title.clone();
+        let ask = std::thread::spawn(move || unsafe { MessageBoxW(None, PCWSTR(message.as_ptr()), PCWSTR(title2.as_ptr()), style) == IDYES });
+        while !ask.is_finished() {
+            if cancelled() {
+                // Press its "No". `#32770` is the window class of every message box.
+                unsafe {
+                    if let Ok(h) = FindWindowW(w!("#32770"), PCWSTR(title.as_ptr())) {
+                        let _ = PostMessageW(Some(h), WM_COMMAND, WPARAM(IDNO.0 as usize), LPARAM(0));
+                    }
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        ask.join().unwrap_or(false) && !cancelled()
     }
     #[cfg(not(any(target_os = "macos", windows)))]
     { let _ = (title, message); false }
@@ -108,5 +122,7 @@ mod confirm_tests {
         assert!(t.elapsed().as_secs() < 3);
         assert!(super::wait_unless(sleep("0"), || false));
         assert!(!super::wait_unless(std::process::Command::new("/usr/bin/false"), || false));
+        assert!(!super::wait_unless(std::process::Command::new("/nowhere/at/all"), || false));
+        assert!(!super::wait_unless(sleep("0"), || true), "a yes that arrives together with Stop is still a no");
     }
 }

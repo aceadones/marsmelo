@@ -156,10 +156,12 @@ impl Runtime {
             if let Some(reason) = risk {
                 let secs = settings.confirm_seconds.max(1);
                 let needs_click = settings.always_ask || origin.needs_click();
-                let approved = if origin.needs_click() && desktop.kind() != "practice" {
+                let dialog = origin.needs_click() && desktop.kind() != "practice";
+                let approved = if dialog {
                     // The webview and remote callers cannot simulate this OS dialog's answer.
                     let message = format!("{} request: {}\n{}", origin.as_str(), action.describe(), reason);
-                    tokio::task::spawn_blocking(move || mm_sys::native_confirm("Approve Marsmelo action?", &message)).await.unwrap_or(false)
+                    let inbox = inbox.clone();
+                    tokio::task::spawn_blocking(move || mm_sys::native_confirm_unless("Approve Marsmelo action?", &message, || inbox.stopped())).await.unwrap_or(false)
                 } else {
                     inbox.expect(index);
                     let verb = crate::pill::confirm_action(&reason);
@@ -174,7 +176,11 @@ impl Runtime {
                     summary = "Cancelled.".into();
                     break;
                 }
-                let again = crate::rules::gate_seen(&desktop, self.app_rules(), tool, &args, None).await;
+                let again = if dialog {
+                    crate::rules::gate_after_dialog(&desktop, self.app_rules(), tool, &args, None, &gated).await
+                } else {
+                    crate::rules::gate_seen(&desktop, self.app_rules(), tool, &args, None).await
+                };
                 if again.seen != gated.seen || again.verdict != gated.verdict {
                     let reason = "The target or rules changed while you were deciding.".to_string();
                     emit(step(index, action, StepStatus::Cancelled, Some(reason.clone())));

@@ -846,6 +846,20 @@ pub async fn gate_seen(desktop: &Arc<dyn Desktop>, rules: Vec<Rule>, tool: &str,
     res.unwrap_or(Gated { verdict: refuse_unchecked(), seen: String::new() })
 }
 
+/// [`gate_seen`] again after the person said yes in a system dialog. The dialog itself was in front, and
+/// the app behind it needs a moment to come back, so a difference only counts if it stays.
+/// Returns as soon as things look as they did in `before`; otherwise the last look.
+pub async fn gate_after_dialog(desktop: &Arc<dyn Desktop>, rules: Vec<Rule>, tool: &str, args: &Value, node_id: Option<u32>, before: &Gated) -> Gated {
+    let end = std::time::Instant::now() + std::time::Duration::from_millis(1500);
+    loop {
+        let now = gate_seen(desktop, rules.clone(), tool, args, node_id).await;
+        if (now.seen == before.seen && now.verdict == before.verdict) || std::time::Instant::now() >= end {
+            return now;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+}
+
 /// [`gate_seen`] without the fingerprint.
 pub async fn gate(desktop: &Arc<dyn Desktop>, rules: Vec<Rule>, tool: &str, args: &Value, node_id: Option<u32>) -> Verdict {
     gate_seen(desktop, rules, tool, args, node_id).await.verdict
@@ -1343,4 +1357,64 @@ mod tests {
         }
     }
 
+}
+
+#[cfg(test)]
+mod after_dialog_tests {
+    use super::*;
+    use crate::desktop::View;
+    use mm_input::{Button, MouseSpeed};
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    /// Mail is in front, except that looks `dialog` see the system's question in front of it.
+    struct Behind {
+        looks: AtomicU32,
+        dialog: std::ops::Range<u32>,
+    }
+    impl Desktop for Behind {
+        fn front_context(&self) -> FrontContext {
+            let n = self.looks.fetch_add(1, Ordering::SeqCst);
+            let app = |name: &str, bundle: &str| ProcInfo { name: name.into(), pid: Some(name.len() as i32), bundle_id: Some(bundle.into()), window: None };
+            FrontContext {
+                target: app("Mail", "com.apple.mail"),
+                also_front: self.dialog.contains(&n).then(|| app("osascript", "com.apple.osascript")),
+                ..Default::default()
+            }
+        }
+        fn kind(&self) -> &'static str { "test" }
+        fn snapshot(&self) -> anyhow::Result<View> { anyhow::bail!("no") }
+        fn press(&self, _: u32) -> anyhow::Result<bool> { Ok(true) }
+        fn set_text(&self, _: u32, _: &str) -> anyhow::Result<bool> { Ok(true) }
+        fn focus(&self, _: u32) -> anyhow::Result<()> { Ok(()) }
+        fn move_mouse(&self, _: f64, _: f64, _: MouseSpeed, _: &mut dyn FnMut(f64, f64)) -> anyhow::Result<()> { Ok(()) }
+        fn click(&self, _: f64, _: f64, _: Button, _: u32) -> anyhow::Result<()> { Ok(()) }
+        fn type_text(&self, _: &str) -> anyhow::Result<()> { Ok(()) }
+        fn key(&self, _: &str) -> anyhow::Result<()> { Ok(()) }
+        fn scroll(&self, _: i32, _: i32) -> anyhow::Result<()> { Ok(()) }
+        fn open_app(&self, _: &str) -> anyhow::Result<()> { Ok(()) }
+        fn open_url(&self, _: &str) -> anyhow::Result<()> { Ok(()) }
+        fn mouse(&self) -> Option<(f64, f64)> { None }
+        fn user_moved(&self) -> bool { false }
+        fn reset_takeover(&self) {}
+        fn screenshot(&self) -> anyhow::Result<(String, mm_ax::Rect, (u32, u32))> { anyhow::bail!("no") }
+    }
+
+    async fn same_after(dialog: std::ops::Range<u32>) -> bool {
+        let d: Arc<dyn Desktop> = Arc::new(Behind { looks: AtomicU32::new(0), dialog });
+        let args = serde_json::json!({"combo": "cmd+shift+d"});
+        let before = gate_seen(&d, vec![], "key", &args, None).await;
+        let after = gate_after_dialog(&d, vec![], "key", &args, None, &before).await;
+        after.seen == before.seen && after.verdict == before.verdict
+    }
+
+    #[tokio::test]
+    async fn an_approved_step_survives_the_dialog_that_asked_for_it() {
+        assert!(same_after(0..0).await);
+        assert!(same_after(1..4).await, "the dialog was still going away");
+    }
+
+    #[tokio::test]
+    async fn a_change_that_stays_still_stops_the_step() {
+        assert!(!same_after(1..1000).await);
+    }
 }
