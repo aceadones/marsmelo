@@ -166,18 +166,28 @@ fn push_log(store: &mm_store::Store, entry: &DreamLog) {
     }
 }
 
+/// Ask the model what to tidy. `None` when there is too little to bother.
+async fn plan(memories: &[Memory], brain: &dyn Brain, model: &str, emit: &Emit) -> Result<Option<Ops>> {
+    if memories.iter().filter(|m| is_agent_made(m)).count() < 2 {
+        return Ok(None);
+    }
+    emit(Event::Status { text: "Tidying memory…".into() });
+    let reply = tokio::time::timeout(Duration::from_secs(90), brain.chat(request(model, memories), &|_| {}))
+        .await
+        .map_err(|_| anyhow!("the model took too long"))??;
+    parse_ops(&reply.text).map(Some)
+}
+
 /// One tidy pass with this brain. Always records a log entry (even "nothing to do").
 pub async fn dream(rt: &Runtime, brain: &dyn Brain, model: &str, emit: &Emit) -> Result<DreamLog> {
-    let memories = rt.store.list_memories(None)?;
-    let entry = if memories.iter().filter(|m| is_agent_made(m)).count() < 2 {
-        DreamLog { at: chrono::Utc::now().timestamp(), merged: 0, deleted: 0, changes: vec![] }
-    } else {
-        emit(Event::Status { text: "Tidying memory…".into() });
-        let reply = tokio::time::timeout(Duration::from_secs(90), brain.chat(request(model, &memories), &|_| {}))
-            .await
-            .map_err(|_| anyhow!("the model took too long"))??;
-        let ops = parse_ops(&reply.text)?;
-        apply(rt, &ops)?
+    let ops = plan(&rt.store.list_memories(None)?, brain, model, emit).await?;
+    carry_out(rt, ops, emit)
+}
+
+fn carry_out(rt: &Runtime, ops: Option<Ops>, emit: &Emit) -> Result<DreamLog> {
+    let entry = match ops {
+        Some(ops) => apply(rt, &ops)?,
+        None => DreamLog { at: chrono::Utc::now().timestamp(), merged: 0, deleted: 0, changes: vec![] },
     };
     push_log(&rt.store, &entry);
     if !entry.changes.is_empty() {
@@ -205,7 +215,7 @@ impl Runtime {
         if !s.dream || self.idle_for() < Duration::from_secs(idle_secs) {
             return Ok(None);
         }
-        let Ok(_slot) = self.try_reserve() else { return Ok(None) };
+        let Ok(slot) = self.try_reserve() else { return Ok(None) };
         if self.idle_for() < Duration::from_secs(idle_secs) {
             return Ok(None);
         }
@@ -222,7 +232,19 @@ impl Runtime {
         }
         // Set before the call: a failing model is retried next window, not every tick.
         self.store.set_setting("dream_last_try", &now.to_string())?;
-        dream(self, &*brain, &model, &emit).await.map(Some)
+        // The person may come back while the model thinks (up to a minute and a half). They must not be
+        // told that Marsmelo is busy, so the slot is free meanwhile, and what the model said is only
+        // used if nothing has happened since.
+        let before = self.store.list_memories(None)?;
+        drop(slot);
+        let asked = std::time::Instant::now();
+        let ops = plan(&before, &*brain, &model, &emit).await?;
+        let Ok(_slot) = self.try_reserve() else { return Ok(None) };
+        let same = |a: &[Memory], b: &[Memory]| a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.id == y.id && x.content == y.content);
+        if self.idle_for() < asked.elapsed() || !same(&before, &self.store.list_memories(None)?) {
+            return Ok(None);
+        }
+        carry_out(self, ops, &emit).map(Some)
     }
 }
 

@@ -1100,6 +1100,10 @@ impl Agent {
         if !st.paused {
             return None;
         }
+        // A routine at night has nobody to ask, and waiting would block every later one.
+        if self.origin == crate::RunOrigin::Scheduled {
+            return Some(format!("Skipped: today's budget of ${:.2} is reached. Raise it in Usage, or run the routine yourself.", st.cap_usd));
+        }
         let reason = format!("Today's budget of ${:.2} is reached (${:.2} spent). Continue anyway?", st.cap_usd, st.spent_usd);
         self.emit(Event::Budget { level: 100, spent_usd: st.spent_usd, cap_usd: st.cap_usd, paused: true, message: crate::budget::message(100, st.spent_usd, st.cap_usd) });
         self.emit(Event::Confirm { id: crate::budget::CONTINUE_ID, reason, seconds: 60, needs_click: true, action: "Continue".into() });

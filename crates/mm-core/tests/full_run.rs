@@ -46,14 +46,16 @@ fn answer(mut s: std::net::TcpStream, reply: &Reply) {
         buf.extend_from_slice(&tmp[..n]);
     }
     let req: Value = serde_json::from_slice(&buf[body_at..]).unwrap_or_default();
-    let (wait, calls) = reply(&req);
+    let (wait, mut calls) = reply(&req);
     std::thread::sleep(wait);
+    // ("text", "...") is plain words instead of a tool call.
+    let text = calls.iter().position(|(n, _)| *n == "text").map(|i| calls.remove(i).1);
     let calls: Vec<Value> = calls
         .into_iter()
         .enumerate()
         .map(|(i, (name, args))| json!({"index": i, "id": format!("c{i}"), "type": "function", "function": {"name": name, "arguments": args.to_string()}}))
         .collect();
-    let chunk = json!({"choices": [{"delta": {"tool_calls": calls}}]});
+    let chunk = json!({"choices": [{"delta": {"content": text, "tool_calls": calls}}]});
     let usage = json!({"choices": [], "usage": {"prompt_tokens": 100, "completion_tokens": 10}});
     let out = format!("data: {chunk}\n\ndata: {usage}\n\ndata: [DONE]\n\n");
     let _ = write!(s, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{out}", out.len());
@@ -189,4 +191,50 @@ async fn an_email_is_written_and_sent_only_after_the_countdown() {
     let log = r.rt.practice_log();
     let press = |what: &str| log.iter().position(|l| l == &format!("press {what}"));
     assert!(press("New Message").is_some() && press("Send").is_some(), "{log:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn coming_back_while_memory_is_being_tidied_is_never_busy() {
+    let r = rig(Arc::new(|req| {
+        if req["messages"][0]["content"].as_str().is_some_and(|t| t.starts_with("You tidy")) {
+            return (Duration::from_millis(800), vec![("text", json!(r#"{"merge":[],"delete":[1],"keep":[2]}"#))]);
+        }
+        (NOW, vec![("done", json!({"summary": "ok"}))])
+    }));
+    use mm_store::MemoryKind::User;
+    r.rt.store.add_memory(User, "likes tea", "agent").unwrap();
+    r.rt.store.add_memory(User, "likes coffee", "agent").unwrap();
+    let mut s = r.rt.settings();
+    s.dream = true;
+    s.learn = false;
+    r.rt.save_settings(&s).unwrap();
+    let tidy = || {
+        let (rt, emit) = (r.rt.clone(), r.emit.clone());
+        tokio::spawn(async move { rt.maybe_dream(emit, 0, 0).await.unwrap() })
+    };
+    let first = tidy();
+    r.wait(|e| matches!(e, Event::Status { text } if text.contains("Tidying"))).await;
+    // They are back: the task runs, and the tidy steps aside.
+    let out = r.rt.run_task("make my inbox look tidy again", None, r.emit.clone()).await.expect("must not be busy");
+    assert_eq!(out.status, RunStatus::Done);
+    assert!(first.await.unwrap().is_none());
+    assert_eq!(r.rt.store.list_memories(None).unwrap().len(), 2);
+    // Left alone, it does its work.
+    let log = tidy().await.unwrap().expect("tidied");
+    assert_eq!(log.deleted, 1);
+    assert_eq!(r.rt.store.list_memories(None).unwrap().len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_routine_over_budget_is_skipped_not_left_waiting() {
+    let r = rig(Arc::new(|_| (NOW, vec![("done", json!({"summary": "ok"}))])));
+    let mut s = r.rt.settings();
+    s.daily_cap_usd = 0.01;
+    r.rt.save_settings(&s).unwrap();
+    let id = r.rt.store.start_run(None, "earlier", "b", "m").unwrap();
+    r.rt.store.finish_run(id, "done", "", 1, 5.0, 0, 0).unwrap();
+    let run = r.rt.run_task_from(RunOrigin::Scheduled, "make my inbox look tidy again", None, r.emit.clone(), None);
+    let out = tokio::time::timeout(Duration::from_secs(5), run).await.expect("must not wait for a click").unwrap();
+    assert_eq!(out.status, RunStatus::Stopped);
+    assert!(out.summary.contains("budget"), "{}", out.summary);
 }
