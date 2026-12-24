@@ -917,8 +917,16 @@ impl Desktop for MacDesktop {
             std::thread::sleep(std::time::Duration::from_millis(700));
             return Ok(());
         }
+        // An app that is already open with a window only has to come forward, which is quick. One that
+        // is starting up keeps the full wait, so its window is drawn before anyone reads it.
+        let was_open = find_pid(name).is_some_and(has_window);
         mm_input::open_app(name)?;
-        std::thread::sleep(std::time::Duration::from_millis(700));
+        let full = Duration::from_millis(700);
+        if was_open {
+            wait_until(full, || opened_state(name, &Running) == Opened::Ready);
+        } else {
+            std::thread::sleep(full);
+        }
         Ok(())
     }
 
