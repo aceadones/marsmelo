@@ -221,6 +221,7 @@ async fn real_main() -> Result<()> {
                 rt2.control(mm_core::events::Control::Stop);
             });
             let out = rt.run_task_with(&task, None, emit, Some(s)).await?;
+            rt.finish_learning().await;
             if !matches!(out.status, mm_core::events::RunStatus::Done | mm_core::events::RunStatus::Answered) {
                 std::process::exit(2);
             }

@@ -15,6 +15,7 @@
 //! * [`proc`]: Windows only. Which processes and windows exist, by name and id (the Mac has
 //!   `lsappinfo` and NSWorkspace for this).
 
+pub mod only_copy;
 pub mod data_reset;
 pub mod fsperm;
 pub mod launch;
@@ -31,14 +32,40 @@ pub mod proc;
 
 /// Ask through the operating system, independently of the webview.
 pub fn native_confirm(title: &str, message: &str) -> bool {
+    native_confirm_unless(title, message, || false)
+}
+
+static CLOSE_CONFIRMS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Marsmelo is closing: take down an open question box (it counts as "no"), so it is not left on the screen
+/// with nobody to hear the answer.
+pub fn close_confirms() {
+    CLOSE_CONFIRMS.store(true, std::sync::atomic::Ordering::SeqCst);
+    // The thread that shows the box looks every 50 ms.
+    std::thread::sleep(std::time::Duration::from_millis(120));
+}
+
+/// [`native_confirm`], with a way out: when `cancelled` turns true (Stop was pressed) the box closes and the
+/// answer is no. Windows cannot take its box down; the answer given there no longer counts.
+pub fn native_confirm_unless(title: &str, message: &str, cancelled: impl Fn() -> bool) -> bool {
     // One box at a time: two questions on top of each other are easy to answer wrongly.
     static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let cancelled = || cancelled() || CLOSE_CONFIRMS.load(std::sync::atomic::Ordering::SeqCst);
+    let _one = loop {
+        if cancelled() {
+            return false;
+        }
+        match ONE.try_lock() {
+            Ok(g) => break g,
+            Err(std::sync::TryLockError::Poisoned(e)) => break e.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => std::thread::sleep(std::time::Duration::from_millis(50)),
+        }
+    };
     #[cfg(target_os = "macos")]
     {
-        std::process::Command::new("/usr/bin/osascript")
-            .args(["-e", "on run argv\n display alert (item 1 of argv) message (item 2 of argv) as warning buttons {\"Cancel\", \"Continue\"} default button \"Cancel\" cancel button \"Cancel\"\nend run", title, message])
-            .status().is_ok_and(|status| status.success())
+        let mut c = std::process::Command::new("/usr/bin/osascript");
+        c            .args(["-e", "on run argv\n display alert (item 1 of argv) message (item 2 of argv) as warning buttons {\"Cancel\", \"Continue\"} default button \"Cancel\" cancel button \"Cancel\"\nend run", title, message]);
+        wait_unless(c, cancelled)
     }
     #[cfg(windows)]
     {
@@ -46,8 +73,38 @@ pub fn native_confirm(title: &str, message: &str) -> bool {
         use windows::core::PCWSTR;
         let title: Vec<u16> = title.encode_utf16().chain([0]).collect();
         let message: Vec<u16> = message.encode_utf16().chain([0]).collect();
-        unsafe { MessageBoxW(None, PCWSTR(message.as_ptr()), PCWSTR(title.as_ptr()), MB_YESNO | MB_DEFBUTTON2 | MB_ICONWARNING) == IDYES }
+        unsafe { MessageBoxW(None, PCWSTR(message.as_ptr()), PCWSTR(title.as_ptr()), MB_YESNO | MB_DEFBUTTON2 | MB_ICONWARNING) == IDYES && !cancelled() }
     }
     #[cfg(not(any(target_os = "macos", windows)))]
     { let _ = (title, message); false }
+}
+
+/// Run a program until it ends (true: it succeeded) or until `cancelled`, which ends it.
+#[cfg(any(target_os = "macos", all(test, unix)))]
+fn wait_unless(mut c: std::process::Command, cancelled: impl Fn() -> bool) -> bool {
+    let Ok(mut child) = c.spawn() else { return false };
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return status.success() && !cancelled(),
+            Ok(None) if !cancelled() => std::thread::sleep(std::time::Duration::from_millis(50)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return false;
+            }
+        }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod confirm_tests {
+    #[test]
+    fn a_question_box_closes_when_stop_is_pressed() {
+        let sleep = |s: &str| { let mut c = std::process::Command::new("/bin/sleep"); c.arg(s); c };
+        let t = std::time::Instant::now();
+        assert!(!super::wait_unless(sleep("20"), || t.elapsed().as_millis() > 150));
+        assert!(t.elapsed().as_secs() < 3);
+        assert!(super::wait_unless(sleep("0"), || false));
+        assert!(!super::wait_unless(std::process::Command::new("/usr/bin/false"), || false));
+    }
 }

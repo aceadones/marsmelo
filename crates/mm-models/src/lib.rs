@@ -256,8 +256,8 @@ impl OpenAiCompat {
         local::explain_chat_error(&self.label, &self.base_url, &req.model, status, body, had_image)
     }
 
-    /// Send one chat request; a server that is down on this Mac gets a plain message.
-    async fn send_chat(&self, req: &ChatRequest) -> Result<reqwest::Response> {
+    /// Send one chat request; a server that cannot be reached gets a plain message.
+    async fn send_chat(&self, req: &ChatRequest) -> Result<reqwest::Response, Fail> {
         match self.post("/chat/completions").json(&self.body(req, true)).send().await {
             Ok(r) => Ok(r),
             Err(e) if self.is_local() && (e.is_connect() || e.is_timeout()) => {
@@ -266,10 +266,23 @@ impl OpenAiCompat {
                 } else {
                     local::explain_chat_error(&self.label, &self.base_url, &req.model, 0, "", false).unwrap_or_else(|| e.to_string())
                 };
-                Err(anyhow!(m))
+                Err(anyhow!(m).into())
             }
-            Err(e) => Err(anyhow::Error::new(e).context("model request")),
+            // Asking again after a full timeout would double an already long wait.
+            Err(e) if e.is_timeout() => Err(anyhow!("{} did not answer in time. Ask again, or pick a faster model in Settings.", self.label).into()),
+            Err(e) if e.is_connect() => Err(Fail::for_now(anyhow!("could not reach {}. Check the internet connection, then ask again.", self.label), None)),
+            Err(_) => Err(Fail::for_now(self.hung_up(), None)),
         }
+    }
+
+    fn hung_up(&self) -> anyhow::Error {
+        anyhow!("{} closed the connection before it had answered. Ask again.", self.label)
+    }
+
+    /// Is this answer worth asking again for in a moment? A server on this Mac says 500 for lasting problems
+    /// (a model that does not fit in memory), so there only "busy" counts.
+    fn passes_soon(&self, status: u16) -> bool {
+        matches!(status, 429 | 503) || !self.is_local() && matches!(status, 408 | 500 | 502 | 504 | 520..=524 | 529)
     }
 
     fn is_openrouter(&self) -> bool {
@@ -450,13 +463,64 @@ fn finish_call(p: &mut PartialCall) -> Option<ToolCall> {
     Some(ToolCall { id: p.id.clone(), name: p.name.clone(), arguments })
 }
 
+/// Why a request failed, and whether a second try in a moment may work.
+struct Fail {
+    error: anyhow::Error,
+    again: bool,
+    /// Seconds the server asked us to wait.
+    after: Option<u64>,
+}
+
+impl Fail {
+    fn for_now(error: anyhow::Error, after: Option<u64>) -> Self {
+        Fail { error, again: true, after }
+    }
+}
+
+impl From<anyhow::Error> for Fail {
+    fn from(error: anyhow::Error) -> Self {
+        Fail { error, again: false, after: None }
+    }
+}
+
+/// Waits before the second and the third try, in milliseconds.
+const TRY_AGAIN: [u64; 2] = if cfg!(test) { [5, 10] } else { [800, 2500] };
+/// A server that wants a longer wait than this gets no second try: the person is watching.
+const LONGEST_WAIT_SECS: u64 = 10;
+
 #[async_trait]
 impl Brain for OpenAiCompat {
     fn name(&self) -> String {
         self.label.clone()
     }
 
+    /// One rate limit, server hiccup or dropped connection must not end a task that is half done: such a
+    /// request is sent again, as long as nothing of the answer was used yet.
     async fn chat(&self, req: ChatRequest, on_event: &(dyn Fn(StreamEvent) + Send + Sync)) -> Result<ChatResponse> {
+        let used = std::sync::atomic::AtomicBool::new(false);
+        let watch = |e: StreamEvent| {
+            used.store(true, std::sync::atomic::Ordering::SeqCst);
+            on_event(e);
+        };
+        let mut waits = TRY_AGAIN.iter();
+        loop {
+            let f = match self.chat_once(req.clone(), &watch).await {
+                Ok(r) => return Ok(r),
+                Err(f) => f,
+            };
+            let too_long = f.after.is_some_and(|s| s > LONGEST_WAIT_SECS);
+            match waits.next() {
+                Some(ms) if f.again && !too_long && !used.load(std::sync::atomic::Ordering::SeqCst) => {
+                    tokio::time::sleep(Duration::from_millis((*ms).max(f.after.unwrap_or(0) * 1000))).await;
+                }
+                _ => return Err(f.error),
+            }
+        }
+    }
+}
+
+impl OpenAiCompat {
+    async fn chat_once(&self, req: ChatRequest, on_event: &(dyn Fn(StreamEvent) + Send + Sync)) -> Result<ChatResponse, Fail> {
         let started = Instant::now();
         let mut req = req;
         let mut resp = self.send_chat(&req).await?;
@@ -467,35 +531,40 @@ impl Brain for OpenAiCompat {
             let msg = error_text(&v).to_lowercase();
             if !msg.contains("reasoning") {
                 if let Some(m) = self.local_explain(&req, 400, &raw) {
-                    bail!("{m}");
+                    return Err(anyhow!(m).into());
                 }
-                bail!("{} error (400 Bad Request): {}", self.label, error_text(&v));
+                return Err(anyhow!("{} error (400 Bad Request): {}", self.label, error_text(&v)).into());
             }
             req.no_reasoning = false;
             resp = self.send_chat(&req).await?;
         }
         let status = resp.status();
         if !status.is_success() {
+            let after = resp.headers().get(reqwest::header::RETRY_AFTER).and_then(|v| v.to_str().ok()).and_then(|v| v.trim().parse().ok());
             let raw = resp.text().await.unwrap_or_default();
             if let Some(m) = self.local_explain(&req, status.as_u16(), &raw) {
-                bail!("{m}");
+                return Err(anyhow!(m).into());
             }
             let v: Value = serde_json::from_str(&raw).unwrap_or(Value::Null);
-            bail!("{} error ({status}): {}", self.label, error_text(&v));
+            let e = anyhow!("{} error ({status}): {}", self.label, error_text(&v));
+            return Err(if self.passes_soon(status.as_u16()) { Fail::for_now(e, after) } else { e.into() });
         }
         let mut out = ChatResponse { model: req.model.clone(), ..Default::default() };
         let mut calls: Vec<PartialCall> = Vec::new();
         let mut parser = sse::Parser::default();
         let mut stream = resp.bytes_stream();
         while let Some(chunk) = stream.next().await {
-            let chunk = chunk.context("stream")?;
+            let chunk = chunk.map_err(|e| if e.is_timeout() { anyhow!("{} took too long to finish its answer.", self.label).into() } else { Fail::for_now(self.hung_up(), None) })?;
             for data in parser.push(&chunk) {
                 if data == "[DONE]" {
                     continue;
                 }
                 let Ok(v) = serde_json::from_str::<Value>(&data) else { continue };
                 if let Some(e) = v.get("error") {
-                    bail!("{} error: {}", self.label, e["message"].as_str().unwrap_or("stream error"));
+                    // OpenRouter reports a provider's trouble inside the answer, with the status as the code.
+                    let code = e["code"].as_u64().and_then(|c| u16::try_from(c).ok()).unwrap_or(0);
+                    let t = anyhow!("{} error: {}", self.label, e["message"].as_str().unwrap_or("stream error"));
+                    return Err(if self.passes_soon(code) { Fail::for_now(t, None) } else { t.into() });
                 }
                 if let Some(u) = v.get("usage").filter(|u| !u.is_null()) {
                     out.usage = Usage {
@@ -551,7 +620,7 @@ impl Brain for OpenAiCompat {
         }
         out.total_ms = started.elapsed().as_millis() as u64;
         if out.text.is_empty() && out.tool_calls.is_empty() {
-            return Err(anyhow!("{} returned an empty answer", self.label));
+            return Err(Fail::for_now(anyhow!("{} returned an empty answer", self.label), None));
         }
         Ok(out)
     }
@@ -614,6 +683,71 @@ mod tests {
         };
         let e = OpenAiCompat::new(&dead, "", "Ollama").chat(local_req("qwen3-vl:8b", false), &|_| {}).await.unwrap_err();
         assert!(e.to_string().contains("Ollama is not answering at 127.0.0.1"), "{e}");
+    }
+
+    const DONE: &str = "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\ndata: [DONE]\n\n";
+
+    #[tokio::test]
+    async fn a_short_hiccup_does_not_end_the_task() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        // Busy twice, then fine.
+        let n = std::sync::Arc::new(AtomicUsize::new(0));
+        let n2 = n.clone();
+        let (base, hits) = testutil::spawn(move |_| if n2.fetch_add(1, Ordering::SeqCst) < 2 { (503, json!({"error": {"message": "busy"}}).to_string()) } else { (200, DONE.into()) }).await;
+        let r = OpenAiCompat::new(&base, "", "X").chat(local_req("m", false), &|_| {}).await.unwrap();
+        assert_eq!((r.text.as_str(), hits.lock().unwrap().len()), ("hi", 3));
+        // Busy for good: three tries, then the reason.
+        let (base, hits) = testutil::spawn(|_| (429, json!({"error": {"message": "slow down"}}).to_string())).await;
+        let e = OpenAiCompat::new(&base, "", "X").chat(local_req("m", false), &|_| {}).await.unwrap_err().to_string();
+        assert!(e.contains("slow down") && hits.lock().unwrap().len() == 3, "{e}");
+        // A wrong key stays wrong: one try.
+        let (base, hits) = testutil::spawn(|_| (401, json!({"error": {"message": "bad key"}}).to_string())).await;
+        assert!(OpenAiCompat::new(&base, "", "X").chat(local_req("m", false), &|_| {}).await.is_err());
+        assert_eq!(hits.lock().unwrap().len(), 1);
+        // Trouble after the answer began: what was used is not asked for again.
+        let half = "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\ndata: {\"error\":{\"message\":\"upstream\",\"code\":503}}\n\n";
+        let (base, hits) = testutil::spawn(move |_| (200, half.into())).await;
+        assert!(OpenAiCompat::new(&base, "", "X").chat(local_req("m", false), &|_| {}).await.is_err());
+        assert_eq!(hits.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn which_failures_are_tried_again() {
+        let cloud = OpenAiCompat::new("https://openrouter.ai/api/v1", "k", "OpenRouter");
+        let here = OpenAiCompat::new("http://127.0.0.1:11434/v1", "", "Ollama");
+        for s in [429, 500, 502, 503, 504, 529] {
+            assert!(cloud.passes_soon(s), "{s}");
+        }
+        for s in [0, 400, 401, 402, 403, 404, 501] {
+            assert!(!cloud.passes_soon(s), "{s}");
+        }
+        assert!(here.passes_soon(503) && !here.passes_soon(500));
+    }
+
+    #[tokio::test]
+    async fn a_dropped_connection_is_tried_again_and_said_plainly() {
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}/v1", l.local_addr().unwrap());
+        let n = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let n2 = n.clone();
+        tokio::spawn(async move {
+            while let Ok((mut s, _)) = l.accept().await {
+                use tokio::io::AsyncReadExt;
+                let _ = s.read(&mut [0u8; 4096]).await;
+                n2.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+        });
+        let e = OpenAiCompat::new(&base, "", "Pretend").chat(local_req("m", false), &|_| {}).await.unwrap_err().to_string();
+        assert!(e.contains("Pretend closed the connection") && !e.contains("http"), "{e}");
+        assert_eq!(n.load(std::sync::atomic::Ordering::SeqCst), 3);
+    }
+
+    #[test]
+    fn no_money_is_not_no_memory() {
+        let say = |status, body| local::explain_chat_error("X", "http://127.0.0.1:1/v1", "m", status, body, false);
+        assert_eq!(say(402, "Insufficient credits"), None);
+        assert_eq!(say(429, "insufficient_quota"), None);
+        assert!(say(500, "model loading failed due to insufficient system resources").unwrap().contains("memory"));
     }
 
     #[tokio::test]

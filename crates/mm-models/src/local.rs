@@ -760,7 +760,9 @@ pub fn explain_chat_error(label: &str, base_url: &str, model: &str, status: u16,
     if low.contains("context") && (low.contains("exceed") || low.contains("too long") || low.contains("overflow")) {
         return Some(format!("The screen and instructions are longer than {label} lets \"{model}\" read. Raise its context length to 16384 or more, then try again."));
     }
-    if low.contains("failed to load") || low.contains("insufficient") || low.contains("out of memory") {
+    // "Insufficient credits" (or balance, or quota) is about money, not memory.
+    let money = status == 402 || ["credit", "balance", "quota", "fund"].iter().any(|w| low.contains(w));
+    if low.contains("failed to load") || low.contains("out of memory") || low.contains("insufficient") && !money {
         return Some(format!("{label} could not load \"{model}\", probably not enough memory. Close other apps or pick a smaller model."));
     }
     None

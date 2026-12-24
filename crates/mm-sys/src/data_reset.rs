@@ -385,11 +385,11 @@ pub fn wipe_webview(home: &Path) -> Result<()> {
 
 /// A failed reset must be visible in a Windows GUI launch before the WebView exists.
 #[cfg(windows)]
-pub fn report_startup_error(message: &str) {
+pub fn report_startup_error(title: &str, message: &str) {
     use windows::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
     use windows::core::PCWSTR;
     let message: Vec<u16> = message.encode_utf16().chain(std::iter::once(0)).collect();
-    let title: Vec<u16> = "Reset incomplete"
+    let title: Vec<u16> = title
         .encode_utf16()
         .chain(std::iter::once(0))
         .collect();

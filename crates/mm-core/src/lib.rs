@@ -407,6 +407,8 @@ pub struct Runtime {
     env_key: Option<String>,
     /// Where the model key is saved: the Keychain, or memory for an in-memory runtime.
     secrets: Arc<dyn mm_store::SecretBackend>,
+    /// Finished tasks that are still being learned from.
+    learning: Mutex<Vec<tokio::task::JoinHandle<()>>>,
     instant: Mutex<instant::InstantState>,
     /// Every event of every run, for listeners besides the one that started it
     /// (the phone link). See `subscribe`.
@@ -484,6 +486,7 @@ impl Runtime {
             mac_desktop: Arc::new(MacDesktop::default()),
             env_key: std::env::var("OPENROUTER_API_KEY").ok().filter(|k| !k.trim().is_empty()),
             secrets,
+            learning: Mutex::default(),
             instant: Default::default(),
             events: tokio::sync::broadcast::channel(512).0,
             last_activity: Mutex::new(std::time::Instant::now()),
@@ -504,6 +507,7 @@ impl Runtime {
             mac_desktop: Arc::new(MacDesktop::default()),
             env_key: None,
             secrets: Arc::new(keyguard::MemorySecrets::default()),
+            learning: Mutex::default(),
             instant: Default::default(),
             events: tokio::sync::broadcast::channel(512).0,
             last_activity: Mutex::new(std::time::Instant::now()),
@@ -847,7 +851,7 @@ impl Runtime {
         if settings.early_start {
             agent.set_first_view(self.take_warm(&early::prefix_key(&settings, &model, &history)));
         }
-        let mut out = agent.run(task, tool_specs, system, history).await;
+        let out = agent.run(task, tool_specs, system, history).await;
 
         if out.status == RunStatus::Done {
             let recipe = agent.recipe();
@@ -859,10 +863,6 @@ impl Runtime {
                 let _ = self.store.record_skill_use(r.id, true);
             }
             self.learn_instant(task, &agent.calls());
-            if settings.learn && model != "offline-demo" {
-                let u = agent::reflect(self, &*brain, &model, task, &out.summary, &emit).await;
-                out.usage.add(&u);
-            }
         }
 
         let ms = started.elapsed().as_millis() as u64;
@@ -881,7 +881,29 @@ impl Runtime {
         }
         self.budget_check(0.0, &emit);
         emit(Event::Finished { run_id, status: out.status, summary: out.summary.clone(), steps: out.steps, cost_usd: out.usage.cost_usd, ms });
+        // Anything worth remembering? One more question to the model, asked after the task is reported done:
+        // it can take as long as any other answer, and nobody should wait for it.
+        if out.status == RunStatus::Done && settings.learn && model != "offline-demo" {
+            let (rt, task, summary) = (self.clone(), task.to_string(), out.summary.clone());
+            let h = tokio::spawn(async move {
+                let u = agent::reflect(&rt, &*brain, &model, &task, &summary, &emit).await;
+                let _ = rt.store.add_run_cost(run_id, u.cost_usd, u.input_tokens as i64, u.output_tokens as i64);
+                rt.budget_check(0.0, &emit);
+            });
+            let mut l = self.learning.lock().unwrap();
+            l.retain(|h| !h.is_finished());
+            l.push(h);
+        }
         Ok(out)
+    }
+
+    /// Wait for what finished tasks are still being learned from. For a program that ends right after its
+    /// task (the command line); the app just goes on.
+    pub async fn finish_learning(&self) {
+        let all = std::mem::take(&mut *self.learning.lock().unwrap());
+        for h in all {
+            let _ = h.await;
+        }
     }
 
     // ---------- the one ongoing conversation ----------
@@ -1040,6 +1062,58 @@ mod tests {
         assert_eq!(app.chat_history(Some(chat)).len(), 2, "the old task has an answer, so it is not done again");
         drop(app);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A pretend model on this Mac: finishes the task at once, and takes a second to say what it learned.
+    async fn model_that_learns_slowly() -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}/v1", l.local_addr().unwrap());
+        tokio::spawn(async move {
+            while let Ok((mut s, _)) = l.accept().await {
+                tokio::spawn(async move {
+                    let (mut buf, mut tmp) = (Vec::new(), [0u8; 16384]);
+                    let text = loop {
+                        let n = s.read(&mut tmp).await.unwrap_or(0);
+                        buf.extend_from_slice(&tmp[..n]);
+                        let t = String::from_utf8_lossy(&buf).to_string();
+                        let len = t.to_lowercase().lines().find_map(|l| l.strip_prefix("content-length:").and_then(|v| v.trim().parse::<usize>().ok())).unwrap_or(0);
+                        if n == 0 || t.find("\r\n\r\n").is_some_and(|p| buf.len() >= p + 4 + len) {
+                            break t;
+                        }
+                    };
+                    let (name, args) = if text.contains("You extract lasting facts") {
+                        tokio::time::sleep(std::time::Duration::from_millis(1000)).await;
+                        ("remember", r#"{\"content\":\"Likes short mails\"}"#)
+                    } else {
+                        ("done", r#"{\"summary\":\"All done\"}"#)
+                    };
+                    let body = format!("data: {{\"choices\":[{{\"delta\":{{\"tool_calls\":[{{\"index\":0,\"id\":\"a\",\"function\":{{\"name\":\"{name}\",\"arguments\":\"{args}\"}}}}]}}}}],\"usage\":{{\"prompt_tokens\":10,\"completion_tokens\":1}}}}\n\ndata: [DONE]\n\n");
+                    let _ = s.write_all(format!("HTTP/1.1 200 X\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await;
+                });
+            }
+        });
+        base
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_task_is_reported_done_before_anything_is_learned_from_it() {
+        // It used to stay "running" for one more model call, where Stop did nothing and a new request was
+        // taken for a remark about the finished task.
+        let rt = Runtime::open_in_memory().unwrap();
+        let s = Settings { practice: true, learn: true, provider: "openai-compatible".into(), base_url: model_that_learns_slowly().await, brain_model: "m".into(), ..rt.settings() };
+        rt.save_settings(&s).unwrap();
+        let t = std::time::Instant::now();
+        let out = rt.run_task("write to Sam", None, Arc::new(|_| {})).await.unwrap();
+        assert!(t.elapsed() < std::time::Duration::from_millis(900), "waited {:?}", t.elapsed());
+        assert_eq!((out.status, out.summary.as_str()), (events::RunStatus::Done, "All done"));
+        assert!(!rt.is_running());
+        let run = |rt: &Runtime| rt.store.list_runs(1).unwrap().remove(0);
+        assert_eq!((run(&rt).status.as_str(), run(&rt).tokens_in), ("done", 10));
+        rt.finish_learning().await;
+        let known: Vec<String> = rt.store.list_memories(None).unwrap().into_iter().map(|m| m.content).collect();
+        assert_eq!(known, vec!["Likes short mails"]);
+        assert_eq!(run(&rt).tokens_in, 20, "what learning cost is counted too");
     }
 
     #[test]

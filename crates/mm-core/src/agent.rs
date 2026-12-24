@@ -72,6 +72,19 @@ impl Inbox {
     pub fn stopped(&self) -> bool {
         self.stopped.load(Ordering::SeqCst)
     }
+    /// Resolves as soon as Stop is pressed (at once when it was pressed already).
+    pub(crate) async fn until_stopped(&self) {
+        loop {
+            // Listen first, look second: a Stop between the two is not missed.
+            let news = self.notify.notified();
+            tokio::pin!(news);
+            news.as_mut().enable();
+            if self.stopped() {
+                return;
+            }
+            news.await;
+        }
+    }
     /// Read and clear the stop flag (Live voice keeps one run slot for a whole call, so a Stop must wear off).
     pub(crate) fn take_stop(&self) -> bool {
         self.stopped.swap(false, Ordering::SeqCst)
@@ -735,8 +748,8 @@ impl Agent {
             let lasting = matches!(call.name.as_str(), "remember" | "watch");
             let needs_click = self.settings.always_ask || repeat || lasting || self.origin.needs_click();
             let go = if self.origin == crate::RunOrigin::Webview && self.desktop.kind() != "practice" {
-                let message = reason.clone();
-                tokio::task::spawn_blocking(move || mm_sys::native_confirm("Approve Marsmelo action?", &message)).await.unwrap_or(false) && !self.inbox.stopped()
+                let (message, inbox) = (reason.clone(), self.inbox.clone());
+                tokio::task::spawn_blocking(move || mm_sys::native_confirm_unless("Approve Marsmelo action?", &message, || inbox.stopped())).await.unwrap_or(false) && !self.inbox.stopped()
             } else {
                 self.inbox.expect(index);
                 self.emit(Event::Confirm { id: index, reason: reason.clone(), seconds: secs, needs_click, action: crate::pill::confirm_action(&reason) });
@@ -924,12 +937,12 @@ impl Agent {
             }
             "wait" => {
                 let secs = args["seconds"].as_f64().unwrap_or(1.0).clamp(0.1, 5.0);
-                tokio::time::sleep(Duration::from_secs_f64(secs)).await;
+                let _ = self.unless_stopped(tokio::time::sleep(Duration::from_secs_f64(secs))).await;
                 StepResult { stop_batch: true, ..StepResult::ok("waited") }
             }
             "find_on_screen" => {
                 let desc = s("description");
-                match crate::locate::locate(&self.rt, &*self.desktop, &desc).await {
+                match self.unless_stopped(crate::locate::locate(&self.rt, &*self.desktop, &desc)).await.unwrap_or_else(|| Err(anyhow::anyhow!("stopped"))) {
                     Ok((x, y)) => {
                         self.glide_overlay(x, y).await;
                         StepResult { stop_batch: true, ..StepResult::ok(format!("Found it at x={x:.0}, y={y:.0}. Use click_at.")) }
@@ -994,12 +1007,24 @@ impl Agent {
             }
             "delegate" => self.delegate(&s("agent"), &s("task"), &s("folder")).await?,
             name if name.starts_with("mcp_") => {
-                let (ok, text) = self.rt.connectors.call(name, args.clone()).await?;
+                let Some(r) = self.unless_stopped(self.rt.connectors.call(name, args.clone())).await else {
+                    return Ok(StepResult::fail("stopped while waiting for the connector"));
+                };
+                let (ok, text) = r?;
                 let text = tools::short(&text, 4000);
                 StepResult { ok, stop_batch: false, text, finished: None, recipe: Some(format!("Use {name}")) }
             }
             other => StepResult::fail(format!("Unknown tool {other}")),
         })
+    }
+
+    /// For a step that only waits for something: None as soon as Stop is pressed. Not for clicks and typing,
+    /// which must not be left half done.
+    async fn unless_stopped<T>(&self, f: impl Future<Output = T>) -> Option<T> {
+        tokio::select! {
+            r = f => Some(r),
+            _ = self.inbox.until_stopped() => None,
+        }
     }
 
     async fn delegate(&self, agent: &str, task: &str, folder: &str) -> Result<StepResult> {
@@ -1127,8 +1152,13 @@ impl Agent {
                 }
                 StreamEvent::Text(t) => emit(Event::Text { text: t }),
             };
+            // Stop must not wait for the model: an answer can take minutes (a model on this Mac up to 15).
+            // Only the waiting is cut short. A step that is being done is finished properly by `exec`.
             let chat = async {
-                let r = self.brain.chat(req, &on_event).await;
+                let r = tokio::select! {
+                    r = self.brain.chat(req, &on_event) => Some(r),
+                    _ = self.inbox.until_stopped() => None,
+                };
                 tx.lock().unwrap().take();
                 r
             };
@@ -1156,14 +1186,16 @@ impl Agent {
                 results
             };
             let (resp, results) = tokio::join!(chat, exec);
+            let done_now = || results.iter().filter(|(c, r)| r.ok && c.name != "set_title").count() as u32;
             let resp = match resp {
-                Ok(r) => r,
-                Err(e) => return finish(RunStatus::Failed, crate::privacy::explain(&e), steps, usage),
+                Some(Ok(r)) => r,
+                None => return finish(RunStatus::Stopped, "Stopped.".into(), steps + done_now(), usage),
+                Some(Err(e)) => return finish(RunStatus::Failed, crate::privacy::explain(&e), steps, usage),
             };
             usage.add(&resp.usage);
             self.emit(Event::BrainReply { ms: resp.total_ms, first_token_ms: resp.first_token_ms, steps: resp.tool_calls.len() });
             self.emit(Event::Usage { tokens_in: usage.input_tokens, tokens_out: usage.output_tokens, cost_usd: usage.cost_usd });
-            steps += results.iter().filter(|(c, r)| r.ok && c.name != "set_title").count() as u32;
+            steps += done_now();
             self.rt.budget_check(usage.cost_usd, &self.emit);
             said.push_str(&resp.text);
 
@@ -1455,6 +1487,56 @@ mod tests {
         inbox.expect_answer();
         inbox.push(Control::Answer { text: "ok".into() });
         assert_eq!(inbox.answer(Duration::from_secs(1)).await.as_deref(), Some("ok"));
+    }
+
+    /// Presses New Message, then thinks for ever.
+    struct NeverAnswers(std::sync::atomic::AtomicU32);
+
+    #[async_trait::async_trait]
+    impl Brain for NeverAnswers {
+        fn name(&self) -> String {
+            "never".into()
+        }
+        async fn chat(&self, _req: ChatRequest, on_event: &(dyn Fn(StreamEvent) + Send + Sync)) -> Result<mm_models::ChatResponse> {
+            if self.0.fetch_add(1, Ordering::SeqCst) > 0 {
+                std::future::pending::<()>().await;
+            }
+            let c = call("press", json!({"id": 1}));
+            on_event(StreamEvent::ToolCall(c.clone()));
+            Ok(ChatResponse { model: "n".into(), tool_calls: vec![c], ..Default::default() })
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn stop_does_not_wait_for_the_model() {
+        let rt = Runtime::open_in_memory().unwrap();
+        let brain = Arc::new(NeverAnswers(Default::default()));
+        let settings = Settings { practice: true, ..rt.settings() };
+        let inbox = Arc::new(Inbox::default());
+        let agent = Agent::new(rt, Arc::new(PracticeDesktop::default()), brain.clone(), "n".into(), settings, inbox.clone(), Arc::new(|_| {}), 1, ["press".to_string()]);
+        let run = tokio::spawn(async move { agent.run("t", vec![], "sys".into(), vec![]).await });
+        while brain.0.load(Ordering::SeqCst) < 2 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        inbox.push(Control::Stop);
+        let out = tokio::time::timeout(Duration::from_millis(500), run).await.expect("Stop waited for the model").unwrap();
+        assert_eq!((out.status, out.steps), (RunStatus::Stopped, 1), "{}", out.summary);
+        // Pressed before the wait began: also at once.
+        tokio::time::timeout(Duration::from_millis(100), inbox.until_stopped()).await.unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn stop_cuts_a_waiting_step_short() {
+        let rt = Runtime::open_in_memory().unwrap();
+        let brain = Arc::new(Scripted(Mutex::new([call("wait", json!({"seconds": 5}))].into())));
+        let settings = Settings { practice: true, ..rt.settings() };
+        let inbox = Arc::new(Inbox::default());
+        let agent = Agent::new(rt, Arc::new(PracticeDesktop::default()), brain, "n".into(), settings, inbox.clone(), Arc::new(|_| {}), 1, ["wait".to_string()]);
+        let run = tokio::spawn(async move { agent.run("t", vec![], "sys".into(), vec![]).await });
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        inbox.push(Control::Stop);
+        let out = tokio::time::timeout(Duration::from_millis(800), run).await.expect("Stop waited for the step").unwrap();
+        assert_eq!(out.status, RunStatus::Stopped);
     }
 
     /// Replays one scripted tool call per round, then `done`.

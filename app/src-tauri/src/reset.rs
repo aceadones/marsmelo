@@ -53,7 +53,7 @@ pub fn report_startup_error(error: anyhow::Error) {
     );
     eprintln!("{message}");
     #[cfg(windows)]
-    data_reset::report_startup_error(&message);
+    data_reset::report_startup_error("Reset incomplete", &message);
     #[cfg(target_os = "macos")]
     let _ = std::process::Command::new("/usr/bin/osascript")
         .args(["-e", "on run argv\n display alert \"Reset incomplete\" message (item 1 of argv) as critical\nend run", &message])
