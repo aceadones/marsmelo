@@ -1,6 +1,6 @@
 //! The macOS backend: Quartz events (CGEvent) and `open`.
 
-use crate::{MARSMELO_EVENT_TAG, mark_posted};
+use crate::{MARSMELO_EVENT_TAG, mark_own_esc, mark_posted};
 use anyhow::{Result, anyhow};
 use core_graphics::event::{
     CGEvent, CGEventFlags, CGEventTapLocation, CGEventType, CGMouseButton, EventField, ScrollEventUnit,
@@ -85,9 +85,25 @@ pub fn type_text(text: &str, chars_per_sec: Option<u32>) -> Result<()> {
     Ok(())
 }
 
+#[link(name = "CoreGraphics", kind = "framework")]
+unsafe extern "C" {
+    fn CGEventSourceKeyState(state: i32, key: u16) -> bool;
+}
+
+const ESC: u16 = 0x35;
+
+/// Is the Esc key down right now (any app in front)?
+pub(crate) fn escape_down() -> bool {
+    // 1 = kCGEventSourceStateHIDSystemState: the keyboard itself, not events posted to one app.
+    unsafe { CGEventSourceKeyState(1, ESC) }
+}
+
 /// Press a shortcut like "cmd+shift+n", "return", "esc", "cmd+space".
 pub fn key_combo(combo: &str) -> Result<()> {
     let (flags, code) = parse_combo(combo)?;
+    if code == ESC {
+        mark_own_esc();
+    }
     let down = CGEvent::new_keyboard_event(source()?, code, true).map_err(|_| anyhow!("key event"))?;
     down.set_flags(flags);
     post(down);

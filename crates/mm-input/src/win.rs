@@ -7,7 +7,7 @@
 //! Not run yet on a real PC: type-checked only. docs/WINDOWS.md lists what to try first.
 
 use crate::winkeys::{self, VK_RETURN, is_extended};
-use crate::{Button, MARSMELO_EVENT_TAG, mark_posted};
+use crate::{Button, MARSMELO_EVENT_TAG, mark_own_esc, mark_posted};
 use anyhow::{Result, anyhow, bail};
 use mm_sys::{display, proc};
 use std::thread::sleep;
@@ -15,7 +15,7 @@ use std::time::Duration;
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::ScreenToClient;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE,
+    GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE,
     MAPVK_VK_TO_VSC, MOUSE_EVENT_FLAGS, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MOVE,
     MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL, MOUSEINPUT, MapVirtualKeyW, SendInput,
 };
@@ -165,9 +165,19 @@ pub fn type_text(text: &str, chars_per_sec: Option<u32>) -> Result<()> {
     Ok(())
 }
 
+/// Is the Esc key down right now (any app in front)?
+pub(crate) fn escape_down() -> bool {
+    unsafe { GetAsyncKeyState(ESC as i32) < 0 }
+}
+
+const ESC: u16 = 0x1B;
+
 /// Press a shortcut like "cmd+shift+n" (Ctrl+Shift+N here), "return", "esc", "win+l".
 pub fn key_combo(combo: &str) -> Result<()> {
     let (mods, vk) = winkeys::parse_combo(combo)?;
+    if vk == ESC {
+        mark_own_esc();
+    }
     let held = mods.keys();
     let mut v: Vec<INPUT> = held.iter().map(|k| vk_event(*k, false)).collect();
     v.push(vk_event(vk, false));
