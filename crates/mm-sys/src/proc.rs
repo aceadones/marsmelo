@@ -144,6 +144,13 @@ pub fn name_matches(query: &str, exe: &str) -> bool {
     !q.is_empty() && (stem == q || q.replace(' ', "") == stem)
 }
 
+/// Processes with a window that carries this app name in its title.
+pub fn windows_titled(name: &str) -> Vec<u32> {
+    let mut v: Vec<u32> = top_windows().into_iter().filter(|w| crate::launch::title_is_of(&w.title, name)).map(|w| w.pid).collect();
+    v.dedup();
+    v
+}
+
 /// A running app's process id by name or exe file name. Prefers a process that has a window.
 pub fn find_pid(name: &str) -> Option<u32> {
     let wins = top_windows();
@@ -157,8 +164,7 @@ pub fn find_pid(name: &str) -> Option<u32> {
         .map(|p| p.0)
         .or_else(|| {
             // "Visual Studio Code" is a window title, not an exe name.
-            let q = name.trim().to_lowercase();
-            wins.iter().find(|w| w.title.to_lowercase().contains(&q)).map(|w| w.pid)
+            windows_titled(name).first().copied()
         })
 }
 

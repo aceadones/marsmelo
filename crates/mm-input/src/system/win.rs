@@ -97,19 +97,13 @@ pub fn running_apps() -> Vec<RunningApp> {
 }
 
 /// Process ids whose program is called `target` ("spotify", "Spotify.exe").
-/// Falls back to windows whose title holds the name ("Google Chrome" is not "chrome.exe").
+/// Falls back to windows whose title ends with the name ("Google Chrome" is not "chrome.exe").
 fn pids_named(target: &str) -> Vec<u32> {
     let by_exe: Vec<u32> = proc::processes().into_iter().filter(|(_, exe)| proc::name_matches(target, exe)).map(|(p, _)| p).collect();
     if !by_exe.is_empty() {
         return by_exe;
     }
-    let q = target.trim().to_lowercase();
-    if q.len() < 3 {
-        return vec![];
-    }
-    let mut v: Vec<u32> = proc::top_windows().into_iter().filter(|w| w.title.to_lowercase().contains(&q)).map(|w| w.pid).collect();
-    v.dedup();
-    v
+    proc::windows_titled(target)
 }
 
 /// Ask an app to close its windows, like Alt+F4 / Cmd+Q: it may still ask to save.
