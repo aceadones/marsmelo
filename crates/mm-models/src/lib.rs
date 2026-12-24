@@ -137,7 +137,8 @@ impl Message {
                     .iter()
                     .map(|c| {
                         json!({"id": c.id, "type": "function",
-                               "function": {"name": c.name, "arguments": c.arguments.to_string()}})
+                               // Arguments that did not parse are Null here; services refuse anything but an object.
+                               "function": {"name": c.name, "arguments": if c.arguments.is_object() { c.arguments.to_string() } else { "{}".into() }}})
                     })
                     .collect(),
             );
@@ -217,6 +218,8 @@ pub struct OpenAiCompat {
     api_key: String,
     http: reqwest::Client,
     pub label: String,
+    #[cfg(test)]
+    cloud_for_test: bool,
 }
 
 impl OpenAiCompat {
@@ -239,11 +242,15 @@ impl OpenAiCompat {
             .redirect(connect::same_host_redirects())
             .build()
             .expect("http client");
-        OpenAiCompat { base_url: base_url.trim_end_matches('/').to_string(), api_key: api_key.into(), http, label: label.into() }
+        OpenAiCompat { base_url: base_url.trim_end_matches('/').to_string(), api_key: api_key.into(), http, label: label.into(), #[cfg(test)] cloud_for_test: false }
     }
 
     /// The server is on this Mac (Ollama, LM Studio...).
     fn is_local(&self) -> bool {
+        #[cfg(test)]
+        if self.cloud_for_test {
+            return false;
+        }
         local::is_local_url(&self.base_url)
     }
 
@@ -254,6 +261,20 @@ impl OpenAiCompat {
         }
         let had_image = req.messages.iter().any(|m| matches!(&m.content, Some(Content::Parts(p)) if p.iter().any(|x| matches!(x, Part::ImageUrl { .. }))));
         local::explain_chat_error(&self.label, &self.base_url, &req.model, status, body, had_image)
+    }
+
+    /// What went wrong at a cloud service, and what to do about it.
+    fn plain_error(&self, status: u16, model: &str, detail: &str) -> String {
+        let who = &self.label;
+        let what = match status {
+            401 => format!("{who} did not accept your key. Check it in Settings, or paste a new one"),
+            402 => format!("{who} says you are out of credit. Add credit on its website, or pick a free model"),
+            404 => format!("{who} does not have the model \"{model}\". Pick another one in Settings"),
+            429 => format!("{who} is too busy, or you reached its limit. Wait a minute, or pick another model"),
+            500..=599 => format!("{who} had a problem on its side. Try again in a moment"),
+            _ => return format!("{who} error ({status}): {detail}"),
+        };
+        format!("{what}. ({status}: {detail})")
     }
 
     /// Send one chat request; a server that cannot be reached gets a plain message.
@@ -444,7 +465,11 @@ impl ModelInfo {
 /// Tool call being assembled from stream deltas.
 #[derive(Default)]
 struct PartialCall {
+    /// The service's number for this call, when it gives one.
+    index: Option<u64>,
+    /// The service's id, or one of ours until it sends one.
     id: String,
+    id_given: bool,
     name: String,
     args: String,
     emitted: bool,
@@ -546,16 +571,28 @@ impl OpenAiCompat {
                 return Err(anyhow!(m).into());
             }
             let v: Value = serde_json::from_str(&raw).unwrap_or(Value::Null);
-            let e = anyhow!("{} error ({status}): {}", self.label, error_text(&v));
+            if self.is_local() {
+                let e = anyhow!("{} error ({status}): {}", self.label, error_text(&v));
+                return Err(if self.passes_soon(status.as_u16()) { Fail::for_now(e, after) } else { e.into() });
+            }
+            let detail = if v.is_null() { raw.chars().take(200).collect() } else { error_text(&v) };
+            let e = anyhow!("{}", self.plain_error(status.as_u16(), &req.model, detail.trim()));
             return Err(if self.passes_soon(status.as_u16()) { Fail::for_now(e, after) } else { e.into() });
         }
         let mut out = ChatResponse { model: req.model.clone(), ..Default::default() };
         let mut calls: Vec<PartialCall> = Vec::new();
         let mut parser = sse::Parser::default();
         let mut stream = resp.bytes_stream();
-        while let Some(chunk) = stream.next().await {
-            let chunk = chunk.map_err(|e| if e.is_timeout() { anyhow!("{} took too long to finish its answer.", self.label).into() } else { Fail::for_now(self.hung_up(), None) })?;
-            for data in parser.push(&chunk) {
+        let mut open = true;
+        while open {
+            let events = match stream.next().await {
+                Some(chunk) => parser.push(&chunk.map_err(|e| if e.is_timeout() { anyhow!("{} took too long to finish its answer.", self.label).into() } else { Fail::for_now(self.hung_up(), None) })?),
+                None => {
+                    open = false;
+                    parser.finish()
+                }
+            };
+            for data in events {
                 if data == "[DONE]" {
                     continue;
                 }
@@ -586,18 +623,32 @@ impl OpenAiCompat {
                 }
                 if let Some(tcs) = delta["tool_calls"].as_array() {
                     for tc in tcs {
-                        let idx = tc["index"].as_u64().unwrap_or(calls.len() as u64) as usize;
-                        while calls.len() <= idx {
-                            // A new index means every earlier call is complete: run it now.
-                            if let Some(prev) = calls.last_mut().and_then(finish_call) {
-                                on_event(StreamEvent::ToolCall(prev.clone()));
-                                out.tool_calls.push(prev);
+                        let index = tc["index"].as_u64();
+                        let (id, named) = (tc["id"].as_str().unwrap_or_default(), tc["function"]["name"].as_str().is_some_and(|n| !n.is_empty()));
+                        // Some services give every parallel call the index 0: another id with a name
+                        // of its own is another call, not more of the same one.
+                        let known = calls.iter().rposition(|c| index.is_some() && c.index == index).filter(|&i| {
+                            let c = &calls[i];
+                            !(named && !c.name.is_empty() && !id.is_empty() && c.id_given && c.id != id)
+                        });
+                        // No number and no name: more of the call that is being written.
+                        let known = known.or_else(|| if index.is_none() && !named { calls.len().checked_sub(1).filter(|&i| id.is_empty() || calls[i].id == id) } else { None });
+                        let at = match known {
+                            Some(i) => i,
+                            None => {
+                                // A new call means every earlier one is complete: run it now.
+                                if let Some(prev) = calls.last_mut().and_then(finish_call) {
+                                    on_event(StreamEvent::ToolCall(prev.clone()));
+                                    out.tool_calls.push(prev);
+                                }
+                                calls.push(PartialCall { index, id: format!("call_{}", calls.len()), ..Default::default() });
+                                calls.len() - 1
                             }
-                            calls.push(PartialCall::default());
-                        }
-                        let p = &mut calls[idx];
-                        if let Some(id) = tc["id"].as_str() {
+                        };
+                        let p = &mut calls[at];
+                        if !id.is_empty() {
                             p.id = id.to_string();
+                            p.id_given = true;
                         }
                         if let Some(n) = tc["function"]["name"].as_str() {
                             p.name.push_str(n);
@@ -609,10 +660,7 @@ impl OpenAiCompat {
                 }
             }
         }
-        for (i, p) in calls.iter_mut().enumerate() {
-            if p.id.is_empty() {
-                p.id = format!("call_{i}");
-            }
+        for p in calls.iter_mut() {
             if let Some(c) = finish_call(p) {
                 on_event(StreamEvent::ToolCall(c.clone()));
                 out.tool_calls.push(c);
@@ -775,6 +823,94 @@ mod tests {
         assert!(err("other", false).await.contains("Ollama error (500"));
     }
 
+    fn event(tool_calls: Value) -> String {
+        format!("data: {}\n\n", json!({"choices": [{"delta": {"tool_calls": tool_calls}}]}))
+    }
+
+    /// Stream these events as one answer; what the client made of them.
+    async fn calls_from(events: Vec<String>) -> Vec<(String, String, Value)> {
+        let body = events.concat();
+        let (base, _) = testutil::spawn(move |_| (200, body.clone())).await;
+        let c = OpenAiCompat::new(&base, "k", "Some service");
+        let r = c.chat(req("m", false), &|_| {}).await.unwrap();
+        r.tool_calls.into_iter().map(|c| (c.id, c.name, c.arguments)).collect()
+    }
+
+    #[tokio::test]
+    async fn tool_calls_come_out_whole_however_a_service_numbers_them() {
+        let f = |name: &str, args: &str| json!({"name": name, "arguments": args});
+        let (press, key) = (("press".to_string(), json!({"id": 1})), ("key".to_string(), json!({"combo": "return"})));
+        let ways = [
+            // The usual way: numbered, arguments in pieces.
+            vec![
+                event(json!([{"index": 0, "id": "a", "function": f("press", "")}])),
+                event(json!([{"index": 0, "function": {"arguments": "{\"id\""}}])),
+                event(json!([{"index": 0, "function": {"arguments": ":1}"}}])),
+                event(json!([{"index": 1, "id": "b", "function": f("key", "{\"combo\":\"return\"}")}])),
+            ],
+            // Every call has the number 0.
+            vec![
+                event(json!([{"index": 0, "id": "a", "function": f("press", "{\"id\":1}")}])),
+                event(json!([{"index": 0, "id": "b", "function": f("key", "{\"combo\":\"return\"}")}])),
+            ],
+            // No numbers.
+            vec![event(json!([{"id": "a", "function": f("press", "{\"id\":1}")}, {"id": "b", "function": f("key", "{\"combo\":\"return\"}")}]))],
+            // No numbers, and the arguments in pieces.
+            vec![
+                event(json!([{"id": "a", "function": f("press", "{\"id\"")}])),
+                event(json!([{"function": {"arguments": ":1}"}}])),
+                event(json!([{"id": "b", "function": f("key", "{\"combo\":")}])),
+                event(json!([{"id": "b", "function": {"arguments": "\"return\"}"}}])),
+            ],
+            // No ids, and no blank line at the end.
+            vec![
+                event(json!([{"index": 0, "function": f("press", "{\"id\":1}")}])),
+                event(json!([{"index": 1, "function": f("key", "{\"combo\":\"return\"}")}])).trim_end().to_string(),
+            ],
+        ];
+        for (i, w) in ways.into_iter().enumerate() {
+            let got = calls_from(w).await;
+            assert_eq!(got.iter().map(|(_, n, a)| (n.clone(), a.clone())).collect::<Vec<_>>(), vec![press.clone(), key.clone()], "way {i}");
+            assert!(!got[0].0.is_empty() && !got[1].0.is_empty() && got[0].0 != got[1].0, "way {i} needs two ids: {got:?}");
+        }
+    }
+
+    #[test]
+    fn arguments_that_did_not_parse_go_back_as_an_empty_object() {
+        let m = Message::assistant(None, vec![ToolCall { id: "a".into(), name: "press".into(), arguments: Value::Null }]);
+        assert_eq!(m.to_wire()["tool_calls"][0]["function"]["arguments"], "{}");
+    }
+
+    #[tokio::test]
+    async fn one_hiccup_is_retried_and_real_errors_say_what_to_do() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        let n = std::sync::Arc::new(AtomicU32::new(0));
+        let n2 = n.clone();
+        let (base, hits) = testutil::spawn(move |_| match n2.fetch_add(1, Ordering::SeqCst) {
+            0 => (502, "<html>bad gateway</html>".into()),
+            _ => (200, "data: {\"choices\":[{\"delta\":{\"content\":\"hello\"}}]}\n\ndata: [DONE]\n\n".to_string()),
+        })
+        .await;
+        // The test server is on this machine: name it the way a cloud service would look.
+        let mut c = OpenAiCompat::new(&base, "k", "OpenRouter");
+        c.cloud_for_test = true;
+        assert_eq!(c.chat(req("m", false), &|_| {}).await.unwrap().text, "hello");
+        assert_eq!(hits.lock().unwrap().len(), 2);
+
+        for (status, want) in [(401, "did not accept your key"), (402, "out of credit"), (404, "does not have the model \"m\""), (429, "Wait a minute"), (503, "problem on its side"), (418, "error (418)")] {
+            let (base, hits) = testutil::spawn(move |_| (status, r#"{"error":{"message":"why"}}"#.into())).await;
+            let mut c = OpenAiCompat::new(&base, "k", "OpenRouter");
+            c.cloud_for_test = true;
+            let e = c.chat(req("m", false), &|_| {}).await.unwrap_err().to_string();
+            assert!(e.contains(want) && e.contains("why"), "{status}: {e}");
+            assert_eq!(hits.lock().unwrap().len(), if matches!(status, 429 | 503) { 1 + TRY_AGAIN.len() } else { 1 }, "{status}");
+        }
+        let mut c = OpenAiCompat::new("http://127.0.0.1:1", "k", "OpenRouter");
+        c.cloud_for_test = true;
+        let e = c.chat(req("m", false), &|_| {}).await.unwrap_err();
+        assert!(e.to_string().contains("Check the internet connection"), "{e:#}");
+    }
+
     #[tokio::test]
     async fn a_local_server_needs_no_key_and_streams() {
         let (base, _) = testutil::spawn(|r| {
@@ -788,7 +924,7 @@ mod tests {
 
     #[test]
     fn partial_calls() {
-        let mut p = PartialCall { id: "x".into(), name: "type_text".into(), args: "{\"text\":\"hi\"}".into(), emitted: false };
+        let mut p = PartialCall { id: "x".into(), name: "type_text".into(), args: "{\"text\":\"hi\"}".into(), ..Default::default() };
         let c = finish_call(&mut p).unwrap();
         assert_eq!(c.arguments["text"], "hi");
         assert!(finish_call(&mut p).is_none());
