@@ -2,7 +2,7 @@
 //! manage memory and schedules, and serve Marsmelo over MCP.
 
 use anyhow::{Result, bail};
-use mm_core::events::Event;
+use mm_core::events::{Control, Event};
 use mm_core::mm_store::MemoryKind;
 use mm_core::{Runtime, default_data_dir};
 use std::io::IsTerminal;
@@ -47,6 +47,27 @@ ENV:
   DEEPSEEK_API_KEY, OPENAI_API_KEY, GEMINI_API_KEY, MARSMELO_API_KEY   also read by `marsmelo connect`
   MARSMELO_DATA        data folder (default ~/Library/Application Support/Marsmelo)
 ";
+
+/// What a running task wants from the person at the terminal.
+#[derive(Clone, Copy)]
+enum Waiting {
+    /// Yes or no to this step.
+    Ok(u32),
+    /// The answer to a question.
+    Answer,
+}
+
+impl Waiting {
+    fn reply(self, line: &str) -> Option<Control> {
+        let line = line.trim();
+        match (self, line.to_lowercase().as_str()) {
+            (Waiting::Ok(id), "y" | "yes") => Some(Control::Approve { id }),
+            (Waiting::Ok(id), "n" | "no") => Some(Control::Cancel { id }),
+            (Waiting::Ok(_), _) | (Waiting::Answer, "") => None,
+            (Waiting::Answer, _) => Some(Control::Answer { text: line.into() }),
+        }
+    }
+}
 
 fn data_dir() -> std::path::PathBuf {
     std::env::var("MARSMELO_DATA").map(Into::into).unwrap_or_else(|_| default_data_dir())
@@ -101,6 +122,7 @@ fn print_event(e: &Event) {
         }
         Event::Say { text } => println!("  💬 {text}"),
         Event::Text { text } => print!("{text}"),
+        Event::AskUser { question } if std::io::stdin().is_terminal() => println!("  ❓ {question} (type your answer, then Return)"),
         Event::AskUser { question } => println!("  ❓ {question}"),
         Event::Paused { reason } => println!("  ⏸ {reason}"),
         Event::Remembered { content, .. } => println!("  📝 remembered: {content}"),
@@ -182,34 +204,29 @@ async fn real_main() -> Result<()> {
                 s.brain_model = m;
             }
             // Per-run overrides live in memory only.
-            let confirm_id = Arc::new(std::sync::Mutex::new(None::<u32>));
-            let pending = confirm_id.clone();
+            let waiting = Arc::new(std::sync::Mutex::new(None::<Waiting>));
+            let pending = waiting.clone();
             let emit: mm_core::agent::Emit = Arc::new(move |e| {
                 match &e {
-                    Event::Confirm { id, .. } => *pending.lock().unwrap() = Some(*id),
-                    Event::ConfirmResolved { .. } => *pending.lock().unwrap() = None,
+                    Event::Confirm { id, .. } => *pending.lock().unwrap() = Some(Waiting::Ok(*id)),
+                    Event::AskUser { .. } => *pending.lock().unwrap() = Some(Waiting::Answer),
+                    Event::ConfirmResolved { .. } | Event::Thinking { .. } | Event::Finished { .. } => *pending.lock().unwrap() = None,
                     _ => {}
                 }
                 print_event(&e)
             });
             if std::io::stdin().is_terminal() {
-                // y / n on a terminal answers a prompt that waits for an OK.
+                // What is typed here answers a question, and y / n a prompt that waits for an OK.
                 let rt3 = rt.clone();
-                let pending = confirm_id.clone();
+                let pending = waiting.clone();
                 std::thread::spawn(move || {
                     let mut line = String::new();
                     while std::io::stdin().read_line(&mut line).is_ok_and(|n| n > 0) {
-                        let id = *pending.lock().unwrap();
-                        if let Some(id) = id {
-                            match line.trim().to_lowercase().as_str() {
-                                "y" | "yes" => {
-                                    rt3.control(mm_core::events::Control::Approve { id });
-                                }
-                                "n" | "no" => {
-                                    rt3.control(mm_core::events::Control::Cancel { id });
-                                }
-                                _ => {}
-                            }
+                        let mut w = pending.lock().unwrap();
+                        if let Some(c) = w.and_then(|w| w.reply(&line)) {
+                            *w = None;
+                            drop(w);
+                            rt3.control(c);
                         }
                         line.clear();
                     }
@@ -818,6 +835,16 @@ mod tests {
 
     fn other(saved: &str, wanted: &str) -> KeyUse {
         KeyUse::OtherHost { saved: saved.into(), wanted: wanted.into() }
+    }
+
+    #[test]
+    fn a_question_can_be_answered_at_the_terminal() {
+        assert!(matches!(Waiting::Answer.reply(" Sam Lee\n"), Some(Control::Answer { text }) if text == "Sam Lee"));
+        // "yes" is an answer to a question, and an approval of a step.
+        assert!(matches!(Waiting::Answer.reply("yes"), Some(Control::Answer { text }) if text == "yes"));
+        assert!(matches!(Waiting::Ok(3).reply("Y\n"), Some(Control::Approve { id: 3 })));
+        assert!(matches!(Waiting::Ok(3).reply("no"), Some(Control::Cancel { id: 3 })));
+        assert!(Waiting::Ok(3).reply("maybe").is_none() && Waiting::Answer.reply("\n").is_none());
     }
 
     #[test]
