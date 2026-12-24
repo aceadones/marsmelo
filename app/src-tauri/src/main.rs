@@ -1131,25 +1131,52 @@ fn spawn_run(app: AppHandle, rt: Arc<Runtime>, slot: mm_core::Reservation, task:
 
 #[tauri::command]
 fn control(app: AppHandle, st: State<'_, AppState>, c: Control) -> bool {
-    let stop = matches!(c, Control::Stop);
-    if stop {
-        st.speaker.stop();
-        // On a Live call the whole call is the "task": Stop hangs up.
-        if st.live.active() {
-            live::end(&app);
-            return true;
-        }
+    if matches!(c, Control::Stop) {
+        return stop_everything(&app);
     }
-    if st.live.takes(&c) {
+    st.live.takes(&c) || st.rt.control(c)
+}
+
+/// Every way to say Stop does this: the button, the menu bar, the app menu, Esc Esc.
+fn stop_everything(app: &AppHandle) -> bool {
+    // Esc Esc in our own window arrives twice (from the page and from the key watcher). The second one
+    // finds the task already gone, and must not take that for "hang up the call".
+    static LAST: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+    let again = LAST.lock().unwrap().replace(std::time::Instant::now()).is_some_and(|t| t.elapsed() < Duration::from_millis(500));
+    let st = app.state::<AppState>();
+    st.speaker.stop();
+    // On a Live call the whole call is the "task": Stop hangs up.
+    if st.live.active() {
+        live::end(app);
         return true;
     }
-    let landed = st.rt.control(c);
+    let landed = st.rt.control(Control::Stop);
     // Nothing was running but a call is on: Stop ends the call.
-    if stop && !landed && st.call.active() {
-        call::end(&app, "ended");
+    if !landed && !again && st.call.active() {
+        call::end(app, "ended");
         return true;
     }
-    landed
+    landed || again
+}
+
+/// Esc Esc stops the task whichever app is in front. The key is only looked at while there is
+/// something to stop.
+fn watch_esc_esc(app: AppHandle) {
+    std::thread::spawn(move || {
+        let mut keys = mm_input::EscEsc::default();
+        loop {
+            let st = app.state::<AppState>();
+            if !(st.rt.is_running() || st.live.active()) {
+                keys = Default::default();
+                std::thread::sleep(Duration::from_millis(200));
+                continue;
+            }
+            if keys.poll() {
+                stop_everything(&app);
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    });
 }
 
 /// Esc or the talk shortcut: silence the voice at once.
@@ -1424,7 +1451,7 @@ fn app_menu(app: &AppHandle) -> tauri::Result<()> {
         }
         "am-new" => toggle_bar(app),
         "am-stop" => {
-            app.state::<AppState>().rt.control(Control::Stop);
+            stop_everything(app);
         }
         _ => {}
     });
@@ -2064,6 +2091,7 @@ fn main() {
                 });
             }
             watch_pill_hover(handle.clone());
+            watch_esc_esc(handle.clone());
             reconcile_shortcuts(&handle, &rt.settings());
 
             // Menu bar icon (the system tray on Windows).
@@ -2109,7 +2137,7 @@ fn main() {
                     "open" => show_main(app.clone()),
                     "bar" => toggle_bar(app),
                     "stop" => {
-                        app.state::<AppState>().rt.control(Control::Stop);
+                        stop_everything(app);
                     }
                     "mode-background" | "mode-visual" => {
                         let name = e.id.as_ref().trim_start_matches("mode-").to_string();

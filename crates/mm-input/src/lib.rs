@@ -72,6 +72,49 @@ pub(crate) fn mark_posted() {
     LAST_POST_MS.store(now_ms(), Ordering::Relaxed);
 }
 
+/// When Marsmelo itself last pressed Esc for a task.
+static OWN_ESC_MS: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn mark_own_esc() {
+    OWN_ESC_MS.store(now_ms(), Ordering::Relaxed);
+}
+
+/// Two presses of Esc this close together mean "stop".
+const ESC_ESC_MS: u64 = 600;
+/// An Esc seen this soon after our own is ours.
+const OWN_ESC_GRACE_MS: u64 = 150;
+
+/// Notices the person pressing Esc twice, whichever app is in front. It only reads whether that
+/// one key is down; it sees no other key and takes nothing away from the app in front.
+#[derive(Default)]
+pub struct EscEsc {
+    down: bool,
+    last: Option<u64>,
+}
+
+impl EscEsc {
+    /// Call every 15 to 25 ms while a task runs. True once per double press.
+    pub fn poll(&mut self) -> bool {
+        let now = now_ms();
+        let own = now.saturating_sub(OWN_ESC_MS.load(Ordering::Relaxed)) < OWN_ESC_GRACE_MS;
+        self.feed(now, platform::escape_down(), own)
+    }
+
+    fn feed(&mut self, now: u64, down: bool, own: bool) -> bool {
+        let pressed = down && !self.down;
+        self.down = down;
+        if !pressed || own {
+            return false;
+        }
+        if self.last.is_some_and(|l| now.saturating_sub(l) <= ESC_ESC_MS) {
+            self.last = None;
+            return true;
+        }
+        self.last = Some(now);
+        false
+    }
+}
+
 fn move_raw(x: f64, y: f64) -> Result<()> {
     platform::move_pointer(x, y)?;
     // The system keeps the pointer on a display, so a target that is partly off the screen
@@ -186,6 +229,39 @@ pub fn open_url(url: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Presses at these times (key down 60 ms each), polled every 20 ms: when does it say stop?
+    fn stops(presses: &[u64], own: &[u64]) -> Vec<u64> {
+        let mut e = EscEsc::default();
+        (0..3000).step_by(20).filter(|&t| {
+            let held = |at: &[u64]| at.iter().any(|p| (*p..*p + 60).contains(&t));
+            let ours = own.iter().any(|p| t >= *p && t - p < OWN_ESC_GRACE_MS);
+            e.feed(t, held(presses) || held(own), ours)
+        }).collect()
+    }
+
+    #[test]
+    fn esc_esc_is_two_quick_presses_by_the_person() {
+        assert_eq!(stops(&[100, 400], &[]), vec![400]);
+        assert!(stops(&[100], &[]).is_empty(), "one press closes a menu, nothing more");
+        assert!(stops(&[100, 900], &[]).is_empty(), "too far apart");
+        assert_eq!(stops(&[100, 900, 1200], &[]), vec![1200]);
+        assert_eq!(stops(&[100, 300, 500], &[]), vec![300], "a third press is a new start");
+        assert_eq!(stops(&[100, 300, 500, 700], &[]).len(), 2);
+    }
+
+    #[test]
+    fn marsmelos_own_esc_never_counts() {
+        assert!(stops(&[], &[100, 300]).is_empty());
+        assert!(stops(&[400], &[100]).is_empty(), "ours, then one of theirs");
+        assert_eq!(stops(&[400, 700], &[100]), vec![700]);
+    }
+
+    #[test]
+    fn a_held_key_is_one_press() {
+        let mut e = EscEsc::default();
+        assert!(!(0..1000).step_by(20).any(|t| e.feed(t, true, false)));
+    }
 
     #[test]
     fn a_target_off_the_screen_is_remembered_where_the_pointer_really_stops() {
