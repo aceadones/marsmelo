@@ -5,7 +5,7 @@
 const A=()=>window.MMApp;
 const T={q:'',status:'all',open:new Set(),detail:{},runs:[],qs:[],away:null,exported:{}};
 const FILTERS=[['all','All'],['done','Done'],['failed','Failed'],['stopped','Stopped'],['needs-you','Needs you']];
-const STATUS={done:['Done','ok'],answered:['Answered','ok'],stopped:['Stopped',''],failed:['Failed','bad'],gave_up:['Gave up','bad'],running:['Running','']};
+const STATUS={done:['Done','ok'],answered:['Answered','ok'],stopped:['Stopped',''],interrupted:['Interrupted','warn'],failed:['Failed','bad'],gave_up:['Gave up','bad'],running:['Running','']};
 const ORIGIN={scheduled:'Routine',phone:'Phone',telegram:'Telegram'};
 const STEP_ICON={ok:'check',failed:'x',skipped:'dash',cancelled:'slash',running:'clock'};
 

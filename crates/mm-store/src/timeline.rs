@@ -219,7 +219,7 @@ impl Store {
         match f.status.as_str() {
             "done" => wh.push("r.status IN ('done','answered')".into()),
             "failed" => wh.push("r.status IN ('failed','gave_up')".into()),
-            "stopped" => wh.push("r.status='stopped'".into()),
+            "stopped" => wh.push("r.status IN ('stopped','interrupted')".into()),
             "needs-you" => wh.push("EXISTS (SELECT 1 FROM pending_questions p WHERE p.run_id=r.id AND p.resolved_at IS NULL)".into()),
             "" | "all" => {}
             other => bail!("unknown status filter '{other}'"),
@@ -294,6 +294,7 @@ fn status_word(s: &str) -> &str {
         "done" => "Done",
         "answered" => "Answered",
         "stopped" => "Stopped",
+        "interrupted" => "Interrupted",
         "failed" => "Failed",
         "gave_up" => "Gave up",
         "running" => "Running",

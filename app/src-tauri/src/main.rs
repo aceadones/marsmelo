@@ -2282,6 +2282,7 @@ fn main() {
                     call::end(app, "quit");
                     live::end(app);
                     app.state::<AppState>().speaker.stop();
+                    app.state::<AppState>().rt.cut_off_active_run();
                 }
                 _ => {}
             }

@@ -449,10 +449,16 @@ impl Runtime {
         if use_secrets && data_dir == default_data_dir() {
             mm_sys::data_reset::enroll_legacy_default(data_dir, &mm_sys::data_reset::home()?, &data_lock)?;
         }
-        // A run older than 2 hours with no end was cut off by a crash or kill.
-        let _ = store.close_stale_runs(2 * 3600);
-        // A routine claimed by a ticker that was killed would otherwise look "running" forever.
-        let _ = store.interrupt_stale_schedules(2 * 3600);
+        // A run with no end was cut off by a crash, a kill or a restart, and a routine claimed by a ticker
+        // that was killed would otherwise look "running" forever. When nobody else has this data open that
+        // is certain; with another Marsmelo process open (the command line, an MCP client) only old ones are.
+        if data_lock.is_first() {
+            let _ = store.close_unfinished_runs();
+            let _ = store.interrupt_stale_schedules(-1);
+        } else {
+            let _ = store.close_stale_runs(2 * 3600);
+            let _ = store.interrupt_stale_schedules(2 * 3600);
+        }
         skills::seed_examples(&skills::skills_dir(data_dir));
         Ok(Arc::new(Runtime {
             store,
@@ -945,6 +951,14 @@ impl Runtime {
         self.active.lock().unwrap().as_ref().filter(|a| a.run_id != 0).map(|a| (a.run_id, a.chat_id))
     }
 
+    /// Marsmelo is quitting: a task still going ends here, so say so now instead of leaving it "running".
+    pub fn cut_off_active_run(&self) {
+        if let Some(id) = self.active_run_id() {
+            self.control(Control::Stop);
+            let _ = self.store.cut_off_run(id);
+        }
+    }
+
     /// Run any schedules that are due (one at a time, only when idle).
     pub async fn tick_schedules(self: &Arc<Self>, emit: Emit) -> Result<usize> {
         if self.is_running() {
@@ -994,6 +1008,26 @@ impl Runtime {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_task_cut_off_by_a_restart_never_stays_running() {
+        let dir = std::env::temp_dir().join(format!("mm-cutoff-{}-{}", std::process::id(), chrono::Utc::now().timestamp_micros()));
+        let status = |rt: &Runtime, id: i64| rt.store.list_runs(20).unwrap().into_iter().find(|r| r.id == id).unwrap().status;
+        let app = Runtime::open_without_keychain(&dir).unwrap();
+        let chat = app.store.create_chat("c").unwrap().id;
+        let run = app.store.start_run(Some(chat), "open Notes", "p", "m").unwrap();
+        app.store.add_message(chat, "user", "open Notes", None).unwrap();
+        // A second process (the command line) opens the same data while the app works: hands off.
+        let cli = Runtime::open_without_keychain(&dir).unwrap();
+        assert_eq!(status(&cli, run), "running");
+        // Both gone, as after a crash and restart a second later: the run is over.
+        drop((app, cli));
+        let app = Runtime::open_without_keychain(&dir).unwrap();
+        assert_eq!(status(&app, run), "interrupted");
+        assert_eq!(app.chat_history(Some(chat)).len(), 2, "the old task has an answer, so it is not done again");
+        drop(app);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn background_is_the_default_mode() {

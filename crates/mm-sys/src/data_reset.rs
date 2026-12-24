@@ -208,6 +208,12 @@ pub struct DataLock {
     root: File,
     #[cfg(unix)]
     _legacy: File,
+    first: bool,
+}
+
+impl DataLock {
+    /// True when no other Marsmelo process had this data open at the moment it was opened.
+    pub fn is_first(&self) -> bool { self.first }
 }
 
 impl std::ops::Deref for DataLock {
@@ -253,14 +259,23 @@ fn legacy_lock(data: &Path) -> Result<File> {
     Ok(file)
 }
 
+/// Whether nobody holds `file`. The exclusive lock is let go at once: turning it
+/// into a shared one in place is not defined on every system.
+fn unheld(file: &File) -> bool {
+    file.try_lock().is_ok() && file.unlock().is_ok()
+}
+
 pub fn lock_runtime(data: &Path) -> Result<DataLock> {
     let root = store_lock(data)?;
+    let mut first = unheld(&root);
     root.lock_shared()?;
     recheck_lock(data, &root)?;
     #[cfg(unix)]
-    let legacy = { let file = legacy_lock(data)?; file.lock_shared()?; file };
+    let legacy = { let file = legacy_lock(data)?; first &= unheld(&file); file.lock_shared()?; file };
+    #[cfg(not(unix))]
+    { first &= true; }
     if has_pending(data)? { bail!("Marsmelo has a pending reset. Open the desktop app to finish it."); }
-    Ok(DataLock { root, #[cfg(unix)] _legacy: legacy })
+    Ok(DataLock { root, #[cfg(unix)] _legacy: legacy, first })
 }
 
 pub fn recheck_lock(data: &Path, lock: &File) -> Result<()> {
@@ -294,7 +309,7 @@ pub fn lock_for_wipe(data: &Path) -> Result<DataLock> {
     #[cfg(unix)]
     let legacy = { let file = legacy_lock(data)?; exclusive_lock(&file)?; file };
     recheck_lock(data, &root)?;
-    Ok(DataLock { root, #[cfg(unix)] _legacy: legacy })
+    Ok(DataLock { root, #[cfg(unix)] _legacy: legacy, first: true })
 }
 
 pub struct ResetIntent {
@@ -594,6 +609,21 @@ mod tests {
         assert!(lock_for_wipe(&data).is_err());
         drop(runtime);
         assert!(lock_for_wipe(&data).is_ok());
+    }
+
+    #[test]
+    fn only_the_first_runtime_on_a_folder_says_it_is_first() {
+        let temp = tempfile::tempdir().unwrap();
+        let data = temp.path().join("profile");
+        initialize_data_dir(&data).unwrap();
+        let app = lock_runtime(&data).unwrap();
+        assert!(app.is_first());
+        let cli = lock_runtime(&data).unwrap();
+        assert!(!cli.is_first(), "the app still has the data open");
+        drop(app);
+        assert!(!lock_runtime(&data).unwrap().is_first(), "the command line still has it open");
+        drop(cli);
+        assert!(lock_runtime(&data).unwrap().is_first(), "everybody is gone");
     }
 
     #[test]

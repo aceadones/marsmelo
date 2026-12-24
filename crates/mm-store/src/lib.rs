@@ -173,6 +173,9 @@ impl Connector {
     }
 }
 
+/// What a run (and its chat) says when Marsmelo closed or crashed in the middle of it.
+pub const CUT_OFF: &str = "Marsmelo closed before this was finished. Ask again to carry on.";
+
 const MIGRATIONS: &[&str] = &[r#"
 CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE chats (
@@ -550,13 +553,58 @@ impl Store {
         )?)
     }
 
-    /// Runs left "running" by a crash are marked interrupted.
+    /// Runs started more than `older_than_secs` ago that never ended are marked interrupted.
     pub fn close_stale_runs(&self, older_than_secs: i64) -> Result<usize> {
-        let cutoff = chrono::Local::now().timestamp() - older_than_secs;
-        Ok(self.lock().execute(
-            "UPDATE runs SET status='interrupted', finished_at=started_at WHERE finished_at IS NULL AND started_at < ?1",
-            [cutoff],
-        )?)
+        self.cut_off_runs("started_at < ?1", chrono::Local::now().timestamp() - older_than_secs)
+    }
+
+    /// Every run that never ended is marked interrupted. Only right when no other
+    /// Marsmelo process can still be working on one.
+    pub fn close_unfinished_runs(&self) -> Result<usize> {
+        self.cut_off_runs("started_at <= ?1", chrono::Local::now().timestamp())
+    }
+
+    /// Marsmelo is closing while this run is still going.
+    pub fn cut_off_run(&self, id: i64) -> Result<bool> {
+        Ok(self.cut_off_runs("id = ?1", id)? > 0)
+    }
+
+    /// Close runs that were cut off: the run and its open step say so, the run ends when its
+    /// last step did, and its chat gets an answer (otherwise the next request in that chat
+    /// would find the old task still open and might do it again).
+    fn cut_off_runs(&self, which: &str, arg: i64) -> Result<usize> {
+        let mut c = self.lock();
+        let tx = c.transaction()?;
+        let runs: Vec<(i64, Option<i64>)> = tx
+            .prepare(&format!("SELECT id,chat_id FROM runs WHERE finished_at IS NULL AND {which}"))?
+            .query_map([arg], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        for (id, chat) in &runs {
+            tx.execute(
+                "UPDATE run_steps SET status='failed',detail=?2,finished_at=started_at WHERE run_id=?1 AND finished_at IS NULL",
+                params![id, "cut off: Marsmelo closed"],
+            )?;
+            tx.execute(
+                "UPDATE runs SET status='interrupted',summary=CASE WHEN summary='' THEN ?2 ELSE summary END,
+                   steps=MAX(steps,(SELECT COUNT(*) FROM run_steps WHERE run_id=?1 AND status='ok')),
+                   finished_at=MAX(started_at,COALESCE((SELECT MAX(finished_at) FROM run_steps WHERE run_id=?1),started_at))
+                 WHERE id=?1",
+                params![id, CUT_OFF],
+            )?;
+            let Some(chat) = chat else { continue };
+            let last: Option<String> = tx
+                .query_row("SELECT role FROM messages WHERE chat_id=?1 ORDER BY id DESC LIMIT 1", [chat], |r| r.get(0))
+                .optional()?;
+            if last.as_deref() == Some("user") {
+                let meta = serde_json::json!({"run_id": id, "status": "interrupted"}).to_string();
+                tx.execute(
+                    "INSERT INTO messages(chat_id,role,content,meta,created_at) VALUES(?1,'assistant',?2,?3,?4)",
+                    params![chat, CUT_OFF, meta, now_ts()],
+                )?;
+            }
+        }
+        tx.commit()?;
+        Ok(runs.len())
     }
 
     pub fn mark_schedule_ran(&self, id: i64, now: DateTime<Local>, status: &str) -> Result<()> {
@@ -789,6 +837,36 @@ mod tests {
         assert!(s.messages(a.id).unwrap().is_empty());
         assert_eq!(s.list_chats(10).unwrap().len(), 1);
         assert!(s.add_message(a.id, "user", "x", None).is_err());
+    }
+
+    #[test]
+    fn a_cut_off_run_is_closed_everywhere_and_a_finished_one_is_left_alone() {
+        let s = store();
+        let chat = s.create_chat("c").unwrap().id;
+        let done = s.start_run(Some(chat), "first", "p", "m").unwrap();
+        s.add_message(chat, "user", "first", None).unwrap();
+        s.add_message(chat, "assistant", "did it", None).unwrap();
+        s.finish_run(done, "done", "did it", 1, 0.0, 0, 0).unwrap();
+        let cut = s.start_run(Some(chat), "second", "p", "m").unwrap();
+        s.add_message(chat, "user", "second", None).unwrap();
+        s.upsert_step(cut, 0, "open_app", "Open Notes", "ok", "").unwrap();
+        s.upsert_step(cut, 1, "wait", "Wait 20s", "running", "").unwrap();
+        // Another process may still be on it: a fresh run is only closed when we know we are alone.
+        assert_eq!(s.close_stale_runs(7200).unwrap(), 0);
+        assert_eq!(s.close_unfinished_runs().unwrap(), 1);
+        assert_eq!(s.close_unfinished_runs().unwrap(), 0, "closed once");
+        let runs = s.list_runs(10).unwrap();
+        let run = runs.iter().find(|r| r.id == cut).unwrap();
+        assert_eq!((run.status.as_str(), run.summary.as_str(), run.steps), ("interrupted", CUT_OFF, 1));
+        assert!(run.finished_at.is_some());
+        assert_eq!(runs.iter().find(|r| r.id == done).unwrap().status, "done");
+        let steps = s.run_steps(cut).unwrap();
+        assert_eq!((steps[0].status.as_str(), steps[1].status.as_str()), ("ok", "failed"));
+        assert!(steps[1].finished_at.is_some() && steps[1].detail.contains("closed"));
+        // The chat has an answer, so the next request there does not find the old task still open.
+        let msgs = s.recent_messages(chat, 10).unwrap();
+        assert_eq!(msgs.len(), 4);
+        assert_eq!((msgs[3].role.as_str(), msgs[3].content.as_str()), ("assistant", CUT_OFF));
     }
 
     #[test]
