@@ -31,6 +31,24 @@ const COLORS: &[(&str, &str)] = &[
 
 const ME: &[&str] = &["pill", "island", "bar", "capsule", "bubble", "marsmelo", "marshmallow", "your", "yourself", "app's"];
 
+/// Every other word such a request may hold. One word outside these lists and it is a task that only
+/// happens to share words with one ("make a red logo for marsmelo", "tell Sam to talk to me tomorrow").
+const FILLER: &[&str] = &[
+    "a", "an", "the", "to", "of", "in", "on", "into", "my", "me", "you", "it", "its", "is", "be", "i", "i'd", "want", "like", "please", "pls", "can",
+    "could", "would", "will", "hey", "ok", "okay", "now", "again", "back", "just", "bit", "little", "more", "much", "too", "so", "bro", "man", "dude",
+    "for", "from", "this", "that", "and", "color", "colour", "make", "turn", "paint", "set", "change", "tint", "switch", "put", "use", "go", "give",
+    "default", "normal", "original", "reset", "light", "sky", "dark", "mode", "theme", "look", "appearance", "system", "auto", "automatic",
+    "app", "window", "background", "off", "don't", "dont", "do", "not", "no", "stop", "quiet", "mute", "unmute", "silent", "shut", "up", "less", "yapping",
+    "talk", "talking", "speak", "speaking", "voice", "read", "replies", "reply", "faster", "quicker", "slower", "slowly", "when", "with",
+];
+
+fn only_about_me(w: &[String]) -> bool {
+    w.iter().all(|x| {
+        let x = x.as_str();
+        x.starts_with('#') || ME.contains(&x) || FILLER.contains(&x) || COLORS.iter().any(|(n, _)| *n == x)
+    })
+}
+
 fn words(text: &str) -> Vec<String> {
     text.to_lowercase()
         .split(|c: char| !(c.is_alphanumeric() || c == '#' || c == '\''))
@@ -51,7 +69,7 @@ fn phrase(w: &[String], p: &str) -> bool {
 /// Is this a request to change Marsmelo's own look or voice? `None` means it is not about Marsmelo.
 pub fn parse(text: &str) -> Option<SelfChange> {
     let w = words(text);
-    if w.is_empty() || w.len() > 14 {
+    if w.is_empty() || w.len() > 14 || !only_about_me(&w) {
         return None;
     }
     let about_me = has(&w, ME);
@@ -176,6 +194,23 @@ mod tests {
         assert_eq!(color("reset the pill color to default").as_deref(), Some(""));
         assert_eq!(color("change the background color of this slide to red"), None, "not about Marsmelo");
         assert_eq!(color("make the text red"), None);
+    }
+
+    #[test]
+    fn a_task_that_shares_words_is_still_a_task() {
+        for t in [
+            "make a red logo for marsmelo",
+            "set the bar chart color to blue",
+            "change your email signature color to green",
+            "tell Sam to talk to me tomorrow",
+            "message Priya don't talk to him",
+            "text Ravi shut up haha",
+            "write a note about how to speak faster",
+        ] {
+            assert_eq!(parse(t), None, "{t}");
+        }
+        assert_eq!(parse("could you please speak a little slower"), Some(SelfChange::RateBy(-0.2)));
+        assert_eq!(parse("make the marsmelo app window dark mode"), Some(SelfChange::Theme("dark".into())));
     }
 
     #[test]

@@ -22,6 +22,8 @@ struct FakeApp {
     /// Never answer (the person has not looked yet).
     hold: bool,
     withdrawn: Arc<AtomicU32>,
+    /// Runs while the question is up.
+    meanwhile: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 struct Withdraw(Arc<AtomicU32>);
@@ -38,6 +40,9 @@ impl AppLink for FakeApp {
     fn confirm(&self, req: ConfirmRequest) -> BoxFuture<'_, Confirmation> {
         Box::pin(async move {
             self.asked.lock().unwrap().push(req);
+            if let Some(f) = self.meanwhile.lock().unwrap().take() {
+                f();
+            }
             if self.hold {
                 let _w = Withdraw(self.withdrawn.clone());
                 std::future::pending::<()>().await;
@@ -277,6 +282,24 @@ async fn the_send_shortcut_is_gated_like_the_button() {
     assert!(err);
     assert_eq!(v["status"], "declined");
     assert!(!c.rt.practice_log().iter().any(|l| l.contains("cmd+return")), "the shortcut never ran");
+}
+
+/// What was approved is the shortcut on the screen that was there, not on whatever is in front later.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_approved_shortcut_does_not_run_on_another_screen() {
+    let app = FakeApp::default();
+    app.answers.lock().unwrap().extend([Confirmation::Approved, Confirmation::Approved]);
+    let mut c = start(app, false).await;
+    let (rt, mut s) = (c.rt.clone(), c.rt.settings());
+    s.practice = true;
+    *c.app.meanwhile.lock().unwrap() = Some(Box::new(move || rt.desktop(&s).open_url("https://example.com").unwrap()));
+    let (err, v, _) = c.tool("marsmelo_key", json!({"combo": "cmd+return"})).await;
+    assert!(err);
+    assert_eq!(v["status"], "stale", "{v}");
+    assert!(!c.rt.practice_log().iter().any(|l| l.contains("cmd+return")));
+    // The same with nothing changing goes ahead.
+    let (err, v, _) = c.tool("marsmelo_key", json!({"combo": "cmd+return"})).await;
+    assert!(!err, "{v}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
