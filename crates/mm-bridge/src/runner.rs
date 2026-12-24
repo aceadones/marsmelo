@@ -44,6 +44,17 @@ fn nanos() -> u128 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0)
 }
 
+/// The first [`MAX_OUTPUT`] bytes. The rest is read and dropped: closing the pipe early would end the
+/// program with an error, and a long note or mail would come back as a failure.
+fn read_start(pipe: Option<impl Read>) -> Vec<u8> {
+    let mut b = Vec::new();
+    if let Some(mut s) = pipe {
+        let _ = s.by_ref().take(MAX_OUTPUT as u64).read_to_end(&mut b);
+        let _ = std::io::copy(&mut s, &mut std::io::sink());
+    }
+    b
+}
+
 fn spawn_and_wait(prog: &str, args: &[String], timeout_secs: u64, cancelled: &(dyn Fn() -> bool + Sync)) -> Result<String, BridgeError> {
     let mut child = Command::new(prog)
         .args(args)
@@ -52,22 +63,10 @@ fn spawn_and_wait(prog: &str, args: &[String], timeout_secs: u64, cancelled: &(d
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| BridgeError::new("spawn_failed", format!("cannot start {prog}: {e}")))?;
-    let mut so = child.stdout.take();
-    let mut se = child.stderr.take();
-    let out_t = std::thread::spawn(move || {
-        let mut b = Vec::new();
-        if let Some(s) = so.as_mut() {
-            let _ = s.take(MAX_OUTPUT as u64).read_to_end(&mut b);
-        }
-        b
-    });
-    let err_t = std::thread::spawn(move || {
-        let mut b = Vec::new();
-        if let Some(s) = se.as_mut() {
-            let _ = s.take(MAX_OUTPUT as u64).read_to_end(&mut b);
-        }
-        b
-    });
+    let so = child.stdout.take();
+    let se = child.stderr.take();
+    let out_t = std::thread::spawn(move || read_start(so));
+    let err_t = std::thread::spawn(move || read_start(se));
     let deadline = Instant::now() + Duration::from_secs(timeout_secs.max(1));
     let status = loop {
         match child.try_wait() {
@@ -163,6 +162,14 @@ mod tests {
         assert_eq!(classify_failure("Application isn't running. (-600)").code, "app_not_running");
         assert_eq!(classify_failure("AppleEvent timed out. (-1712)").code, "timeout");
         assert_eq!(classify_failure("syntax error").code, "script_error");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_long_answer_is_cut_not_failed() {
+        let args = ["-c".to_string(), "head -c 300000 /dev/zero | tr '\\0' x".to_string()];
+        let out = spawn_and_wait("/bin/bash", &["-o".into(), "pipefail".into(), args[0].clone(), args[1].clone()], 20, &|| false).unwrap();
+        assert_eq!(out.len(), MAX_OUTPUT);
     }
 
     /// The one smoke test that touches the real binary: read-only, changes nothing.

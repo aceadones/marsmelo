@@ -85,7 +85,8 @@ pub fn is_insecure_http(url: &str) -> bool {
 fn is_loopback(url: &str) -> bool {
     let rest = url.split("://").nth(1).unwrap_or(url);
     let host = rest.split(['/', '?']).next().unwrap_or("");
-    host.starts_with("127.0.0.1") || host.starts_with("localhost") || host.starts_with("[::1]")
+    let name = if host.starts_with('[') { host.split_inclusive(']').next().unwrap_or("") } else { host.split(':').next().unwrap_or("") };
+    matches!(name, "127.0.0.1" | "localhost" | "[::1]")
 }
 
 /// The port in a URL like http://host:8787/path, if any.
@@ -314,6 +315,7 @@ mod tests {
         assert_eq!(url_port("https://example.com"), None);
         assert!(is_loopback("http://localhost:1"));
         assert!(!is_loopback("http://192.168.1.2:1"));
+        assert!(is_loopback("http://[::1]:8787/x") && !is_loopback("http://localhost.example.com:8787"));
     }
 
     #[tokio::test(flavor = "multi_thread")]
