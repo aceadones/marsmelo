@@ -148,3 +148,17 @@ test('the small windows open without an error', opts, async () => {
     assert.deepStrictEqual(u.errors, [], page);
   }
 });
+
+test('a question answered somewhere else leaves the window and the bar', opts, async () => {
+  for (const page of ['index.html', 'bar.html']) {
+    const u = await open(page);
+    mm(u, started);
+    mm(u, { type: 'step', index: 1, label: 'Ask', status: 'running', tool: 'ask_user' });
+    mm(u, { type: 'ask_user', question: 'Which Sam?' });
+    await sleep(80);
+    assert.ok(u.$('#ask-in'), page);
+    mm(u, { type: 'step', index: 1, label: 'Ask', status: 'ok', tool: 'ask_user' });
+    await sleep(80);
+    assert.equal(u.$('#ask-in'), null, page);
+  }
+});
