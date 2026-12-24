@@ -120,6 +120,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(windows, ignore = "written with the Mac's apps, keys or folders")]
     fn record_needs_the_file_to_exist() {
         let d = tmp("rec");
         assert!(untrash_record(d.join("nope.txt").to_str().unwrap()).is_none());
@@ -132,6 +133,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(windows, ignore = "written with the Mac's apps, keys or folders")]
     fn put_back_moves_the_file_home() {
         let d = tmp("back");
         let (home, trash) = (d.join("home"), d.join("trash"));
@@ -147,6 +149,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(windows, ignore = "written with the Mac's apps, keys or folders")]
     fn put_back_refuses_unsafe_cases() {
         let d = tmp("refuse");
         let (home, trash) = (d.join("home"), d.join("trash"));

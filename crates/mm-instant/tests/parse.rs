@@ -53,6 +53,7 @@ fn labels_and_replies() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "written with the Mac's apps, keys or folders")]
 fn quit_and_hide() {
     let q = p("quit spotify").unwrap();
     assert!(matches!(q.actions.as_slice(), [Action::QuitApp { name, .. }] if name == "Spotify"));
@@ -94,6 +95,7 @@ fn compound_with_browser() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "written with the Mac's apps, keys or folders")]
 fn windows() {
     assert_eq!(key("minimize"), "cmd+m");
     assert_eq!(key("minimise the window"), "cmd+m");
@@ -112,6 +114,7 @@ fn windows() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "written with the Mac's apps, keys or folders")]
 fn tabs_and_browser() {
     assert_eq!(key("new tab"), "cmd+t");
     assert_eq!(key("open a new tab please"), "cmd+t");
@@ -146,6 +149,7 @@ fn search() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "written with the Mac's apps, keys or folders")]
 fn page() {
     assert_eq!(acts("scroll down"), [Action::Scroll { dx: 0, dy: -400 }]);
     assert_eq!(acts("scroll up"), [Action::Scroll { dx: 0, dy: 400 }]);
@@ -179,6 +183,7 @@ fn again_and_more() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "written with the Mac's apps, keys or folders")]
 fn editing() {
     assert_eq!(key("copy"), "cmd+c");
     assert_eq!(key("paste"), "cmd+v");
@@ -209,6 +214,7 @@ fn type_and_press() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "written with the Mac's apps, keys or folders")]
 fn media_and_system() {
     assert_eq!(acts("play"), [Action::Media { key: Media::PlayPause }]);
     assert_eq!(acts("pause the music"), [Action::Media { key: Media::PlayPause }]);
@@ -236,6 +242,7 @@ fn media_and_system() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "written with the Mac's apps, keys or folders")]
 fn typos_still_match() {
     assert_eq!(key("minimze"), "cmd+m");
     assert_eq!(key("full screan"), "ctrl+cmd+f");
@@ -325,6 +332,7 @@ fn half_understood_requests_go_to_the_model() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "written with the Mac's apps, keys or folders")]
 fn open_downloads_uses_the_finder_shortcut_for_downloads() {
     // Shift-Command-L is the Library.
     assert!(matches!(&acts("open downloads")[1], Action::Key { combo } if combo == "cmd+alt+l"));

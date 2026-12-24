@@ -461,6 +461,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(windows, ignore = "written with the Mac's apps, keys or folders")]
     fn bridge_risk_and_labels() {
         let send = json!({"app": "mail", "action": "send", "args": {}});
         assert!(risk("bridge", &send, None).unwrap().starts_with("This will send"));

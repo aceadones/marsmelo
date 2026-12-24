@@ -1972,6 +1972,16 @@ fn main() {
     // A crash message never carries a key.
     mm_sys::redact::install_panic_hook();
     let data = std::env::var("MARSMELO_DATA").map(Into::into).unwrap_or_else(|_| default_data_dir());
+    // Windows: opening Marsmelo again shows the one that is running (the Mac does this itself).
+    #[cfg(windows)]
+    let running = if std::env::var_os("MARSMELO_DATA").is_some() || std::env::args_os().any(|a| a == "--reset-successor") {
+        None
+    } else {
+        match mm_sys::single::claim() {
+            Some(r) => Some(r),
+            None => return,
+        }
+    };
     if let Err(e) = reset::before_store(&data) {
         reset::report_startup_error(e);
         return;
@@ -2026,6 +2036,16 @@ fn main() {
         .setup(move |app| {
             let handle = app.handle().clone();
             build_windows(&handle)?;
+            #[cfg(windows)]
+            if let Some(running) = running {
+                let h = handle.clone();
+                std::thread::spawn(move || {
+                    while running.wait() {
+                        let app = h.clone();
+                        let _ = h.run_on_main_thread(move || show_main(app));
+                    }
+                });
+            }
             watch_pill_hover(handle.clone());
             watch_esc_esc(handle.clone());
             reconcile_shortcuts(&handle, &rt.settings());

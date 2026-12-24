@@ -1792,6 +1792,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    #[cfg_attr(windows, ignore = "written with the Mac's apps, keys or folders")]
     async fn one_yes_covers_one_action_not_the_rest_of_the_run() {
         let calls = vec![call("open_app", json!({"name": "Terminal"})), call("type_text", json!({"text": "ls\n"})), call("type_text", json!({"text": "pwd\n"})), call("key", json!({"combo": "return"}))];
         let (evs, _rt, desk) = run_answering(calls, &["open_app", "type_text", "key", "done"], crate::RunOrigin::Local, |_| {}, reply_to_asks(true, true)).await;
@@ -1823,6 +1824,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    #[cfg_attr(windows, ignore = "written with the Mac's apps, keys or folders")]
     async fn a_scheduled_routine_never_goes_ahead_on_a_countdown() {
         // Away mode is off, and the routine hits Send and a Terminal rule: both are skipped and saved as questions.
         let calls = vec![call("bridge", json!({"app": "mail", "action": "send", "args": {}})), call("open_app", json!({"name": "Terminal"}))];

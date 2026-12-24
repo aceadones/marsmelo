@@ -15,6 +15,7 @@
 //! * [`com`]: Windows only. Per-thread COM start-up.
 //! * [`proc`]: Windows only. Which processes and windows exist, by name and id (the Mac has
 //!   `lsappinfo` and NSWorkspace for this).
+//! * [`single`]: Windows only. Opening Marsmelo twice shows the copy that is running.
 
 pub mod data_reset;
 pub mod fsperm;
@@ -30,6 +31,8 @@ pub mod com;
 pub mod display;
 #[cfg(windows)]
 pub mod proc;
+#[cfg(windows)]
+pub mod single;
 
 /// Ask through the operating system, independently of the webview.
 pub fn native_confirm(title: &str, message: &str) -> bool {
