@@ -101,6 +101,11 @@ pub fn mouse_location() -> Result<(f64, f64)> {
     Ok((display::to_pt(p.x as f64), display::to_pt(p.y as f64)))
 }
 
+/// Not looked up here: the position is remembered as asked.
+pub(crate) fn displays() -> Vec<(f64, f64, f64, f64)> {
+    vec![]
+}
+
 pub(crate) fn move_pointer(x: f64, y: f64) -> Result<()> {
     let (ax, ay) = absolute(x, y);
     send(&[mouse(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK, ax, ay, 0)])

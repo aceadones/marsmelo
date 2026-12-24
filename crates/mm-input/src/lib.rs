@@ -74,8 +74,22 @@ pub(crate) fn mark_posted() {
 
 fn move_raw(x: f64, y: f64) -> Result<()> {
     platform::move_pointer(x, y)?;
-    *LAST_SET_POS.lock().unwrap() = Some((x, y));
+    // The system keeps the pointer on a display, so a target that is partly off the screen
+    // ends up at the edge. Remember that spot, or the person seems to have moved the mouse.
+    *LAST_SET_POS.lock().unwrap() = Some(nearest_on(&platform::displays(), x, y));
     Ok(())
+}
+
+/// The point of these displays (x, y, width, height) closest to (x, y); the point itself when none are known.
+fn nearest_on(displays: &[(f64, f64, f64, f64)], x: f64, y: f64) -> (f64, f64) {
+    displays
+        .iter()
+        .map(|&(dx, dy, w, h)| (x.clamp(dx, dx + (w - 1.0).max(0.0)), y.clamp(dy, dy + (h - 1.0).max(0.0))))
+        .min_by(|a, b| {
+            let far = |p: &(f64, f64)| (p.0 - x).powi(2) + (p.1 - y).powi(2);
+            far(a).total_cmp(&far(b))
+        })
+        .unwrap_or((x, y))
 }
 
 /// Ease-in-out glide from the current spot to (x, y). `on_step` gets each
@@ -172,6 +186,16 @@ pub fn open_url(url: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_target_off_the_screen_is_remembered_where_the_pointer_really_stops() {
+        let two = [(0.0, 0.0, 1512.0, 982.0), (1512.0, -200.0, 1920.0, 1080.0)];
+        assert_eq!(nearest_on(&two, 700.0, 500.0), (700.0, 500.0));
+        assert_eq!(nearest_on(&two, 700.0, 1100.0), (700.0, 981.0), "below the main display");
+        assert_eq!(nearest_on(&two, 4000.0, 100.0), (3431.0, 100.0), "right of the second one");
+        assert_eq!(nearest_on(&two, 1600.0, -100.0), (1600.0, -100.0), "on the second one");
+        assert_eq!(nearest_on(&[], 9000.0, 9000.0), (9000.0, 9000.0), "displays unknown: as asked");
+    }
 
     #[test]
     fn glide_durations() {

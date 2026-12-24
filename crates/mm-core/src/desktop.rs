@@ -988,6 +988,8 @@ pub struct PracticeDesktop {
     pub inspectable: AtomicBool,
     /// Elements have no press action (like many web and list items on a real Mac): only a click works.
     pub no_press_action: AtomicBool,
+    /// The person keeps moving the mouse, so every step finds it moved.
+    pub restless: AtomicBool,
 }
 
 impl PracticeDesktop {
@@ -1034,6 +1036,7 @@ impl Default for PracticeDesktop {
             bridge_draft: Mutex::new(None),
             inspectable: AtomicBool::new(false),
             no_press_action: AtomicBool::new(false),
+            restless: AtomicBool::new(false),
         }
     }
 }
@@ -1279,7 +1282,7 @@ impl Desktop for PracticeDesktop {
     }
 
     fn user_moved(&self) -> bool {
-        false
+        self.restless.load(Ordering::Relaxed)
     }
 
     fn reset_takeover(&self) {}

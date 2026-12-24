@@ -184,6 +184,8 @@ pub struct Agent {
     profile: mm_models::local::Profile,
     /// Live voice: the screen list the model last saw, so element ids in its calls resolve against it.
     live_view: Mutex<Option<View>>,
+    /// A step of this round was skipped because the person was using the mouse.
+    paused_round: AtomicBool,
 }
 
 /// Replace every full screen list in the history with a short note.
@@ -200,6 +202,34 @@ fn omit_old_screens(messages: &mut [Message]) {
 }
 
 /// Does a tool change what is on screen (so the model needs the new list after it)?
+/// What a step needs from the mouse and the keyboard, and so what it does when the person was just using them.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Hands {
+    /// Nothing (waiting, talking, drawing, a script): it never pauses.
+    None,
+    /// It finds its own target when it runs (an app, a page, a button by name): it waits, then goes ahead.
+    Finds,
+    /// It uses an element from the last screen: it waits, then goes ahead if that element is still there.
+    Element,
+    /// It acts on whatever is in focus or under the pointer, which the person may have changed: skipped.
+    Focus,
+}
+
+fn hands_needed(tool: &str, id: Option<u32>) -> Hands {
+    match tool {
+        "open_app" | "open_url" => Hands::Finds,
+        "press" if id.is_none() => Hands::Finds,
+        "press" | "set_text" | "click" => Hands::Element,
+        "click_at" | "type_text" | "key" | "scroll" => Hands::Focus,
+        _ => Hands::None,
+    }
+}
+
+/// How long the mouse must rest before a paused run goes on.
+const STILL: Duration = Duration::from_millis(if cfg!(test) { 60 } else { 1500 });
+/// Rounds lost to a pause that do not count against the round limit.
+const FREE_ROUNDS: u32 = 20;
+
 fn changes_screen(tool: &str) -> bool {
     !matches!(tool, "say" | "remember" | "watch" | "set_title" | "set_mode_intent" | "clear_drawings" | "look") && !draw::is_draw_tool(tool)
 }
@@ -269,6 +299,7 @@ impl Agent {
             first_view: Mutex::new(None),
             profile,
             live_view: Mutex::new(None),
+            paused_round: AtomicBool::new(false),
         }
     }
 
@@ -391,7 +422,7 @@ impl Agent {
                 still_since = Instant::now();
                 last = now;
             }
-            if still_since.elapsed() >= Duration::from_millis(1500) {
+            if still_since.elapsed() >= STILL {
                 break;
             }
         }
@@ -491,7 +522,7 @@ impl Agent {
         }
         // Drawing tools name their element with `target`; look it up the same way.
         let id = id.or_else(|| draw::is_draw_tool(&call.name).then(|| draw::parse_target(args).ok()).flatten());
-        let node = id.and_then(|i| view.node(i)).cloned();
+        let mut node = id.and_then(|i| view.node(i)).cloned();
         let mut label = node.as_ref().and_then(|n| n.label.clone());
         // press by name: the name is what the safety checks and the step list see.
         if label.is_none() && call.name == "press" {
@@ -550,12 +581,6 @@ impl Agent {
             self.emit(step(StepStatus::Failed, Some("not on screen".into())));
             return StepResult::fail(format!("Element [{}] is not on the current screen. Look at the new screen list.", i));
         }
-        if self.settings.takeover && self.settings.mode == Mode::Visual && self.desktop.user_moved() {
-            self.emit(step(StepStatus::Skipped, Some("paused".into())));
-            self.wait_for_still().await;
-            return StepResult::fail("The person moved the mouse, so this step was skipped. Check the new screen before continuing.");
-        }
-
         // Show mode: the click or the typing becomes a circle and a bubble; nothing is done.
         if self.show_mode() && draw::show_converts(&call.name) {
             self.emit(step(StepStatus::Running, None));
@@ -566,6 +591,34 @@ impl Agent {
             tokio::time::sleep(Duration::from_millis(250)).await;
             return StepResult::ok("Shown on screen only (Show mode): nothing was clicked or typed. Continue with the next thing to point at, or call done.");
         }
+        // The person is using the mouse: wait until they stop. What happens then depends on the step.
+        let mut fresh: Option<View> = None;
+        let hands = hands_needed(&call.name, id);
+        if hands != Hands::None && self.settings.takeover && self.settings.mode == Mode::Visual && self.desktop.user_moved() {
+            self.wait_for_still().await;
+            if self.inbox.stopped() {
+                self.emit(step(StepStatus::Cancelled, None));
+                return StepResult::fail("stopped");
+            }
+            let still_there = match (hands, &node) {
+                (Hands::Finds, _) => true,
+                (Hands::Element, Some(old)) => {
+                    fresh = self.look().await.ok().filter(|now| now.app == view.app);
+                    let now = fresh.as_ref().and_then(|v| v.node(old.id)).filter(|n| n.role == old.role && n.label == old.label).cloned();
+                    let found = now.is_some();
+                    node = now;
+                    found
+                }
+                _ => false,
+            };
+            if !still_there {
+                self.paused_round.store(true, Ordering::Relaxed);
+                self.emit(step(StepStatus::Skipped, Some("paused".into())));
+                return StepResult::fail("The person moved the mouse, so this step was skipped. Check the new screen before continuing.");
+            }
+        }
+        let view = fresh.as_ref().unwrap_or(view);
+
         // The one gate: app and website rules, password fields, permission dialogs, Local only.
         let mut gate_ask: Option<(String, String, bool)> = None;
         if call.name == "delegate" && self.settings.local_only {
@@ -1037,6 +1090,7 @@ impl Agent {
         let mut said = String::new();
 
         let mut round = 0u32;
+        let mut free = FREE_ROUNDS;
         loop {
             round += 1;
             // A running `repeat` loop may use more rounds than the usual limit (it has its own caps).
@@ -1126,6 +1180,12 @@ impl Agent {
             }
             if self.inbox.stopped() {
                 return finish(RunStatus::Stopped, "Stopped.".into(), steps, usage);
+            }
+
+            // A round lost because the person was using the mouse is not the model's fault.
+            if self.paused_round.swap(false, Ordering::Relaxed) && free > 0 {
+                free -= 1;
+                round -= 1;
             }
 
             messages.push(Message::assistant(
@@ -1323,6 +1383,59 @@ mod tests {
         .await;
         assert!(stuck.unwrap_err().to_string().contains("did not respond"));
         assert_eq!(blocking_for(Duration::from_secs(5), || Ok(7)).await.unwrap(), 7);
+    }
+
+    /// The person keeps nudging the mouse before every step (Visual mode, takeover on).
+    async fn run_with_a_restless_mouse(calls: Vec<ToolCall>, max_rounds: u32) -> (Outcome, Vec<Event>, Arc<PracticeDesktop>) {
+        let rt = Runtime::open_in_memory().unwrap();
+        let desktop = Arc::new(PracticeDesktop::default());
+        desktop.restless.store(true, Ordering::Relaxed);
+        let events = Arc::new(Mutex::new(vec![]));
+        let ev = events.clone();
+        let mut settings = rt.settings();
+        (settings.practice, settings.takeover, settings.mode) = (true, true, Mode::Visual);
+        settings.mouse_speed = "instant".into();
+        settings.max_rounds = max_rounds;
+        let tools: Vec<String> = calls.iter().map(|c| c.name.clone()).chain(["done".to_string()]).collect();
+        let agent = Agent::new(rt, desktop.clone(), Arc::new(Scripted(Mutex::new(calls.into()))), "s".into(), settings, Arc::new(Inbox::default()), Arc::new(move |e| ev.lock().unwrap().push(e)), 1, tools);
+        let out = agent.run("t", vec![], "sys".into(), vec![]).await;
+        let evs = events.lock().unwrap().clone();
+        (out, evs, desktop)
+    }
+
+    fn count(evs: &[Event], tool: &str, want: StepStatus) -> usize {
+        evs.iter().filter(|e| matches!(e, Event::Step { tool: t, status, .. } if t == tool && *status == want)).count()
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_moving_mouse_only_skips_steps_that_depend_on_where_the_person_left_things() {
+        // Waiting does not use the mouse: no pause at all.
+        let (_, evs, _) = run_with_a_restless_mouse(vec![call("wait", json!({"seconds": 0.1}))], 12).await;
+        assert_eq!((count(&evs, "wait", StepStatus::Ok), count(&evs, "wait", StepStatus::Skipped)), (1, 0));
+        assert!(!evs.iter().any(|e| matches!(e, Event::Paused { .. })));
+        // Opening an app and pressing by name wait for the mouse to rest, then go ahead.
+        let (out, evs, _) = run_with_a_restless_mouse(vec![call("open_app", json!({"name": "Notes"})), call("open_app", json!({"name": "Mail"})), call("press", json!({"name": "New Message"}))], 12).await;
+        assert_eq!((count(&evs, "open_app", StepStatus::Ok), count(&evs, "press", StepStatus::Ok)), (2, 1), "{evs:?}");
+        assert!(evs.iter().any(|e| matches!(e, Event::Paused { .. })) && evs.iter().any(|e| matches!(e, Event::Resumed)));
+        assert_eq!((out.status, out.steps), (RunStatus::Done, 4));
+        // An element from the last screen that is still there is used too.
+        let id = PracticeDesktop::default().snapshot().unwrap().nodes.iter().find(|n| n.label.as_deref() == Some("New Message")).unwrap().id;
+        let (_, evs, _) = run_with_a_restless_mouse(vec![call("press", json!({"id": id}))], 12).await;
+        assert_eq!(count(&evs, "press", StepStatus::Ok), 1, "{evs:?}");
+        // Typing goes wherever the focus is now, so it is skipped and the model looks again.
+        let (_, evs, d) = run_with_a_restless_mouse(vec![call("type_text", json!({"text": "hello"}))], 12).await;
+        assert_eq!((count(&evs, "type_text", StepStatus::Ok), count(&evs, "type_text", StepStatus::Skipped)), (0, 1));
+        assert!(!d.log.lock().unwrap().iter().any(|l| l.contains("hello")));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn rounds_lost_to_the_moving_mouse_do_not_end_the_task() {
+        let typing = |n: usize| (0..n).map(|_| call("type_text", json!({"text": "x"}))).collect::<Vec<_>>();
+        let (out, _, _) = run_with_a_restless_mouse(typing(5), 3).await;
+        assert_eq!(out.status, RunStatus::Done, "{}", out.summary);
+        // It still ends: only so many are free.
+        let (out, _, _) = run_with_a_restless_mouse(typing(60), 3).await;
+        assert_eq!(out.status, RunStatus::GaveUp);
     }
 
     #[tokio::test]

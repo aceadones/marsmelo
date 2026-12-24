@@ -31,6 +31,13 @@ pub fn mouse_location() -> Result<(f64, f64)> {
     Ok((p.x, p.y))
 }
 
+/// Every display as (x, y, width, height), in the same points the pointer uses.
+pub(crate) fn displays() -> Vec<(f64, f64, f64, f64)> {
+    use core_graphics::display::CGDisplay;
+    let ids = CGDisplay::active_displays().unwrap_or_default();
+    ids.into_iter().map(|id| CGDisplay::new(id).bounds()).map(|r| (r.origin.x, r.origin.y, r.size.width, r.size.height)).collect()
+}
+
 pub(crate) fn move_pointer(x: f64, y: f64) -> Result<()> {
     let e = CGEvent::new_mouse_event(source()?, CGEventType::MouseMoved, CGPoint::new(x, y), CGMouseButton::Left)
         .map_err(|_| anyhow!("mouse event"))?;
