@@ -85,7 +85,7 @@ function updateFoot(){
 }
 async function refreshState(){
   const s=await inv('app_state');if(s===ERR)return;
-  S.st=s;if(!savePending)S.settings=s.settings;applyTheme();updateFoot();
+  S.st=s;if(!savePending&&!saving)S.settings=s.settings;applyTheme();updateFoot();
   if(s.running&&!S.R)S.R=newR({run_id:0,chat_id:S.chatId,task:'',brain:s.settings.brain_model,desktop:'mac'});
 }
 
@@ -176,15 +176,18 @@ function autogrow(){const t=$('#cin');if(!t)return;t.style.height='auto';t.style
 function updateSend(){
   const b=$('#send'),t=$('#cin');if(!b||!t)return;
   const has=t.value.trim().length>0,run=running();
-  t.placeholder=run?'Steer the task… (Enter to send)':(S.chatId!=null?'Reply or give a new task…':'Describe a task…');
+  t.placeholder=run?(S.R.askEl?'Type your answer… (Enter to send)':'Steer the task… (Enter to send)'):(S.chatId!=null?'Reply or give a new task…':'Describe a task…');
   if(run&&!has){b.className='send stop';b.dataset.act='stop';b.innerHTML=ic('stop');b.title='Stop';b.disabled=false;}
   else{b.className='send';b.dataset.act='send';b.innerHTML=ic('up');b.title=run?'Steer':'Send';b.disabled=!has;}
 }
 async function doSend(){
   const t=$('#cin');if(!t)return;const text=t.value.trim();if(!text)return;
   if(running()){
-    const r=await inv('control',{c:{type:'steer',text}});
-    if(r!==ERR){S.R.lines.push({k:'steer',text});paintRun();}
+    // While Marsmelo is asking something, what you type here is the answer. A plain "stop" stops.
+    const asked=S.R.askEl,stop=/^(stop|cancel|stop it|abort)[.!]*$/i.test(text);
+    const r=await inv('control',{c:stop?{type:'stop'}:{type:asked?'answer':'steer',text}});
+    if(r===ERR)return;
+    if(S.R&&!stop){if(asked){asked.remove();S.R.askEl=null;}S.R.lines.push({k:'steer',text});paintRun();}
     t.value='';autogrow();updateSend();return;
   }
   if(S.pending)return; // a start is already in flight (double click)
@@ -308,7 +311,7 @@ function showConfirm(p){
 function showAsk(p){
   const R=S.R;const d=document.createElement('div');d.className='ask';
   d.innerHTML=`<div class="q">${esc(p.question)}</div><div class="row2"><input class="input" id="ask-in" placeholder="Your answer…" autocomplete="off"><button class="btn sm primary" data-act="answer">Send</button></div>`;
-  R.askEl=d;blockAdd(d);setTimeout(()=>{const i=$('#ask-in');i&&i.focus();},50);
+  R.askEl=d;blockAdd(d);updateSend();setTimeout(()=>{const i=$('#ask-in');i&&i.focus();},50);
 }
 const tclip=t=>String(t).length>70?String(t).slice(0,70)+'…':t;
 async function undoMemory(mid){
@@ -394,7 +397,8 @@ async function onFinished(p){
     if(!last||last.role!=='assistant'||last.tmp)S.msgs.push({id:'tmp-a',role:'assistant',content:p.summary||({stopped:'Stopped.',failed:'The task failed.',gave_up:'I could not finish this.'}[p.status]||'Done.'),meta:{status:p.status,steps:p.steps,cost_usd:p.cost_usd,ms:p.ms},created_at:Date.now()/1000});
     else if(last&&!last.meta)last.meta={status:p.status,steps:p.steps,cost_usd:p.cost_usd,ms:p.ms};
   }
-  S.R=null;
+  // A waiting request may have started while the messages were loading: that one is not finished.
+  if(S.R===R)S.R=null;
   if(S.page==='home'&&S.chatId===cid){renderThread(true);updateSend();const ci=$('#cin');ci&&ci.focus();}
   loadChats().then(()=>setTitle());updateFoot();
   refreshState();
@@ -563,7 +567,7 @@ async function pSettings(){
     ${row('Provider','Where Marsmelo’s thinking comes from.',seg('provider',[['openrouter','OpenRouter'],['openai-compatible','Custom API'],['demo','Offline demo']],s.provider))}
     ${s.provider!=='demo'?row('API key',st.key_notice?esc(st.key_notice):st.has_key?'A key is saved in your Keychain.':'Paste a key to get started.',`<div style="display:flex;gap:8px;align-items:center"><input class="input" id="keyin" type="password" placeholder="${st.has_key?'••••••••••••':'sk-or-…'}" style="width:200px" autocomplete="off"><button class="btn sm primary" data-act="key-save">Save</button>${st.has_key?'<button class="btn sm" data-act="key-remove">Remove</button><button class="btn sm" data-act="key-test">Test</button>':''}</div>`)+`<div class="row" id="key-res" hidden></div>`:''}
     ${s.provider==='openai-compatible'?row('Base URL','Any OpenAI-compatible endpoint.',`<input class="input mono" data-s="base_url" value="${esc(s.base_url)}" style="width:260px">`):''}
-    ${s.provider!=='demo'?row('Brain model','The main model that decides what to do.',`<div style="display:flex;gap:8px"><input class="input mono" data-s="brain_model" id="brain" value="${esc(s.brain_model)}" style="width:240px"><button class="btn sm" data-act="browse-models">${ic('search')}Browse</button></div>`):''}
+    ${s.provider!=='demo'?row('Brain model','The main model that decides what to do.',`<div style="display:flex;gap:8px"><input class="input mono" data-s="brain_model" id="brain" value="${esc(s.brain_model)}" style="width:240px">${s.provider==='openrouter'?`<button class="btn sm" data-act="browse-models">${ic('search')}Browse</button>`:''}</div>`):''}
     ${row('Fast mode','Prefer speed over depth: fewer checks, quicker replies.',sw('fast_mode',s.fast_mode))}
     ${s.provider!=='demo'?`<details class="row col" style="padding:0"><summary style="padding:13px 18px;cursor:pointer;color:var(--text-2);list-style:none;display:flex;gap:8px;align-items:center">${ic('chev')}More models (optional)</summary><div style="padding:0 18px 16px;display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px">${[['checker_model','Checker'],['grounder_model','Grounder'],['locator_model','Locator']].map(([k,l])=>`<div class="field" style="margin:0"><label>${l}</label><input class="input mono" data-s="${k}" value="${esc(s[k])}" placeholder="default"></div>`).join('')}</div></details>`:''}
   </div>
@@ -673,12 +677,19 @@ async function setChannel(v){
 }
 let saveT,savePending=false,saveMsg='Saved';
 function queueSave(msg){savePending=true;if(msg)saveMsg=msg;clearTimeout(saveT);saveT=setTimeout(flushSave,450);}
+let saving=null;
 async function flushSave(){
-  clearTimeout(saveT);if(!savePending)return;
-  const msg=saveMsg;saveMsg='Saved';
+  clearTimeout(saveT);
+  // One at a time: a save can wait for your answer in a system alert.
+  while(saving)await saving;
+  if(!savePending)return;
+  const msg=saveMsg;saveMsg='Saved';savePending=false;
+  let done;saving=new Promise(r=>{done=r;});
   const r=await inv('save_settings',{settings:S.settings});
-  savePending=false;
+  saving=null;done();
   if(r!==ERR)toast(msg);
+  // Not saved (you pressed Cancel, or an address is wrong): show what is really set.
+  else if(!savePending){await refreshState();if(S.page==='settings'||S.page==='privacy'){const y=view.scrollTop;await renderMain();view.scrollTop=y;}}
   updateFoot();
 }
 const SETTING_MSG={practice:on=>on?'Practice mode is on':'Practice mode is off'};
@@ -742,7 +753,7 @@ document.addEventListener('click',async e=>{
     case 'toggle-practice':{S.settings.practice=!S.settings.practice;queueSave(SETTING_MSG.practice(S.settings.practice));flushSave();renderMain();updateFoot();break;}
     case 'approve':inv('control',{c:{type:'approve',id}});break;
     case 'cancel':inv('control',{c:{type:'cancel',id}});break;
-    case 'answer':{const i=$('#ask-in');if(i&&i.value.trim()){const t=i.value.trim();await inv('control',{c:{type:'answer',text:t}});S.R.askEl&&S.R.askEl.remove();S.R.askEl=null;S.R.lines.push({k:'steer',text:t});paintRun();}break;}
+    case 'answer':{const i=$('#ask-in');if(i&&i.value.trim()){const t=i.value.trim();await inv('control',{c:{type:'answer',text:t}});S.R.askEl&&S.R.askEl.remove();S.R.askEl=null;updateSend();S.R.lines.push({k:'steer',text:t});paintRun();}break;}
     case 'close-modal':closeModal();break;
     case 'bots-beta':S.hlChannel=true;navigate('settings',null);break;
     case 'upd-check':window.MMUpdate&&window.MMUpdate.openSheet(true);break;
@@ -809,6 +820,7 @@ document.addEventListener('click',async e=>{
 });
 document.addEventListener('change',async e=>{
   const el=e.target;
+  if(LATE.has(el.dataset.s))setSetting(el.dataset.s,el.value.trim());
   if(el.dataset.chg==='tg-toggle'){const r=await inv('set_telegram_enabled',{enabled:el.checked});if(r!==ERR)paintTg(r);}
   if(el.dataset.chg==='sch-toggle'){const r=await inv('toggle_schedule',{id:Number(el.dataset.id),enabled:el.checked});if(r!==ERR)renderMain();}
   if(el.dataset.chg==='conn-toggle'){const c=S.conn.stored.find(c=>c.id===Number(el.dataset.id));const r=await inv('save_connector',{connector:{...c,enabled:el.checked}});if(r!==ERR)renderMain();}
@@ -818,10 +830,12 @@ document.addEventListener('change',async e=>{
     setSetting(k,el.checked,k==='practice');
   }
 });
+/* Addresses are saved when you leave the field: half an address is refused, and each change asks you in a system alert. */
+const LATE=new Set(['base_url','stt_base_url','relay_url']);
 document.addEventListener('input',e=>{
   const el=e.target;
   if(el.id==='sc-spec')previewSpec();
-  if(el.dataset&&el.dataset.s&&el.type!=='checkbox'){
+  if(el.dataset&&el.dataset.s&&el.type!=='checkbox'&&!LATE.has(el.dataset.s)){
     const v=el.dataset.num?Number(el.value):el.value;
     if(el.dataset.s==='confirm_seconds'){const o=$('#cs-v');if(o)o.textContent=v+'s';}
     if(el.dataset.s==='speech_rate'){const o=$('#sr-v');if(o)o.textContent=v.toFixed(1)+'×';}
@@ -864,7 +878,7 @@ window.MMApp={S,inv,ERR,toast,modal,closeModal,esc,ic,ago,when,money,dur,cap,nf,
 listen('mm',e=>onMM(e.payload||{}));
 Object.assign(MMX,{S,PAGES,TITLES,AFTER,inv,ERR,toast,modal,closeModal,esc,ic,money,nf,ago,sw,seg,row,setSetting,renderNav,renderMain,refreshState,view});
 listen('mm-error',e=>{toast(errText(e.payload),'err');if(S.R&&!S.R.fin){S.R.lines.push({k:'note',text:errText(e.payload)});paintRun();}});
-listen('settings',e=>{if(!savePending)S.settings=e.payload;applyTheme();updateFoot();});
+listen('settings',e=>{if(!savePending&&!saving)S.settings=e.payload;applyTheme();updateFoot();});
 (async()=>{
   await refreshState();await loadChats();
   // One ongoing conversation: open on it (unless it went idle or was closed).
