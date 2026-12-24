@@ -289,7 +289,9 @@ pub fn classify(text: &str, running: bool, awaiting_answer: bool) -> Intent {
         return Intent::EndCall;
     }
     let words = norm.split(' ').count();
-    if STOP_WORDS.contains(&norm.as_str()) || (words <= 3 && matches!(norm.split(' ').next(), Some("stop" | "cancel" | "abort")) && !norm.contains("listening")) {
+    // "Stop the music" is about the task only while there is one; otherwise it is a request.
+    let busy = running || awaiting_answer;
+    if STOP_WORDS.contains(&norm.as_str()) || (busy && words <= 3 && matches!(norm.split(' ').next(), Some("stop" | "cancel" | "abort")) && !norm.contains("listening")) {
         return Intent::Stop;
     }
     let clean = text.trim().to_string();
@@ -573,6 +575,15 @@ mod tests {
         // A correction is still a correction, and stop still stops.
         assert_eq!(classify_follow("no use gmail", true, false, true), Intent::Steer("no use gmail".into()));
         assert_eq!(classify_follow("stop", true, false, true), Intent::Stop);
+    }
+
+    #[test]
+    fn stop_and_cancel_are_requests_when_nothing_runs() {
+        for t in ["stop the music", "cancel my alarm", "cancel tomorrow's meeting"] {
+            assert_eq!(classify(t, false, false), Intent::Send(t.into()), "{t}");
+            assert_eq!(classify(t, true, false), Intent::Stop, "{t}: while it works, stopping is the safe reading");
+        }
+        assert_eq!(classify("stop it", false, false), Intent::Stop);
     }
 
     #[test]
