@@ -512,7 +512,7 @@ mod tests {
 
     async fn app(tag: &str) -> App {
         let dir = temp_dir(tag);
-        let rt = Runtime::open(&dir).unwrap();
+        let rt = Runtime::open_without_keychain(&dir).unwrap();
         let events = Arc::new(Mutex::new(vec![]));
         let sink = events.clone();
         let emit: Emit = Arc::new(move |e| sink.lock().unwrap().push(e));

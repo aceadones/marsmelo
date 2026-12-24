@@ -71,7 +71,7 @@ async fn start(app: FakeApp, demo: bool) -> Client {
     let dir = std::env::temp_dir().join(format!("mm-proto-{}-{}", std::process::id(), rand_tag()));
     std::fs::create_dir_all(&dir).unwrap();
     let _ = std::fs::remove_dir_all(&dir);
-    let rt = Runtime::open(&dir).unwrap();
+    let rt = Runtime::open_without_keychain(&dir).unwrap();
     let mut s = rt.settings();
     s.practice = true;
     if demo {

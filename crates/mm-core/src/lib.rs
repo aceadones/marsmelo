@@ -392,6 +392,8 @@ pub struct Runtime {
     practice_desktop: Arc<PracticeDesktop>,
     mac_desktop: Arc<MacDesktop>,
     env_key: Option<String>,
+    /// Where the model key is saved: the Keychain, or memory for an in-memory runtime.
+    secrets: Arc<dyn mm_store::SecretBackend>,
     instant: Mutex<instant::InstantState>,
     /// Every event of every run, for listeners besides the one that started it
     /// (the phone link). See `subscribe`.
@@ -410,15 +412,21 @@ pub fn default_data_dir() -> PathBuf {
 
 impl Runtime {
     pub fn open(data_dir: &Path) -> Result<Arc<Runtime>> {
-        Self::open_inner(data_dir, true)
+        Self::open_inner(data_dir, true, Arc::new(keyguard::KeychainSecrets))
+    }
+
+    /// Like [`Runtime::open`], but keys are kept in memory only: for tests that need a real data folder.
+    #[doc(hidden)]
+    pub fn open_without_keychain(data_dir: &Path) -> Result<Arc<Runtime>> {
+        Self::open_inner(data_dir, true, Arc::new(keyguard::MemorySecrets::default()))
     }
 
     /// Diagnostics do not migrate connector secrets or open the system credential store.
     pub fn open_for_diagnostics(data_dir: &Path) -> Result<Arc<Runtime>> {
-        Self::open_inner(data_dir, false)
+        Self::open_inner(data_dir, false, Arc::new(keyguard::KeychainSecrets))
     }
 
-    fn open_inner(data_dir: &Path, use_secrets: bool) -> Result<Arc<Runtime>> {
+    fn open_inner(data_dir: &Path, use_secrets: bool, secrets: Arc<dyn mm_store::SecretBackend>) -> Result<Arc<Runtime>> {
         if mm_sys::data_reset::has_pending(data_dir)? {
             bail!("Marsmelo has a pending reset. Open the desktop app to finish it.");
         }
@@ -434,7 +442,7 @@ impl Runtime {
         }
         let data_lock = mm_sys::data_reset::lock_runtime(data_dir)?;
         let db = data_dir.join("marsmelo.db");
-        let store = if use_secrets { Store::open_with_secrets(&db, Arc::new(keyguard::KeychainSecrets))? } else { Store::open(&db)? };
+        let store = if use_secrets { Store::open_with_secrets(&db, secrets.clone())? } else { Store::open(&db)? };
         if ours {
             let _ = mm_sys::fsperm::private_data_folder(data_dir);
         }
@@ -456,6 +464,7 @@ impl Runtime {
             practice_desktop: Arc::new(PracticeDesktop::default()),
             mac_desktop: Arc::new(MacDesktop::default()),
             env_key: std::env::var("OPENROUTER_API_KEY").ok().filter(|k| !k.trim().is_empty()),
+            secrets,
             instant: Default::default(),
             events: tokio::sync::broadcast::channel(512).0,
             last_activity: Mutex::new(std::time::Instant::now()),
@@ -475,6 +484,7 @@ impl Runtime {
             practice_desktop: Arc::new(PracticeDesktop::default()),
             mac_desktop: Arc::new(MacDesktop::default()),
             env_key: None,
+            secrets: Arc::new(keyguard::MemorySecrets::default()),
             instant: Default::default(),
             events: tokio::sync::broadcast::channel(512).0,
             last_activity: Mutex::new(std::time::Instant::now()),
@@ -519,7 +529,7 @@ impl Runtime {
         if let Some(k) = &self.env_key {
             return Some(k.clone());
         }
-        mm_sys::secrets::get_string(KEYCHAIN_SERVICE, KEYCHAIN_OPENROUTER).filter(|k| !k.trim().is_empty())
+        self.saved_key()
     }
 
     pub fn has_api_key(&self) -> bool {

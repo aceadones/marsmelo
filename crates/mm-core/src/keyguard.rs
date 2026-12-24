@@ -32,6 +32,24 @@ impl SecretBackend for KeychainSecrets {
     }
 }
 
+/// Secrets that live and die with this process. Every in-memory runtime (tests, examples) uses it, so
+/// running the test suite never reads, asks for or overwrites the keys the person saved.
+#[derive(Default)]
+pub struct MemorySecrets(std::sync::Mutex<std::collections::HashMap<String, String>>);
+
+impl SecretBackend for MemorySecrets {
+    fn get(&self, account: &str) -> Option<String> {
+        self.0.lock().unwrap().get(account).cloned()
+    }
+    fn set(&self, account: &str, value: &str) -> Result<()> {
+        self.0.lock().unwrap().insert(account.into(), value.into());
+        Ok(())
+    }
+    fn delete(&self, account: &str) {
+        self.0.lock().unwrap().remove(account);
+    }
+}
+
 /// The name a key is filed under for an address: one host per service, so `api.openrouter.ai` and
 /// `openrouter.ai` count as the same place, and nothing else does.
 pub fn key_host_for(url: &str) -> Option<String> {
@@ -101,10 +119,15 @@ pub fn decide(saved_host: Option<&str>, key: Option<String>, url: &str) -> KeyUs
 }
 
 impl Runtime {
+    /// The key in this runtime's secret store (the environment is checked by the callers).
+    pub(crate) fn saved_key(&self) -> Option<String> {
+        self.secrets.get(crate::KEYCHAIN_OPENROUTER).filter(|k| !k.trim().is_empty())
+    }
+
     /// The host the saved key belongs to. A key saved before hosts were recorded is filed under
     /// the host of the connection in use now, once, the first time it is looked at.
     pub fn key_host(&self) -> Option<String> {
-        mm_sys::secrets::get_string(crate::KEYCHAIN_SERVICE, crate::KEYCHAIN_OPENROUTER).filter(|k| !k.trim().is_empty())?;
+        self.saved_key()?;
         if let Some(h) = self.store.get_setting(KEY_HOST_SETTING).ok().flatten().filter(|h| !h.is_empty()) {
             return Some(h);
         }
@@ -121,8 +144,7 @@ impl Runtime {
         if let Some(k) = &self.env_key {
             return KeyUse::Key(k.clone());
         }
-        let key = mm_sys::secrets::get_string(crate::KEYCHAIN_SERVICE, crate::KEYCHAIN_OPENROUTER).filter(|k| !k.trim().is_empty());
-        decide(self.key_host().as_deref(), key, url)
+        decide(self.key_host().as_deref(), self.saved_key(), url)
     }
 
     /// The key for `url`, or None (no key, or one saved for another host).
@@ -155,11 +177,11 @@ impl Runtime {
     pub(crate) fn write_key(&self, key: Option<&str>, host: &str) -> Result<()> {
         match key {
             Some(k) => {
-                mm_sys::secrets::set(crate::KEYCHAIN_SERVICE, crate::KEYCHAIN_OPENROUTER, k.as_bytes())?;
+                self.secrets.set(crate::KEYCHAIN_OPENROUTER, k)?;
                 self.store.set_setting(KEY_HOST_SETTING, host)
             }
             None => {
-                mm_sys::secrets::delete(crate::KEYCHAIN_SERVICE, crate::KEYCHAIN_OPENROUTER);
+                self.secrets.delete(crate::KEYCHAIN_OPENROUTER);
                 self.store.set_setting(KEY_HOST_SETTING, "")
             }
         }
@@ -177,6 +199,22 @@ impl Runtime {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_in_memory_runtime_never_touches_the_real_keychain() {
+        // It used to read the login Keychain: macOS then asked for permission and the test suite hung on the
+        // prompt, and a test that saved a key would have overwritten the person's own.
+        let a = Runtime::open_in_memory().unwrap();
+        assert!(!a.has_api_key() && a.api_key_source().is_none() && a.key_host().is_none());
+        a.set_api_key_for(Some("sk-test-only"), "https://openrouter.ai/api/v1").unwrap();
+        assert_eq!(a.api_key().as_deref(), Some("sk-test-only"));
+        assert_eq!(a.api_key_for("https://openrouter.ai/api/v1").as_deref(), Some("sk-test-only"));
+        assert_eq!(a.api_key_for("https://evil.example"), None);
+        // Another runtime sees nothing of it, so it went nowhere shared.
+        assert!(!Runtime::open_in_memory().unwrap().has_api_key());
+        a.set_api_key(None).unwrap();
+        assert!(!a.has_api_key());
+    }
 
     #[test]
     fn keys_are_filed_under_the_real_host() {

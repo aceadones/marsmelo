@@ -78,7 +78,8 @@ impl View {
                 continue;
             };
             let (score, hit) = if n.actionable {
-                (score, LabelHit::Press { id: n.id, label: label.to_string() })
+                let at = n.frame.filter(|f| f.w > 0.0 && f.h > 0.0).map(|f| f.center());
+                (score, LabelHit::Press { id: n.id, label: label.to_string(), at })
             } else if let Some(f) = n.frame.filter(|f| f.w > 0.0 && f.h > 0.0) {
                 (score - 15, LabelHit::Click { x: f.x + f.w / 2.0, y: f.y + f.h / 2.0, label: label.to_string() })
             } else {
@@ -96,7 +97,8 @@ impl View {
 /// Where [`View::find_label`] landed.
 #[derive(Clone, Debug, PartialEq)]
 pub enum LabelHit {
-    Press { id: u32, label: String },
+    /// `at` is its centre: where to click when the element turns out to have no press action.
+    Press { id: u32, label: String, at: Option<(f64, f64)> },
     Click { x: f64, y: f64, label: String },
 }
 
@@ -108,8 +110,12 @@ fn words_of(s: &str) -> Vec<String> {
 /// (an app that was just opened is still drawing).
 pub fn press_label(d: &dyn Desktop, label: &str, wait_ms: u64) -> Result<String> {
     match find_label_live(d, label, wait_ms) {
-        Some(LabelHit::Press { id, label }) => {
-            d.press(id)?;
+        Some(LabelHit::Press { id, label, at }) => {
+            // `false` means the element has no press action, so nothing happened yet.
+            if !d.press(id)? {
+                let Some((x, y)) = at else { bail!("\"{label}\" cannot be pressed and has no position to click") };
+                d.click(x, y, Button::Left, 1)?;
+            }
             Ok(label)
         }
         Some(LabelHit::Click { x, y, label }) => {
@@ -980,6 +986,8 @@ pub struct PracticeDesktop {
     pub bridge_draft: Mutex<Option<(String, String, String)>>,
     /// Behave like a real Mac for the safety checks: elements can be inspected, so an unreadable one stops a step.
     pub inspectable: AtomicBool,
+    /// Elements have no press action (like many web and list items on a real Mac): only a click works.
+    pub no_press_action: AtomicBool,
 }
 
 impl PracticeDesktop {
@@ -1025,6 +1033,7 @@ impl Default for PracticeDesktop {
             sent: Mutex::new(vec![]),
             bridge_draft: Mutex::new(None),
             inspectable: AtomicBool::new(false),
+            no_press_action: AtomicBool::new(false),
         }
     }
 }
@@ -1129,6 +1138,9 @@ impl Desktop for PracticeDesktop {
 
     fn press(&self, id: u32) -> Result<bool> {
         let Some(label) = self.label_of(id) else { bail!("element [{id}] is not on the current screen") };
+        if self.no_press_action.load(Ordering::Relaxed) {
+            return Ok(false);
+        }
         self.press_label(&label);
         Ok(true)
     }
@@ -1307,6 +1319,14 @@ mod tests {
         let v = d.snapshot().unwrap();
         d.press(id_of(&v, "New Message")).unwrap();
         d.snapshot().unwrap()
+    }
+
+    #[test]
+    fn a_named_press_clicks_when_the_element_has_no_press_action() {
+        let d = PracticeDesktop::default();
+        d.no_press_action.store(true, Ordering::Relaxed);
+        assert_eq!(press_label(&d, "New Message", 0).unwrap(), "New Message");
+        assert!(d.snapshot().unwrap().nodes.iter().any(|n| n.label.as_deref() == Some("Send")), "the window it opens is there");
     }
 
     #[test]

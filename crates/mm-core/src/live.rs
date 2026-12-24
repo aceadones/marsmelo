@@ -515,9 +515,6 @@ mod tests {
     #[test]
     fn without_a_key_live_is_not_offered_and_says_why() {
         let rt = Runtime::open_in_memory().unwrap();
-        if rt.has_api_key() {
-            return; // a developer machine with a real key in the Keychain
-        }
         let s = rt.live_support();
         assert!(!s.available);
         assert!(s.reason.unwrap().contains("Gemini or OpenAI key"));

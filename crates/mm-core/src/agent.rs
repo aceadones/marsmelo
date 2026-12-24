@@ -591,7 +591,7 @@ impl Agent {
                     // What gets pressed is this element, and its own name (not the shorter one the model asked
                     // for: "Yes" can match "Yes, Delete") is what the risk check reads.
                     match &hit {
-                        crate::desktop::LabelHit::Press { id, label: l } => {
+                        crate::desktop::LabelHit::Press { id, label: l, .. } => {
                             gate_node = Some(*id);
                             label = Some(l.clone());
                         }
@@ -746,14 +746,22 @@ impl Agent {
     async fn act_hit(&self, hit: &crate::desktop::LabelHit) -> Result<StepResult> {
         let d = self.desktop.clone();
         let shown = match hit {
-            crate::desktop::LabelHit::Press { id, label } => {
+            crate::desktop::LabelHit::Press { id, label, at } => {
                 let i = *id;
-                let _pressed = blocking(move || d.press(i)).await?;
+                if let Some((x, y)) = at.filter(|_| self.visible_cursor()) {
+                    self.glide_overlay(x, y).await;
+                }
+                // `false` means the element has no press action: nothing happened yet, so click it.
+                if !blocking(move || d.press(i)).await? {
+                    let (x, y) = at.ok_or_else(|| anyhow::anyhow!("\"{label}\" cannot be pressed and has no position to click"))?;
+                    self.real_click(x, y, Button::Left, 1).await?;
+                } else if let Some((x, y)) = at {
+                    self.emit(Event::Cursor { x: *x, y: *y, phase: CursorPhase::Click });
+                }
                 label.clone()
             }
             crate::desktop::LabelHit::Click { x, y, label } => {
-                let (x, y) = (*x, *y);
-                blocking(move || d.click(x, y, Button::Left, 1)).await?;
+                self.real_click(*x, *y, Button::Left, 1).await?;
                 label.clone()
             }
         };
@@ -1103,7 +1111,6 @@ impl Agent {
             self.emit(Event::Usage { tokens_in: usage.input_tokens, tokens_out: usage.output_tokens, cost_usd: usage.cost_usd });
             steps += results.iter().filter(|(c, r)| r.ok && c.name != "set_title").count() as u32;
             self.rt.budget_check(usage.cost_usd, &self.emit);
-            steps += results.iter().filter(|(_, r)| r.ok).count() as u32;
             said.push_str(&resp.text);
 
             if resp.tool_calls.is_empty() {
@@ -1584,6 +1591,32 @@ mod tests {
             assert!(evs.iter().any(|e| matches!(e, Event::Step { tool, status: StepStatus::Ok, .. } if tool == "press")), "inspectable={inspectable} {evs:?}");
             assert!(!evs.iter().any(|e| matches!(e, Event::Blocked { .. })), "inspectable={inspectable} {evs:?}");
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn press_by_name_really_clicks_when_there_is_no_press_action_and_steps_count_once() {
+        let rt = Runtime::open_in_memory().unwrap();
+        let desktop = Arc::new(PracticeDesktop::default());
+        desktop.no_press_action.store(true, std::sync::atomic::Ordering::Relaxed);
+        let mut settings = rt.settings();
+        settings.practice = true;
+        settings.mouse_speed = "instant".into();
+        let agent = Agent::new(
+            rt,
+            desktop.clone(),
+            Arc::new(Scripted(Mutex::new(vec![call("press", json!({"name": "New Message"}))].into()))),
+            "scripted".into(),
+            settings,
+            Arc::new(Inbox::default()),
+            Arc::new(|_| {}),
+            1,
+            ["done", "press"].iter().map(|s| s.to_string()),
+        );
+        let out = agent.run("t", vec![], "sys".into(), vec![]).await;
+        // It used to report "pressed" with nothing pressed.
+        assert!(desktop.log.lock().unwrap().iter().any(|l| l == "press New Message"), "{:?}", desktop.log.lock().unwrap());
+        // One press and one done. Every good step used to be counted twice.
+        assert_eq!(out.steps, 2, "{}", out.summary);
     }
 
     #[tokio::test(flavor = "multi_thread")]
