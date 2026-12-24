@@ -232,7 +232,16 @@ impl Settings {
         {
             o.insert("mode".into(), serde_json::json!(if mp { Mode::Visual } else { Mode::Background }));
         }
-        Ok(serde_json::from_value(v)?)
+        let whole = serde_json::from_value(v.clone());
+        if whole.is_err()
+            && let Some(o) = v.as_object_mut()
+        {
+            // One value this version cannot read (written by another version, or by hand) must not
+            // take every other choice with it, "Local only" and "Always ask" included.
+            o.retain(|k, x| serde_json::from_value::<Settings>(serde_json::json!({ k.as_str(): x.clone() })).is_ok());
+            return Ok(serde_json::from_value(v)?);
+        }
+        Ok(whole?)
     }
 }
 
@@ -1047,6 +1056,11 @@ mod tests {
     #[test]
     fn old_move_pointer_settings_migrate() {
         assert_eq!(Settings::from_json(r#"{"move_pointer":true}"#).unwrap().mode, Mode::Visual);
+        // One unreadable value costs that value, not every choice.
+        let odd = Settings::from_json(r#"{"local_only":true,"always_ask":true,"confirm_seconds":"soon","mode":"telepathy","hotkey":"Alt+X"}"#).unwrap();
+        assert!(odd.local_only && odd.always_ask && odd.hotkey == "Alt+X");
+        assert_eq!((odd.confirm_seconds, odd.mode), (3, Settings::default().mode));
+        assert!(Settings::from_json("not json").is_err());
         assert_eq!(Settings::from_json(r#"{"move_pointer":false}"#).unwrap().mode, Mode::Background);
         // An explicit mode wins over the old switch.
         assert_eq!(Settings::from_json(r#"{"move_pointer":true,"mode":"background"}"#).unwrap().mode, Mode::Background);
