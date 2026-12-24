@@ -431,6 +431,8 @@ pub struct Runtime {
     events: tokio::sync::broadcast::Sender<Event>,
     /// When the last run ended (or the app opened): memory tidying waits for quiet.
     last_activity: Mutex<std::time::Instant>,
+    /// How many of Marsmelo's own drawings are on screen (the app reports it).
+    pub drawings: std::sync::atomic::AtomicUsize,
     early: Mutex<early::EarlyState>,
     watches: Mutex<watch::WatchSet>,
 }
@@ -523,6 +525,7 @@ impl Runtime {
             instant: Default::default(),
             events: tokio::sync::broadcast::channel(512).0,
             last_activity: Mutex::new(std::time::Instant::now()),
+            drawings: Default::default(),
             early: Default::default(),
             watches: Default::default(),
         }))
@@ -544,6 +547,7 @@ impl Runtime {
             instant: Default::default(),
             events: tokio::sync::broadcast::channel(512).0,
             last_activity: Mutex::new(std::time::Instant::now()),
+            drawings: Default::default(),
             early: Default::default(),
             watches: Default::default(),
         }))

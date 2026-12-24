@@ -55,6 +55,7 @@ pub fn draw_hits(app: AppHandle, label: String, mut rects: Vec<[f64; 4]>, shapes
     SHAPE_COUNTS.lock().unwrap().insert(label.clone(), shapes);
     let total: usize = SHAPE_COUNTS.lock().unwrap().values().sum();
     SHAPES.store(total, Ordering::SeqCst);
+    app.state::<crate::AppState>().rt.drawings.store(total, Ordering::SeqCst);
     if total > 0 {
         ensure_poller(&app);
     } else {

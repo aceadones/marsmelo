@@ -245,7 +245,7 @@ pub static COMMANDS: &[Cmd] = &[
     c("screenshot_clipboard", S, &["screenshot to clipboard", "copy screenshot", "screenshot clipboard", "take screenshot to clipboard", "screenshot and copy"], "Copying a screenshot to the clipboard", &[Key("ctrl+cmd+shift+3")]),
     c("lock_screen", S, &["lock", "lock screen", "lock {mac|computer|laptop|macbook|screen|display}", "lock down", "lock my mac", "secure screen"], "Locking the screen", &[Key("ctrl+cmd+q")]).risky("This locks your Mac"),
     c("empty_trash", S, &["empty {trash|bin|trash can|recycle bin}", "clear {trash|bin}", "empty trash can", "take out trash"], "Emptying the Trash", &[App("Finder"), Key("cmd+shift+delete")]).risky("This empties the Trash"),
-    c("finder_downloads", S, &["[open ]downloads [folder]", "show downloads", "go to downloads", "open downloads folder"], "Opening Downloads", &[App("Finder"), Key("cmd+shift+l")]),
+    c("finder_downloads", S, &["[open ]downloads [folder]", "show downloads", "go to downloads", "open downloads folder"], "Opening Downloads", &[App("Finder"), Key("cmd+alt+l")]),
     c("finder_documents", S, &["[open ]documents [folder]", "show documents", "go to documents", "open documents folder"], "Opening Documents", &[App("Finder"), Key("cmd+shift+o")]),
     c("finder_applications", S, &["[open ]applications folder", "show applications folder", "go to applications folder"], "Opening Applications", &[App("Finder"), Key("cmd+shift+a")]),
     c("finder_home", S, &["[open ]home folder", "show home folder", "go to home folder", "go home folder"], "Opening your home folder", &[App("Finder"), Key("cmd+shift+h")]),

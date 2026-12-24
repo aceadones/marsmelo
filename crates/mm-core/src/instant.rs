@@ -50,6 +50,11 @@ impl Runtime {
         let apps = self.app_index().await;
         let last = self.instant.lock().unwrap().last.clone();
         let plan = mm_instant::parse(text, &Ctx { apps: &apps, last: last.as_ref() })?;
+        // "Make it bigger" is about Marsmelo's drawings only while there are any.
+        let restyles = plan.actions.iter().any(|a| matches!(a, Action::System { op } if op.starts_with("draw_") && op != "draw_clear"));
+        if restyles && self.drawings.load(std::sync::atomic::Ordering::SeqCst) == 0 {
+            return None;
+        }
         // "click on X" first thing: X must be on screen now, otherwise the model decides.
         // (After "open Spotify and ..." the name is looked for once Spotify is up.)
         if let Some(Action::PressLabel { label }) = plan.actions.first() {
