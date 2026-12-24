@@ -11,6 +11,12 @@ pub fn get(service: &str, account: &str) -> Option<Vec<u8>> {
     imp::get(service, account)
 }
 
+/// Is a secret saved? Never loads it, so macOS has nothing to ask about: for anything that only shows
+/// "a key is saved", such as the Settings page, which looks every few seconds.
+pub fn exists(service: &str, account: &str) -> bool {
+    imp::exists(service, account)
+}
+
 /// Save (or replace) a secret.
 pub fn set(service: &str, account: &str, secret: &[u8]) -> Result<()> {
     imp::set(service, account, secret)
@@ -47,6 +53,12 @@ mod imp {
 
     pub fn get(service: &str, account: &str) -> Option<Vec<u8>> {
         security_framework::passwords::get_generic_password(service, account).ok()
+    }
+
+    pub fn exists(service: &str, account: &str) -> bool {
+        use security_framework::item::{ItemClass, ItemSearchOptions};
+        // Attributes only: reading them is not guarded, reading the password is.
+        ItemSearchOptions::new().class(ItemClass::generic_password()).service(service).account(account).load_attributes(true).search().is_ok_and(|v| !v.is_empty())
     }
 
     pub fn set(service: &str, account: &str, secret: &[u8]) -> Result<()> {
@@ -99,6 +111,11 @@ mod imp {
             CredFree(cred as *const _);
             Some(bytes)
         }
+    }
+
+    /// Credential Manager never asks, so looking is enough.
+    pub fn exists(service: &str, account: &str) -> bool {
+        get(service, account).is_some_and(|b| !b.is_empty())
     }
 
     pub fn set(service: &str, account: &str, secret: &[u8]) -> Result<()> {
@@ -160,6 +177,9 @@ mod imp {
 mod imp {
     use anyhow::{Result, bail};
 
+    pub fn exists(_: &str, _: &str) -> bool {
+        false
+    }
     pub fn get(_: &str, _: &str) -> Option<Vec<u8>> {
         None
     }

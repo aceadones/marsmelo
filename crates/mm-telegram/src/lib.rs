@@ -633,6 +633,8 @@ pub struct TelegramService {
     cfg: Config,
     mirror: Emit,
     token: Box<dyn Fn() -> Option<String> + Send + Sync>,
+    /// Is a token saved, without reading it. None: look at `token` itself.
+    has_token: Option<fn() -> bool>,
     shared: Arc<Mutex<Shared>>,
     task: Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
@@ -640,11 +642,15 @@ pub struct TelegramService {
 impl TelegramService {
     /// `mirror` also receives every event of Telegram-started runs (so the Mac UI shows them).
     pub fn new(rt: Arc<Runtime>, mirror: Emit) -> Arc<TelegramService> {
-        Self::with(rt, mirror, Config::default(), Box::new(api::keychain_token))
+        Self::build(rt, mirror, Config::default(), Box::new(api::keychain_token), Some(api::has_keychain_token))
     }
 
     pub fn with(rt: Arc<Runtime>, mirror: Emit, cfg: Config, token: Box<dyn Fn() -> Option<String> + Send + Sync>) -> Arc<TelegramService> {
-        Arc::new(TelegramService { rt, cfg, mirror, token, shared: Arc::default(), task: Mutex::new(None) })
+        Self::build(rt, mirror, cfg, token, None)
+    }
+
+    fn build(rt: Arc<Runtime>, mirror: Emit, cfg: Config, token: Box<dyn Fn() -> Option<String> + Send + Sync>, has_token: Option<fn() -> bool>) -> Arc<TelegramService> {
+        Arc::new(TelegramService { rt, cfg, mirror, token, has_token, shared: Arc::default(), task: Mutex::new(None) })
     }
 
     /// Start polling when enabled and a token exists, otherwise stop. Call from a tokio context.
@@ -656,10 +662,10 @@ impl TelegramService {
         // Stopping or restarting the bridge drops pending pairings and cuts off any run it started.
         self.shared.lock().unwrap().pairings.clear();
         cancel_runs(&self.rt, &self.shared, None);
-        let token = (self.token)();
         if !load_settings(&self.rt).enabled {
             return;
         }
+        let token = (self.token)();
         match token {
             Some(tok) => {
                 let b = Bridge::new(self.rt.clone(), &tok, self.cfg.clone(), self.mirror.clone(), self.shared.clone());
@@ -690,6 +696,7 @@ impl TelegramService {
     pub fn status(&self) -> Value {
         let s = load_settings(&self.rt);
         let running = self.task.lock().unwrap().is_some();
+        let has_token = self.has_token.map_or_else(|| (self.token)().is_some(), |f| f());
         let sh = self.shared.lock().unwrap();
         let mut live: Vec<&Pairing> = sh.pairings.values().filter(|p| p.expires > Instant::now() && p.tries < MAX_PAIR_TRIES).collect();
         live.sort_by_key(|p| (p.expires, p.chat_id));
@@ -698,7 +705,7 @@ impl TelegramService {
         let pairing = pairings.first().cloned();
         // Seconds pairing stays paused for everyone after too many wrong codes (0 = not paused).
         let paused = sh.paused_until.map(|t| t.saturating_duration_since(Instant::now()).as_secs()).unwrap_or(0);
-        json!({"enabled": s.enabled, "has_token": (self.token)().is_some(), "running": running, "error": sh.last_error, "pairing": pairing, "pairings": pairings, "pairing_paused": paused, "chats": s.chats})
+        json!({"enabled": s.enabled, "has_token": has_token, "running": running, "error": sh.last_error, "pairing": pairing, "pairings": pairings, "pairing_paused": paused, "chats": s.chats})
     }
 }
 

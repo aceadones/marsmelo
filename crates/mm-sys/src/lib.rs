@@ -31,6 +31,9 @@ pub mod proc;
 
 /// Ask through the operating system, independently of the webview.
 pub fn native_confirm(title: &str, message: &str) -> bool {
+    // One box at a time: two questions on top of each other are easy to answer wrongly.
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     #[cfg(target_os = "macos")]
     {
         std::process::Command::new("/usr/bin/osascript")

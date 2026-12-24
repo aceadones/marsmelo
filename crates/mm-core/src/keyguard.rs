@@ -24,6 +24,9 @@ impl SecretBackend for KeychainSecrets {
     fn get(&self, account: &str) -> Option<String> {
         mm_sys::secrets::get_string(crate::KEYCHAIN_SERVICE, account)
     }
+    fn has(&self, account: &str) -> bool {
+        mm_sys::secrets::exists(crate::KEYCHAIN_SERVICE, account)
+    }
     fn set(&self, account: &str, value: &str) -> Result<()> {
         mm_sys::secrets::set(crate::KEYCHAIN_SERVICE, account, value.as_bytes())
     }
@@ -124,10 +127,17 @@ impl Runtime {
         self.secrets.get(crate::KEYCHAIN_OPENROUTER).filter(|k| !k.trim().is_empty())
     }
 
+    /// Is a key saved? Does not read it, so the Keychain never has to ask.
+    pub(crate) fn has_saved_key(&self) -> bool {
+        self.secrets.has(crate::KEYCHAIN_OPENROUTER)
+    }
+
     /// The host the saved key belongs to. A key saved before hosts were recorded is filed under
     /// the host of the connection in use now, once, the first time it is looked at.
     pub fn key_host(&self) -> Option<String> {
-        self.saved_key()?;
+        if !self.has_saved_key() {
+            return None;
+        }
         if let Some(h) = self.store.get_setting(KEY_HOST_SETTING).ok().flatten().filter(|h| !h.is_empty()) {
             return Some(h);
         }
@@ -192,7 +202,12 @@ impl Runtime {
         if s.provider == "demo" {
             return None;
         }
-        self.api_key_for_settings(s).explain()
+        if self.env_key.is_some() {
+            return None;
+        }
+        // The rule needs to know that there is a key, not what it is.
+        let target = if s.provider == "openai-compatible" { s.base_url.as_str() } else { "openrouter.ai" };
+        decide(self.key_host().as_deref(), self.has_saved_key().then(String::new), target).explain()
     }
 }
 
@@ -214,6 +229,47 @@ mod tests {
         assert!(!Runtime::open_in_memory().unwrap().has_api_key());
         a.set_api_key(None).unwrap();
         assert!(!a.has_api_key());
+    }
+
+    #[test]
+    fn showing_that_a_key_is_saved_does_not_read_it() {
+        // After an update macOS may ask before giving the key out. The Settings page looks every few seconds,
+        // so reading it just to show "a key is saved" meant one question after another.
+        #[derive(Default)]
+        struct Counting(MemorySecrets, std::sync::atomic::AtomicUsize);
+        impl SecretBackend for Counting {
+            fn get(&self, account: &str) -> Option<String> {
+                self.1.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                self.0.get(account)
+            }
+            fn has(&self, account: &str) -> bool {
+                self.0.get(account).is_some()
+            }
+            fn set(&self, account: &str, value: &str) -> Result<()> {
+                self.0.set(account, value)
+            }
+            fn delete(&self, account: &str) {
+                self.0.delete(account)
+            }
+        }
+        let secrets = std::sync::Arc::new(Counting::default());
+        let dir = std::env::temp_dir().join(format!("mm-has-key-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let rt = Runtime::open_inner(&dir, true, secrets.clone()).unwrap();
+        rt.set_api_key_for(Some("sk-test-only"), "https://api.deepseek.com").unwrap();
+        let reads = || secrets.1.load(std::sync::atomic::Ordering::SeqCst);
+        let before = reads();
+        let other = Settings { provider: "openrouter".into(), ..Default::default() };
+        let same = Settings { provider: "openai-compatible".into(), base_url: "https://api.deepseek.com".into(), ..Default::default() };
+        if rt.env_key.is_none() {
+            assert!(rt.has_api_key() && rt.api_key_source() == Some("keychain"));
+            assert!(rt.key_notice(&other).unwrap().contains("api.deepseek.com"));
+            assert_eq!(rt.key_notice(&same), None);
+        }
+        assert_eq!(reads(), before, "the key itself was read");
+        assert_eq!(rt.saved_key().as_deref(), Some("sk-test-only"));
+        drop(rt);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

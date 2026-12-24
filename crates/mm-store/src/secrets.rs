@@ -19,6 +19,11 @@ pub const SECRET_MARKER: &str = "keychain:v1";
 /// Where tokens are kept. The app uses the Keychain; tests use a map.
 pub trait SecretBackend: Send + Sync {
     fn get(&self, account: &str) -> Option<String>;
+    /// Is something saved there? A store that may ask the person before giving a secret answers this without
+    /// loading it.
+    fn has(&self, account: &str) -> bool {
+        self.get(account).is_some_and(|v| !v.trim().is_empty())
+    }
     fn set(&self, account: &str, value: &str) -> Result<()>;
     fn delete(&self, account: &str);
 }

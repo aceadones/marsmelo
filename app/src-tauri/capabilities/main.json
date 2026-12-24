@@ -82,6 +82,7 @@
     "allow-runs",
     "allow-save-connector",
     "allow-save-settings",
+    "allow-save-settings-confirmed",
     "allow-save-skill-file",
     "allow-schedules",
     "allow-set-api-key",

@@ -76,12 +76,13 @@ function stepHtml(){
   switch(STEPS[OB.step]){
     case 'welcome':return `<div class="ob"><img class="ob-logo" src="logo.png" alt=""><h3 id="ob-title">Welcome to Marsmelo</h3><p>Tell Marsmelo what you want done, and it clicks, types and works in your apps for you.</p></div>`;
     case 'perms':return `<div class="ob"><h3 id="ob-title">Allow permissions</h3><p>Grant access in System Settings → Privacy &amp; Security. You can try practice mode without any permissions.</p>
+      <p class="ob-note"><button class="btn sm primary" data-ob="grant-all" ${OB.granting?'disabled':''}>Allow everything</button> Asks for all of these now, so nothing pops up in the middle of a task. Accessibility and Screen Recording still need their switch turned on in System Settings. macOS may ask you to restart Marsmelo.</p>
       <div class="card rows ob-perms">
         ${permRow('Accessibility','Needed to click and type in your apps.','accessibility')}
         ${permRow('Screen Recording','Optional · for screenshots when apps can’t be read directly.','screen')}
         ${permRow('Microphone and speech','Optional · for voice input. Speech is turned into text on this Mac.','mic')}
         ${window.MMPlat&&MMPlat.win?'':permRow('Control other apps','Optional · lets Marsmelo use Mail, Safari, Music and more without stopping to ask later.','automation')}
-      </div><p class="ob-note"><button class="btn sm primary" data-ob="grant-all" ${OB.granting?'disabled':''}>Allow everything</button> Asks for all of these now, so nothing pops up in the middle of a task. Accessibility and Screen Recording still need their switch turned on in System Settings. macOS may ask you to restart Marsmelo.</p></div>`;
+      </div></div>`;
     case 'connect':return `<div class="ob"><h3 id="ob-title">Connect a model</h3>
       <div class="plans" role="radiogroup" aria-label="How Marsmelo gets its models">
         <div class="plan on" role="radio" aria-checked="true"><b>Use your own key</b><small>Free. Paste a key from OpenRouter, OpenAI or Gemini, or use a model on your own computer. You pay the provider directly.</small></div>

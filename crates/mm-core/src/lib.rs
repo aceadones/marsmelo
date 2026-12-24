@@ -186,6 +186,19 @@ pub struct Settings {
 }
 
 impl Settings {
+    /// These settings with only what changed between `old` and `new` applied: for a change that was
+    /// confirmed later, when something else may have been changed in the meantime.
+    pub fn with_changes(&self, old: &Settings, new: &Settings) -> Settings {
+        let json = |s: &Settings| serde_json::to_value(s).unwrap_or_default();
+        let (mut now, old, new) = (json(self), json(old), json(new));
+        if let (Some(now), Some(new)) = (now.as_object_mut(), new.as_object()) {
+            for (k, v) in new.iter().filter(|(k, v)| old.get(*k) != Some(*v)) {
+                now.insert(k.clone(), v.clone());
+            }
+        }
+        serde_json::from_value(now).unwrap_or_else(|_| self.clone())
+    }
+
     /// Store the result of "Connect a model": OpenRouter keeps the "openrouter" provider,
     /// everything else is an OpenAI-compatible endpoint with its own base URL.
     pub fn apply_connection(&mut self, openrouter: bool, provider_name: &str, base_url: &str, model: &str) {
@@ -539,7 +552,7 @@ impl Runtime {
     }
 
     pub fn has_api_key(&self) -> bool {
-        self.api_key().is_some()
+        self.env_key.is_some() || self.has_saved_key()
     }
 
     /// Where the model key comes from ("env", "keychain"), never the key itself.
@@ -1027,6 +1040,18 @@ mod tests {
         assert_eq!(app.chat_history(Some(chat)).len(), 2, "the old task has an answer, so it is not done again");
         drop(app);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_change_confirmed_late_keeps_what_was_changed_meanwhile() {
+        let old = Settings { always_ask: true, mode: Mode::Background, ..Default::default() };
+        let asked = Settings { always_ask: false, ..old.clone() };
+        // While the box was open, the menu bar switched to Visual.
+        let now = Settings { mode: Mode::Visual, ..old.clone() };
+        let merged = now.with_changes(&old, &asked);
+        assert!(!merged.always_ask);
+        assert_eq!(merged.mode, Mode::Visual);
+        assert_eq!(serde_json::to_value(old.with_changes(&old, &old)).unwrap(), serde_json::to_value(&old).unwrap());
     }
 
     #[test]

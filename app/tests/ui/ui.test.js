@@ -331,3 +331,103 @@ test('Windows dictation does not request Mac microphone permissions or open Sett
   assert.ok(messages.every(message => /not available on Windows/.test(message)));
   assert.ok(!invoked.some(cmd => ['voice_permissions', 'open_privacy', 'voice_start', 'call_start'].includes(cmd)));
 });
+
+// ---- saving settings ----
+const { confirmable, saver, NEEDS_CONFIRM } = require(path.join(UI, 'save.js'));
+const tick = (ms = 0) => new Promise(r => setTimeout(r, ms));
+/* A pretend backend: `answer` decides each save, after `ms`. */
+function rig(answer, ms = 5) {
+  const r = { saved: { always_ask: true, theme: 'dark', mode: 'background' }, sends: [], toasts: [], redraws: 0 };
+  r.page = { ...r.saved };
+  r.sv = saver({
+    get: () => r.page, set: (s, redraw) => { r.page = s; if (redraw) r.redraws++; },
+    send: async s => { const c = JSON.parse(JSON.stringify(s)); r.sends.push(c); await tick(ms); const ok = answer(c, r.sends.length); if (ok) r.saved = c; return ok; },
+    reload: async () => ({ ...r.saved }), toast: m => r.toasts.push(m), after: () => {}, delay: 1,
+  });
+  r.change = (k, v, m) => { r.page[k] = v; r.sv.queue(m); };
+  return r;
+}
+
+test('a settings change you cancel is not shown as made, and is not sent again', async () => {
+  const r = rig(s => s.always_ask);
+  r.change('always_ask', false);
+  await r.sv.flush();
+  assert.strictEqual(r.page.always_ask, true, 'the switch goes back');
+  assert.deepStrictEqual([r.redraws, r.toasts], [1, []]);
+  r.change('theme', 'light');
+  await r.sv.flush();
+  assert.deepStrictEqual(r.saved, { always_ask: true, theme: 'light', mode: 'background' });
+});
+
+test('a change made while another save is waiting is kept, whatever happens to the first', async () => {
+  for (const allow of [true, false]) {
+    const r = rig((s, n) => n > 1 || allow, 30);
+    r.change('always_ask', false);
+    const first = r.sv.flush();
+    await tick(5);
+    r.change('theme', 'light');
+    await first; await r.sv.flush();
+    assert.strictEqual(r.sv.busy(), false);
+    assert.deepStrictEqual(r.saved, { always_ask: !allow, theme: 'light', mode: 'background' });
+    assert.deepStrictEqual(r.page, r.saved);
+  }
+});
+
+test('settings changed elsewhere during a save are taken over once it is done', async () => {
+  const r = rig(() => true, 20);
+  r.change('theme', 'light');
+  const p = r.sv.flush();
+  await tick(2);
+  r.sv.incoming({ always_ask: true, theme: 'light', mode: 'visual' });
+  assert.strictEqual(r.page.mode, 'background');
+  await p;
+  assert.strictEqual(r.page.mode, 'visual');
+});
+
+test('only a save that needs confirming goes to the command that asks', async () => {
+  const calls = [];
+  const inv = confirmable(async (c, a) => { calls.push(c); if (c === 'save_settings' && a.ask) throw NEEDS_CONFIRM; if (a.bad) throw 'bad address'; return 'ok'; });
+  assert.strictEqual(await inv('save_settings', { ask: 1 }), 'ok');
+  assert.deepStrictEqual(calls, ['save_settings', 'save_settings_confirmed']);
+  await assert.rejects(inv('save_settings', { bad: 1 }), e => e === 'bad address');
+  await inv('runs', {});
+  assert.deepStrictEqual(calls.slice(2), ['save_settings', 'runs']);
+  assert.ok(read(SRC, 'main.rs').includes(`const NEEDS_CONFIRM: &str = "${NEEDS_CONFIRM}";`), 'both sides use the same word');
+});
+
+test('no command shows the "are you sure" box on the main thread (that freezes the whole app)', () => {
+  let seen = 0;
+  for (const f of fs.readdirSync(SRC).filter(f => f.endsWith('.rs'))) {
+    const src = read(SRC, f);
+    for (const m of src.matchAll(/#\[tauri::command(\(async\))?\]\s*(?:pub )?(async )?fn (\w+)[\s\S]*?\n}\n/g)) {
+      const body = m[0];
+      if (!body.includes('native_confirm(')) continue;
+      seen++;
+      if (m[2]) assert.ok(/spawn_blocking\((move )?\|\| mm_sys::native_confirm/.test(body), `${f}: ${m[3]} waits for the box on an async worker`);
+      else assert.ok(m[1], `${f}: ${m[3]} waits for the box on the main thread`);
+    }
+  }
+  assert.ok(seen >= 10, 'found only ' + seen);
+});
+
+test('an old answer about the settings never replaces a newer change', async () => {
+  const r = rig(() => true, 5);
+  const before = r.sv.asking();
+  r.change('theme', 'light');
+  assert.strictEqual(before(), false, 'a change is waiting');
+  await r.sv.flush();
+  assert.strictEqual(before(), false, 'it was asked before the save');
+  const after = r.sv.asking();
+  assert.strictEqual(after(), true);
+  r.sv.incoming({ ...r.page, mode: 'visual' });
+  assert.strictEqual(after(), false, 'changed in another window meanwhile');
+  assert.match(read(UI, 'app.js'), /const fresh=SV\.asking\(\),s=await inv\('app_state'\)/);
+});
+
+test('no command waits for another program on the main thread', () => {
+  for (const f of fs.readdirSync(SRC).filter(f => f.endsWith('.rs'))) {
+    for (const m of read(SRC, f).matchAll(/#\[tauri::command\]\s*(?:pub )?fn (\w+)[\s\S]*?\n}\n/g)) {
+      assert.ok(!/\.output\(\)|Command::new[^;]*\.status\(\)|\.wait\(\)|speech::voices\(|block_on\(/.test(m[0]), `${f}: ${m[1]} blocks the whole app while it waits`);
+    }
+  }
+});

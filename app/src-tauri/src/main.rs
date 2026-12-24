@@ -103,38 +103,72 @@ async fn app_state(st: State<'_, AppState>) -> R<Value> {
     }))
 }
 
-#[tauri::command]
-fn save_settings(st: State<'_, AppState>, app: AppHandle, mut settings: Settings) -> R<()> {
+fn check_settings_urls(settings: &Settings) -> R<()> {
     // Addresses typed in Settings become places requests (and a saved key) go to.
     guard::check_http_url(&settings.base_url, true)?;
     guard::check_http_url(&settings.stt_base_url, true)?;
-    guard::check_http_url(&settings.relay_url, true)?;
-    let old = st.rt.settings();
-    settings.follow_speed_change(&old);
-    let sensitive_change = (old.always_ask && !settings.always_ask)
-        || (old.local_only && !settings.local_only)
-        || (!old.delegate_writes && settings.delegate_writes)
-        || (!old.remote_can_use_connectors && settings.remote_can_use_connectors)
-        || (!old.remote_enabled && settings.remote_enabled)
-        || (!old.relay_lan && settings.relay_lan)
-        || old.relay_url != settings.relay_url
-        || old.base_url != settings.base_url
-        || old.stt_base_url != settings.stt_base_url;
-    if sensitive_change && !mm_sys::native_confirm("Change security settings?", &format!("Confirm changes to Marsmelo's permissions or service destinations.\nModel: {}\nSpeech: {}\nRelay: {}", settings.base_url, settings.stt_base_url, settings.relay_url)) {
-        return Err("Settings change cancelled".into());
-    }
-    st.rt.save_settings(&settings).map_err(aerr)?;
+    guard::check_http_url(&settings.relay_url, true)
+}
+
+/// Does this change weaken a protection or send data somewhere new?
+fn sensitive_change(old: &Settings, new: &Settings) -> bool {
+    (old.always_ask && !new.always_ask)
+        || (old.local_only && !new.local_only)
+        || (!old.delegate_writes && new.delegate_writes)
+        || (!old.remote_can_use_connectors && new.remote_can_use_connectors)
+        || (!old.remote_enabled && new.remote_enabled)
+        || (!old.relay_lan && new.relay_lan)
+        || old.relay_url != new.relay_url
+        || old.base_url != new.base_url
+        || old.stt_base_url != new.stt_base_url
+}
+
+fn apply_settings(st: &AppState, app: &AppHandle, old: &Settings, settings: &Settings) -> R<()> {
+    st.rt.save_settings(settings).map_err(aerr)?;
     let problems = if old.hotkey != settings.hotkey || old.push_to_talk_hotkey != settings.push_to_talk_hotkey || old.call_hotkey != settings.call_hotkey {
-        reconcile_shortcuts(&app, &settings)
+        reconcile_shortcuts(app, settings)
     } else {
         vec![]
     };
-    let _ = app.emit("settings", &settings);
+    let _ = app.emit("settings", settings);
     if let Ok(remote) = st.remote() {
         // Applied by the service's single worker, newest settings only.
-        remote.submit(&settings);
+        remote.submit(settings);
     }
     if problems.is_empty() { Ok(()) } else { Err(format!("Saved, but {}", problems.join("; "))) }
+}
+
+/// Runs on the main thread, so saves keep their order. A change that needs the system's "are you sure" box
+/// is refused here with this word; the page then calls `save_settings_confirmed`.
+const NEEDS_CONFIRM: &str = "confirm-needed";
+
+#[tauri::command]
+fn save_settings(st: State<'_, AppState>, app: AppHandle, mut settings: Settings) -> R<()> {
+    check_settings_urls(&settings)?;
+    let old = st.rt.settings();
+    settings.follow_speed_change(&old);
+    if sensitive_change(&old, &settings) {
+        return Err(NEEDS_CONFIRM.into());
+    }
+    apply_settings(&st, &app, &old, &settings)
+}
+
+/// The same, asking first. The box can stay open for minutes: the app goes on meanwhile, and whatever else
+/// was changed in that time is kept.
+#[tauri::command]
+async fn save_settings_confirmed(st: State<'_, AppState>, app: AppHandle, mut settings: Settings) -> R<()> {
+    check_settings_urls(&settings)?;
+    let old = st.rt.settings();
+    settings.follow_speed_change(&old);
+    if sensitive_change(&old, &settings) {
+        let message = format!("Confirm changes to Marsmelo's permissions or service destinations.\nModel: {}\nSpeech: {}\nRelay: {}", settings.base_url, settings.stt_base_url, settings.relay_url);
+        if !tokio::task::spawn_blocking(move || mm_sys::native_confirm("Change security settings?", &message)).await.unwrap_or(false) {
+            return Err("Settings change cancelled".into());
+        }
+    }
+    let now = st.rt.settings();
+    let merged = now.with_changes(&old, &settings);
+    apply_settings(&st, &app, &now, &merged)
 }
 
 /// Switch Background / Visual from the command bar or tray.
@@ -204,7 +238,7 @@ async fn remote_reset_pairing(st: State<'_, AppState>) -> R<()> {
     remote.reset_pairing(&st.rt.settings()).await.map_err(aerr)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn set_api_key(st: State<'_, AppState>, key: Option<String>) -> R<bool> {
     if !mm_sys::native_confirm("Change saved model key?", "Allow Marsmelo to change or remove the saved model credential?") { return Err("Key change cancelled".into()); }
     st.rt.set_api_key(key.as_deref()).map_err(aerr)?;
@@ -284,7 +318,7 @@ async fn connect_speed(st: State<'_, AppState>, key: Option<String>, base_url: S
 }
 
 /// Save a connection: key to the Keychain (when one was typed), provider, base URL and model to Settings.
-#[tauri::command]
+#[tauri::command(async)]
 fn connect_save(st: State<'_, AppState>, app: AppHandle, key: Option<String>, openrouter: bool, provider_name: String, base_url: String, model: String) -> R<Value> {
     guard::check_http_url(&base_url, false)?;
     if !mm_sys::native_confirm("Save model connection?", &format!("Use the model service at {base_url} and allow updating its saved credential?")) { return Err("Connection change cancelled".into()); }
@@ -467,7 +501,7 @@ fn app_bundle_path(exe: &std::path::Path) -> Option<&std::path::Path> {
     exe.parent()?.ancestors().find(|p| p.extension().is_some_and(|ext| ext == "app"))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn reveal_app() -> R<()> {
     #[cfg(target_os = "macos")]
     {
@@ -500,7 +534,7 @@ mod bundle_tests {
 
 /// Forget Marsmelo's saved permission so macOS asks again. Fixes the "it is switched on but
 /// still says Needed" case that happens after the app is rebuilt or updated.
-#[tauri::command]
+#[tauri::command(async)]
 fn reset_permissions() -> R<()> {
     if cfg!(windows) {
         return Ok(()); // nothing is remembered per app on Windows
@@ -1130,7 +1164,7 @@ fn speak_test(st: State<'_, AppState>, text: Option<String>, voice: Option<Strin
 }
 
 /// Installed system voices, for the Settings picker.
-#[tauri::command]
+#[tauri::command(async)]
 fn voices() -> Vec<mm_core::speech::Voice> {
     mm_core::speech::voices()
 }
@@ -2152,6 +2186,7 @@ fn main() {
             timeline::automation_status,
             app_state,
             save_settings,
+            save_settings_confirmed,
             set_mode,
             remote_status,
             remote_reset_pairing,

@@ -76,6 +76,11 @@ pub fn keychain_token() -> Option<String> {
     mm_sys::secrets::get_string(SERVICE, ACCOUNT).filter(|t| !t.trim().is_empty())
 }
 
+/// Is a token saved? Does not read it, so the Keychain never has to ask.
+pub fn has_keychain_token() -> bool {
+    mm_sys::secrets::exists(SERVICE, ACCOUNT)
+}
+
 pub fn set_keychain_token(token: Option<&str>) -> Result<()> {
     match token.map(str::trim).filter(|t| !t.is_empty()) {
         Some(t) => {

@@ -1,6 +1,6 @@
 (()=>{
 'use strict';
-const {invoke:_inv}=window.__TAURI__.core,{listen}=window.__TAURI__.event;
+const _inv=MMSave.confirmable(window.__TAURI__.core.invoke),{listen}=window.__TAURI__.event;
 const ERR=Symbol('err');
 const $=(s,r=document)=>r.querySelector(s);
 const $$=(s,r=document)=>[...r.querySelectorAll(s)];
@@ -84,8 +84,8 @@ function updateFoot(){
   window.MMTimeline&&MMTimeline.paintChip();
 }
 async function refreshState(){
-  const s=await inv('app_state');if(s===ERR)return;
-  S.st=s;if(!savePending)S.settings=s.settings;applyTheme();updateFoot();
+  const fresh=SV.asking(),s=await inv('app_state');if(s===ERR)return;
+  S.st=s;if(fresh())S.settings=s.settings;applyTheme();updateFoot();
   if(s.running&&!S.R)S.R=newR({run_id:0,chat_id:S.chatId,task:'',brain:s.settings.brain_model,desktop:'mac'});
 }
 
@@ -117,8 +117,11 @@ async function renderMain(){
   view.style.overflow=(S.page==='home'&&hasThread())?'hidden':'';
   view.scrollTop=0;
   const fn={home:pHome,timeline:()=>MMTimeline.page(),routines:pRoutines,memory:pMemory,connectors:pConnectors,bots:pBots,usage:pUsage,settings:pSettings}[S.page]||MMX.pages[S.page];
-  const html=await fn(tok);
+  /* A page that takes a moment to collect its numbers says so, instead of leaving the old page there. */
+  const slow=S.drawn===S.page?0:setTimeout(()=>{if(tok===S.tok)view.innerHTML='<div class="empty">Loading…</div>';},250);
+  let html;try{html=await fn(tok);}finally{clearTimeout(slow);}
   if(tok!==S.tok||html==null)return;
+  S.drawn=S.page;
   if(typeof html==='string')view.innerHTML=html;
   const after=AFTER[S.page];if(after)after(tok);
 }
@@ -666,16 +669,15 @@ async function setChannel(v){
   if(window.MMUpdate)await window.MMUpdate.refresh();
   if(S.page==='settings'){const y=view.scrollTop;await renderMain();view.scrollTop=y;}
 }
-let saveT,savePending=false,saveMsg='Saved';
-function queueSave(msg){savePending=true;if(msg)saveMsg=msg;clearTimeout(saveT);saveT=setTimeout(flushSave,450);}
-async function flushSave(){
-  clearTimeout(saveT);if(!savePending)return;
-  const msg=saveMsg;saveMsg='Saved';
-  const r=await inv('save_settings',{settings:S.settings});
-  savePending=false;
-  if(r!==ERR)toast(msg);
-  updateFoot();
-}
+/* One save at a time, see save.js. */
+const SV=MMSave.saver({
+  get:()=>S.settings,
+  set:(v,redraw)=>{S.settings=v;applyTheme();updateFoot();if(redraw&&S.page==='settings'){const y=view.scrollTop;renderMain().then(()=>{view.scrollTop=y;});}},
+  send:async settings=>(await inv('save_settings',{settings}))!==ERR,
+  reload:async()=>{const s=await _inv('app_state').catch(()=>null);return s&&s.settings;},
+  toast,after:updateFoot
+});
+const queueSave=m=>SV.queue(m),flushSave=()=>SV.flush();
 const SETTING_MSG={practice:on=>on?'Practice mode is on':'Practice mode is off'};
 async function setSetting(k,v,rerender){
   S.settings[k]=v;if(k==='theme')applyTheme();
@@ -810,7 +812,7 @@ document.addEventListener('change',async e=>{
   if(el.dataset.chg==='conn-toggle'){const c=S.conn.stored.find(c=>c.id===Number(el.dataset.id));const r=await inv('save_connector',{connector:{...c,enabled:el.checked}});if(r!==ERR)renderMain();}
   if(el.dataset.s&&el.type==='checkbox'){
     const k=el.dataset.s;
-    if(k==='remote_enabled'||k==='relay_embedded'||k==='relay_lan'){S.settings[k]=el.checked;savePending=true;await flushSave();renderMain();return;}
+    if(k==='remote_enabled'||k==='relay_embedded'||k==='relay_lan'){S.settings[k]=el.checked;queueSave();await flushSave();renderMain();return;}
     setSetting(k,el.checked,k==='practice');
   }
 });
@@ -860,7 +862,7 @@ window.MMApp={S,inv,ERR,toast,modal,closeModal,esc,ic,ago,when,money,dur,cap,nf,
 listen('mm',e=>onMM(e.payload||{}));
 Object.assign(MMX,{S,PAGES,TITLES,AFTER,inv,ERR,toast,modal,closeModal,esc,ic,money,nf,ago,sw,seg,row,setSetting,renderNav,renderMain,refreshState,view});
 listen('mm-error',e=>{toast(errText(e.payload),'err');if(S.R&&!S.R.fin){S.R.lines.push({k:'note',text:errText(e.payload)});paintRun();}});
-listen('settings',e=>{if(!savePending)S.settings=e.payload;applyTheme();updateFoot();});
+listen('settings',e=>{SV.incoming(e.payload);applyTheme();updateFoot();});
 (async()=>{
   await refreshState();await loadChats();
   // One ongoing conversation: open on it (unless it went idle or was closed).
