@@ -237,3 +237,11 @@ async fn a_routine_over_budget_is_skipped_not_left_waiting() {
     assert_eq!(out.status, RunStatus::Stopped);
     assert!(out.summary.contains("budget"), "{}", out.summary);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn make_it_bigger_is_about_drawings_only_when_there_are_some() {
+    let r = rig(Arc::new(|_| (NOW, vec![("done", json!({"summary": "ok"}))])));
+    assert!(r.rt.plan_instant("make it bigger").await.is_none(), "the person means what they are working on");
+    r.rt.drawings.store(1, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(r.rt.plan_instant("make it bigger").await.unwrap().id, "draw_bigger");
+}

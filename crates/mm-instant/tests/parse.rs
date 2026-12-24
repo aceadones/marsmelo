@@ -304,3 +304,28 @@ fn casual_phrasing_and_on_screen_names() {
         assert!(!matches!(p(t).map(|i| i.actions), Some(a) if matches!(a.as_slice(), [Action::PressLabel { .. }])), "{t}");
     }
 }
+
+/// These say more than one thing, or describe the text instead of giving it: the model does them.
+#[test]
+fn half_understood_requests_go_to_the_model() {
+    for t in [
+        "search google for cats and open the first result",
+        "google lofi beats and play the first one",
+        "type my email address",
+        "type a reply to Sam saying yes",
+        "type hello in the search box",
+    ] {
+        none(t);
+    }
+    // Two plain steps stay two steps, instead of one long text.
+    assert!(matches!(acts("type hello and click send").as_slice(), [Action::Type { text }, Action::PressLabel { label }] if text == "hello" && label == "send"));
+    assert_eq!(acts("type the quick brown fox"), [Action::Type { text: "the quick brown fox".into() }]);
+    assert_eq!(acts("type salt and pepper"), [Action::Type { text: "salt and pepper".into() }]);
+    assert_eq!(acts("search google for rock and roll")[0], Action::OpenUrl { url: "https://www.google.com/search?q=rock+and+roll".into(), app: None });
+}
+
+#[test]
+fn open_downloads_uses_the_finder_shortcut_for_downloads() {
+    // Shift-Command-L is the Library.
+    assert!(matches!(&acts("open downloads")[1], Action::Key { combo } if combo == "cmd+alt+l"));
+}

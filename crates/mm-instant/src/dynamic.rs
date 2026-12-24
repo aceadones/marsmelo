@@ -20,6 +20,29 @@ fn starts_with(l: &[&str], pat: &[&str]) -> bool {
     l.len() >= pat.len() && l[..pat.len()] == *pat
 }
 
+/// Verbs that begin another step after "and" or "then".
+const NEXT_STEP: &[&str] = &["press", "hit", "click", "tap", "send", "submit", "select", "choose", "open", "save", "go", "play", "copy", "paste", "reply", "tell", "close", "scroll", "add", "buy", "download", "delete", "read", "show"];
+
+/// "... and open the first result": more than one step, so not only a search or only typing.
+fn has_next_step(l: &[&str]) -> bool {
+    l.windows(2).skip(1).any(|w| matches!(w[0], "and" | "then") && (NEXT_STEP.contains(&w[1]) || w[1] == "then"))
+}
+
+/// Words after "type" that describe the text instead of being it: "my email", "a reply to Sam",
+/// "hello in the search box".
+fn describes_text(l: &[&str]) -> bool {
+    const MINE: &[&str] = &["name", "email", "address", "phone", "number", "password", "passcode", "pin", "birthday", "username"];
+    const PIECE: &[&str] = &["message", "reply", "response", "email", "mail", "note", "summary", "list", "answer", "comment", "paragraph", "essay", "poem", "letter", "caption"];
+    const PLACE: &[&str] = &["box", "field", "bar", "document", "doc", "chat", "note", "window", "editor", "cell", "form", "terminal", "page", "app", "message", "input", "file"];
+    match l {
+        ["my", rest @ ..] if rest.len() <= 3 && rest.iter().any(|w| MINE.contains(w)) => return true,
+        ["a" | "an" | "the", rest @ ..] if rest.iter().take(3).any(|w| PIECE.contains(w)) => return true,
+        _ => {}
+    }
+    let place = l.iter().rposition(|w| matches!(*w, "in" | "into" | "inside"));
+    place.is_some_and(|p| p > 0 && matches!(l.get(p + 1), Some(&"the" | &"this" | &"that" | &"my")) && l.last().is_some_and(|w| PLACE.contains(w)))
+}
+
 // ------------------------------------------------------------------ type
 
 pub fn type_text(toks: &[Tok]) -> Option<Instant> {
@@ -41,6 +64,11 @@ pub fn type_text(toks: &[Tok]) -> Option<Instant> {
         }
     }
     let text = toks[from..end].iter().map(|t| t.orig.as_str()).collect::<Vec<_>>().join(" ");
+    let quoted = text.starts_with(['"', '“']) && text.ends_with(['"', '”']);
+    let l = lows(&toks[from..end]);
+    if !quoted && (has_next_step(&l) || describes_text(&l)) {
+        return None;
+    }
     let text = text.trim().trim_matches(['"', '“', '”']).to_string();
     if text.is_empty() || text.chars().count() > 400 {
         return None;
@@ -247,6 +275,9 @@ pub fn scroll(toks: &[Tok]) -> Option<Instant> {
 
 pub fn search(toks: &[Tok]) -> Option<Instant> {
     let l = lows(toks);
+    if has_next_step(&l) {
+        return None;
+    }
     let join = |a: usize, b: usize| toks[a..b].iter().map(|t| t.orig.as_str()).collect::<Vec<_>>().join(" ");
     let engine_of = |name: &str| sites::SEARCH.iter().find(|(names, _)| names.contains(&name)).map(|(n, u)| (n[0], *u));
     let (engine, q): ((&str, &str), String);
