@@ -104,7 +104,11 @@ fn capture_without(wins: &[WinInfo], hidden: &[u32], rect: (f64, f64, f64, f64),
 pub fn capture_region(x: f64, y: f64, w: f64, h: f64, max_side: u32) -> Result<Shot> {
     let dir = std::env::temp_dir().join("marsmelo");
     std::fs::create_dir_all(&dir)?;
-    let path = dir.join(format!("shot-{}.jpg", std::process::id()));
+    // Each picture has its own file: a Live call and a task can look at the same moment, and one
+    // must not read or remove the other's.
+    static SHOT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = SHOT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let path = dir.join(format!("shot-{}-{n}.jpg", std::process::id()));
     let wins = on_screen_windows();
     let hidden = overlay_window_ids(&wins, std::process::id() as i32);
     let mut overlay_excluded = true;
@@ -127,8 +131,9 @@ pub fn capture_region(x: f64, y: f64, w: f64, h: f64, max_side: u32) -> Result<S
         .arg(&path)
         .output();
     let (px_w, px_h) = image_size(&path).unwrap_or((w as u32, h as u32));
-    let bytes = std::fs::read(&path)?;
+    let bytes = std::fs::read(&path);
     let _ = std::fs::remove_file(&path);
+    let bytes = bytes?;
     Ok(Shot { jpeg_b64: base64::engine::general_purpose::STANDARD.encode(bytes), x, y, w, h, px_w, px_h, overlay_excluded })
 }
 

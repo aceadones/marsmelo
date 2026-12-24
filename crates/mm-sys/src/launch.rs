@@ -34,6 +34,19 @@ const BUILTIN: &[(&str, &[&str], &str)] = &[
     ("Maps", &[], "bingmaps:"),
 ];
 
+/// Is this window title one of the app called `name`? Windows programs put their name last
+/// ("report - Visual Studio Code") or alone ("Calculator"). A name that only appears somewhere in
+/// the title does not count: "Release notes - Google Chrome" is not Notes.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn title_is_of(title: &str, name: &str) -> bool {
+    // Edge writes an invisible character inside its own name.
+    let plain = |s: &str| startmenu::norm(&s.replace('\u{200b}', ""));
+    let q = plain(name);
+    let last = plain([" - ", " – ", " — ", " | "].iter().fold(title, |t, s| t.rsplit(s).next().unwrap_or(t)));
+    // "Microsoft Word" signs its windows "Word".
+    q.len() >= 3 && !last.is_empty() && (last == q || q.strip_prefix("microsoft ").is_some_and(|q| q == last))
+}
+
 /// The built-in apps as (name shown, other names, shell target).
 pub fn builtin_apps() -> impl Iterator<Item = (&'static str, &'static [&'static str], &'static str)> {
     BUILTIN.iter().copied()
@@ -86,6 +99,19 @@ mod tests {
         assert_eq!(builtin("spotify"), None);
         assert_eq!(builtin("task manager"), Some("taskmgr.exe"));
         assert_eq!(builtin("chrome"), Some("chrome.exe"));
+    }
+
+    #[test]
+    fn window_titles_name_their_app_last() {
+        assert!(title_is_of("Calculator", "calculator"));
+        assert!(title_is_of("main.rs - marsmelo - Visual Studio Code", "visual studio code"));
+        assert!(title_is_of("Chat | Sam - Lee | Microsoft Teams", "Microsoft Teams"));
+        assert!(title_is_of("Document1 - Word", "Microsoft Word"));
+        assert!(title_is_of("News - Personal - Microsoft\u{200b} Edge", "microsoft edge"));
+        // "quit Notes" closed the browser because of a page's title.
+        assert!(!title_is_of("Release notes - Google Chrome", "notes"));
+        assert!(!title_is_of("Spotify Wrapped - Mozilla Firefox", "spotify"));
+        assert!(!title_is_of("", "x") && !title_is_of("Mail", ""));
     }
 
     #[test]
