@@ -393,13 +393,16 @@ impl MarsmeloTools {
     // -------------------------------------------------------------- actions
 
     /// The checks that must hold before a step runs, and again after the person said yes.
-    async fn verify(&self, a: &Act, d: &Arc<dyn Desktop>, gen0: u64) -> Result<Option<View>, ToolResult> {
+    /// `approved`: the person took their time to answer, and the fence is not refused for its age alone
+    /// (everything it stands for is compared with the screen below).
+    async fn verify(&self, a: &Act, d: &Arc<dyn Desktop>, gen0: u64, approved: bool) -> Result<Option<View>, ToolResult> {
         if self.sess.is_stopped() || self.sess.generation() != gen0 {
             return Err(stopped_result());
         }
         let stale = |e: FenceError| failed("stale", json!({"reason": e.reason(), "next": "Call marsmelo_observe again, then act on what it shows."}));
         if let Some(t) = &a.fence {
-            check_fence_token(t, &self.sess.id, self.sess.generation(), self.sess.latest()).map_err(stale)?;
+            let latest = self.sess.latest().map(|(o, age)| (o, if approved { Duration::ZERO } else { age }));
+            check_fence_token(t, &self.sess.id, self.sess.generation(), latest).map_err(stale)?;
         } else if a.fence_required {
             return Err(failed("fence_required", json!({"reason": format!("{} needs the fence from marsmelo_observe, so it can be refused if the screen moved on.", a.tool)})));
         }
@@ -421,6 +424,19 @@ impl MarsmeloTools {
         Ok(Some(now))
     }
 
+    /// [`Self::verify`] once the person said yes. Their dialog was in front until now, and the app behind
+    /// it needs a moment to come back.
+    async fn verify_approved(&self, a: &Act, d: &Arc<dyn Desktop>, gen0: u64) -> Result<Option<View>, ToolResult> {
+        let end = Instant::now() + Duration::from_millis(1500);
+        loop {
+            let r = self.verify(a, d, gen0, true).await;
+            if r.is_ok() || self.sess.is_stopped() || Instant::now() >= end {
+                return r;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+
     async fn act(&self, a: Act) -> ToolResult {
         if self.sess.is_stopped() {
             return stopped_result();
@@ -434,7 +450,7 @@ impl MarsmeloTools {
         let d = self.rt.desktop(&s);
         d.set_mode(s.mode);
 
-        let view = match self.verify(&a, &d, gen0).await {
+        let mut view = match self.verify(&a, &d, gen0, false).await {
             Ok(v) => v,
             Err(r) => return r,
         };
@@ -449,7 +465,8 @@ impl MarsmeloTools {
 
         // The one gate: the rules, password fields, permission dialogs.
         let mut ask: Option<(String, String, bool)> = None;
-        match crate::rules::gate(&d, self.rt.app_rules(), a.tool, &a.args, a.id).await {
+        let gated = crate::rules::gate_seen(&d, self.rt.app_rules(), a.tool, &a.args, a.id).await;
+        match gated.verdict.clone() {
             crate::rules::Verdict::Allow => {}
             crate::rules::Verdict::Block { reason, code } => {
                 return failed("blocked", json!({"reason": reason, "code": code, "note": "Do not look for another way around this; tell the person what you need them to do."}));
@@ -492,8 +509,17 @@ impl MarsmeloTools {
                 }
             }
             // The wait may have been long: the screen must still be the one that was approved.
-            if let Err(r) = self.verify(&a, &d, gen0).await {
-                return r;
+            view = match self.verify_approved(&a, &d, gen0).await {
+                Ok(v) => v,
+                Err(r) => return r,
+            };
+            // Also for a step without a fence, like a bare "cmd+return": it goes to whatever is in front.
+            let now = crate::rules::gate_after_dialog(&d, self.rt.app_rules(), a.tool, &a.args, a.id, &gated).await;
+            if now.seen != gated.seen || now.verdict != gated.verdict {
+                return failed("stale", json!({"reason": "The screen changed while the person was being asked, so nothing was done.", "next": "Call marsmelo_observe again, then act on what it shows."}));
+            }
+            if self.sess.is_stopped() || self.sess.generation() != gen0 {
+                return stopped_result();
             }
         }
 
