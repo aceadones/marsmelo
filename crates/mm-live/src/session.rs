@@ -22,6 +22,12 @@ use tokio_tungstenite::tungstenite::{Error as WsError, Message, client::IntoClie
 pub trait ToolHost: Send + Sync {
     /// Run one call to the end. `Err(text)` and `Ok(text)` both go back to the model; `ok` says which.
     async fn call(&self, name: &str, args: Value) -> (bool, String);
+    /// The service took back calls it had made (the person cut in): drop what is waiting or running.
+    fn cancelled(&self) {}
+    /// The person started talking over the model, or pressed interrupt.
+    fn person_cut_in(&self) {}
+    /// The call is over: drop what is waiting or running, and run nothing more.
+    fn ended(&self) {}
 }
 
 /// Screen frames. `grab` may take a while (it runs on a blocking thread); `None` means "no frame now"
@@ -115,6 +121,8 @@ pub async fn run(mut p: SessionParts) -> String {
             }
         }
     };
+    // Tool calls run in their own tasks: without this, a countdown would go on to send after the hang-up.
+    p.host.ended();
     p.sink.flush();
     let _ = p.events.send(LiveEvent::Ended { reason: reason.clone() });
     reason
@@ -258,6 +266,7 @@ async fn once(p: &mut SessionParts, mut ws: Ws, resume: &mut Option<String>, mut
                         }
                         Incoming::Interrupted => {
                             turn.interrupted();
+                            p.host.person_cut_in();
                             let was = p.sink.playing();
                             let played = p.sink.played_ms();
                             p.sink.flush();
@@ -284,7 +293,10 @@ async fn once(p: &mut SessionParts, mut ws: Ws, resume: &mut Option<String>, mut
                                 let _ = tx.send(results);
                             });
                         }
-                        Incoming::ToolCancelled(ids) => cancelled.extend(ids),
+                        Incoming::ToolCancelled(ids) => {
+                            cancelled.extend(ids);
+                            p.host.cancelled();
+                        }
                         Incoming::Resume(h) => *resume = Some(h),
                         Incoming::GoAway => return Outcome::Dropped("the live service asked for a fresh connection".into()),
                         Incoming::Error { message, fatal } => {
@@ -329,6 +341,7 @@ async fn once(p: &mut SessionParts, mut ws: Ws, resume: &mut Option<String>, mut
                     }
                     Gate::BargeIn => {
                         turn.interrupted();
+                        p.host.person_cut_in();
                         let played = p.sink.played_ms();
                         p.sink.flush();
                         let _ = p.events.send(LiveEvent::Interrupted { local: true });
@@ -344,6 +357,8 @@ async fn once(p: &mut SessionParts, mut ws: Ws, resume: &mut Option<String>, mut
             cmd = p.commands.recv() => {
                 match cmd {
                     None | Some(Command::End) => {
+                        // Before the goodbye, which can take a while on a dead connection.
+                        p.host.ended();
                         let _ = ws.close(None).await;
                         return Outcome::End("ended".into());
                     }
@@ -357,6 +372,7 @@ async fn once(p: &mut SessionParts, mut ws: Ws, resume: &mut Option<String>, mut
                     Some(Command::Text(t)) => out!(p.adapter.text(&t)),
                     Some(Command::Interrupt) => {
                         turn.interrupted();
+                        p.host.person_cut_in();
                         let played = p.sink.played_ms();
                         p.sink.flush();
                         let _ = p.events.send(LiveEvent::Interrupted { local: true });

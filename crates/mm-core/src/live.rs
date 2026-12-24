@@ -15,7 +15,7 @@ use async_trait::async_trait;
 use mm_live::{Adapter, FrameSource, ProviderKind, SessionConfig, Stats, ToolDecl, ToolHost};
 use mm_models::ToolSpec;
 use serde_json::{Value, json};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -149,7 +149,7 @@ impl Runtime {
         let brain: Arc<dyn mm_models::Brain> = Arc::new(mm_models::MockBrain);
         let agent = Arc::new(Agent::new(self.clone(), desktop.clone(), brain, model.clone(), settings.clone(), inbox, emit.clone(), run_id, advertised));
         emit(Event::RunStarted { run_id, chat_id, task: "Live voice call".into(), brain: kind.label().into(), desktop: desktop.kind().into() });
-        let host = Arc::new(LiveHost { agent, rt: self.clone(), practice: settings.practice, serial: tokio::sync::Mutex::new(()), pending: AtomicUsize::new(0) });
+        let host = Arc::new(LiveHost { agent, rt: self.clone(), practice: settings.practice, serial: tokio::sync::Mutex::new(()), pending: AtomicUsize::new(0), over: AtomicBool::new(false) });
         Ok(LiveSession {
             kind,
             model,
@@ -242,6 +242,8 @@ pub struct LiveHost {
     serial: tokio::sync::Mutex<()>,
     /// Calls waiting or running. A Stop applies to all of them and wears off when they are done.
     pending: AtomicUsize,
+    /// The call has ended: nothing more runs.
+    over: AtomicBool,
 }
 
 #[async_trait]
@@ -254,10 +256,13 @@ impl ToolHost for LiveHost {
             self.agent.inbox.push(Control::Stop);
             return (true, "Stopped. Tell the person and ask what they want instead.".into());
         }
+        // Counted first, so that `ended` either sees this call or is seen by it.
         self.pending.fetch_add(1, Ordering::SeqCst);
         let r = {
             let _one_at_a_time = self.serial.lock().await;
-            if self.agent.inbox.stopped() {
+            if self.over.load(Ordering::SeqCst) {
+                (false, "The call has ended, so this was not done.".to_string())
+            } else if self.agent.inbox.stopped() {
                 (false, "The person pressed Stop, so this was not done. Tell them and ask what they want.".to_string())
             } else {
                 self.agent.live_tool(name, args).await
@@ -267,6 +272,23 @@ impl ToolHost for LiveHost {
             self.agent.inbox.take_stop();
         }
         r
+    }
+
+    fn cancelled(&self) {
+        if self.pending.load(Ordering::SeqCst) > 0 {
+            self.agent.inbox.push(Control::Stop);
+        }
+    }
+
+    /// They may be saying "no, stop" or "yes, go on": a countdown gets its full time again, so the
+    /// model can hear which before anything is sent.
+    fn person_cut_in(&self) {
+        self.agent.inbox.restart_countdown();
+    }
+
+    fn ended(&self) {
+        self.over.store(true, Ordering::SeqCst);
+        self.cancelled();
     }
 }
 
@@ -384,7 +406,7 @@ mod tests {
         let brain: Arc<dyn mm_models::Brain> = Arc::new(mm_models::MockBrain);
         let advertised = ["press", "set_text", "say", "open_app", "key"].map(String::from);
         let agent = Arc::new(Agent::new(rt.clone(), desk.clone(), brain, "live".into(), settings, Arc::new(crate::agent::Inbox::default()), emit, 1, advertised));
-        let host = Arc::new(LiveHost { agent, rt, practice: true, serial: tokio::sync::Mutex::new(()), pending: AtomicUsize::new(0) });
+        let host = Arc::new(LiveHost { agent, rt, practice: true, serial: tokio::sync::Mutex::new(()), pending: AtomicUsize::new(0), over: AtomicBool::new(false) });
         Rig { host, desk, events }
     }
 
@@ -454,6 +476,39 @@ mod tests {
         r.host.agent.inbox.push(Control::Approve { id });
         let (ok, _) = call.await.unwrap();
         assert!(ok);
+        assert_eq!(pressed(&r), 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn hanging_up_during_a_countdown_never_sends() {
+        let r = rig(false);
+        let send = compose(&r).await;
+        let h = r.host.clone();
+        let call = tokio::spawn(async move { h.call("press", json!({"id": send})).await });
+        // A second action the model had queued behind it.
+        let h = r.host.clone();
+        let next = tokio::spawn(async move { h.call("press", json!({"id": send})).await });
+        confirm_id(&r).await;
+        r.host.ended();
+        assert!(!call.await.unwrap().0);
+        assert!(!next.await.unwrap().0);
+        tokio::time::sleep(Duration::from_millis(1200)).await;
+        assert_eq!(pressed(&r), 0, "the countdown must not outlive the call");
+        assert!(!r.host.call("press", json!({"id": send})).await.0, "nothing starts after the call");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn talking_during_a_countdown_starts_it_over() {
+        let r = rig(false);
+        let send = compose(&r).await;
+        let h = r.host.clone();
+        let call = tokio::spawn(async move { h.call("press", json!({"id": send})).await });
+        confirm_id(&r).await;
+        tokio::time::sleep(Duration::from_millis(700)).await;
+        r.host.person_cut_in();
+        tokio::time::sleep(Duration::from_millis(700)).await;
+        assert_eq!(pressed(&r), 0, "1.4 s in, but only 0.7 s since they spoke");
+        assert!(call.await.unwrap().0, "nobody said stop: it goes on");
         assert_eq!(pressed(&r), 1);
     }
 

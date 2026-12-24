@@ -13,7 +13,7 @@ use mm_models::{Brain, ChatRequest, Message, StreamEvent, ToolCall, ToolSpec, Us
 use mm_store::MemoryKind;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::{Notify, mpsc};
@@ -32,6 +32,8 @@ pub struct Inbox {
     asking: AtomicBool,
     answers: Mutex<VecDeque<String>>,
     steers: Mutex<Vec<String>>,
+    /// Goes up when a running countdown should start over (the person began to speak on a call).
+    restarts: AtomicU64,
     notify: Notify,
 }
 
@@ -76,6 +78,11 @@ impl Inbox {
     pub(crate) fn take_stop(&self) -> bool {
         self.stopped.swap(false, Ordering::SeqCst)
     }
+    /// Give a countdown in progress its full time again.
+    pub(crate) fn restart_countdown(&self) {
+        self.restarts.fetch_add(1, Ordering::SeqCst);
+        self.notify.notify_waiters();
+    }
     /// Wait for the countdown; true = go ahead.
     pub(crate) async fn countdown(&self, id: u32, secs: u32, needs_ok: bool) -> bool {
         self.awaiting.lock().unwrap().insert(id); // normally already registered before the prompt
@@ -85,10 +92,17 @@ impl Inbox {
         r
     }
     async fn countdown_inner(&self, id: u32, secs: u32, needs_ok: bool) -> bool {
-        let deadline = Instant::now() + Duration::from_secs(secs as u64);
+        let full = Duration::from_secs(secs as u64);
+        let mut deadline = Instant::now() + full;
+        let mut seen = self.restarts.load(Ordering::SeqCst);
         loop {
             if self.stopped() {
                 return false;
+            }
+            let restarts = self.restarts.load(Ordering::SeqCst);
+            if restarts != seen {
+                seen = restarts;
+                deadline = Instant::now() + full;
             }
             if let Some(d) = self.decisions.lock().unwrap().remove(&id) {
                 return d;
