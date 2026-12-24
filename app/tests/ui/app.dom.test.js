@@ -38,6 +38,8 @@ async function open(page = 'index.html', fake = {}) {
   });
   const w = dom.window, d = w.document;
   windows.push(w);
+  // Up to 10 s for a slow machine: the main window has drawn its menu, then it settles.
+  for (let i = 0; i < 200 && (d.readyState !== 'complete' || (page === 'index.html' && d.querySelectorAll('#nav button').length < 5)); i++) await sleep(50);
   await sleep(400);
   const $ = s => d.querySelector(s);
   return {

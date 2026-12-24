@@ -147,7 +147,7 @@ async fn pairing_needs_the_code_shown_on_the_mac() {
     assert_eq!(load_settings(&r.rt).chats[0].id, 42);
     assert_eq!(load_settings(&r.rt).chats[0].name, "Amal");
     assert!(r.svc.status()["pairing"].is_null());
-    assert!(r.mock.texts().iter().any(|t| t.starts_with("Paired")));
+    until("the welcome", || r.mock.texts().iter().any(|t| t.starts_with("Paired"))).await;
     // Nothing was ever said to chat 43.
     assert!(r.mock.sent.lock().unwrap().iter().all(|m| m["chat_id"] != 43));
 }
