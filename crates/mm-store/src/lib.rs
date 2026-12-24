@@ -618,6 +618,15 @@ impl Store {
         Ok(())
     }
 
+    /// Add what a run spent after it had finished (working out what to remember).
+    pub fn add_run_usage(&self, id: i64, cost_usd: f64, tokens_in: i64, tokens_out: i64) -> Result<()> {
+        self.lock().execute(
+            "UPDATE runs SET cost_usd=cost_usd+?2,tokens_in=tokens_in+?3,tokens_out=tokens_out+?4 WHERE id=?1",
+            params![id, cost_usd, tokens_in, tokens_out],
+        )?;
+        Ok(())
+    }
+
     pub fn list_runs(&self, limit: usize) -> Result<Vec<Run>> {
         let c = self.lock();
         let mut st = c.prepare(

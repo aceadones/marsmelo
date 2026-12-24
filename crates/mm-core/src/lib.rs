@@ -787,7 +787,7 @@ impl Runtime {
             a.run_id = run_id;
             a.chat_id = chat_id;
         }
-        let _slot = reservation; // frees the slot when this function ends
+        let slot = reservation; // freed when the run has finished, or when this function ends early
         let history = self.chat_history(chat_id);
 
         if let Some(c) = chat_id {
@@ -859,10 +859,6 @@ impl Runtime {
                 let _ = self.store.record_skill_use(r.id, true);
             }
             self.learn_instant(task, &agent.calls());
-            if settings.learn && model != "offline-demo" {
-                let u = agent::reflect(self, &*brain, &model, task, &out.summary, &emit).await;
-                out.usage.add(&u);
-            }
         }
 
         let ms = started.elapsed().as_millis() as u64;
@@ -881,6 +877,17 @@ impl Runtime {
         }
         self.budget_check(0.0, &emit);
         emit(Event::Finished { run_id, status: out.status, summary: out.summary.clone(), steps: out.steps, cost_usd: out.usage.cost_usd, ms });
+        // The person has their answer and can ask for the next thing. What to remember from this one
+        // is one more model call, so it happens after, and never holds anything up.
+        drop(slot);
+        if out.status == RunStatus::Done && settings.learn && model != "offline-demo" {
+            let limit = std::time::Duration::from_secs(30);
+            if let Ok(u) = tokio::time::timeout(limit, agent::reflect(self, &*brain, &model, task, &out.summary, &emit)).await {
+                let _ = self.store.add_run_usage(run_id, u.cost_usd, u.input_tokens as i64, u.output_tokens as i64);
+                out.usage.add(&u);
+                self.budget_check(0.0, &emit);
+            }
+        }
         Ok(out)
     }
 
