@@ -66,48 +66,21 @@ pub enum AgentEvent {
 
 // ---------------------------------------------------------------- detection
 
-fn candidate_dirs() -> Vec<PathBuf> {
-    let mut dirs: Vec<PathBuf> = Vec::new();
-    if let Some(path) = std::env::var_os("PATH") {
-        dirs.extend(std::env::split_paths(&path));
-    }
-    dirs.push("/opt/homebrew/bin".into());
-    dirs.push("/usr/local/bin".into());
-    if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from) {
-        dirs.push(home.join(".local/bin"));
-        dirs.push(home.join(".claude/local"));
-        dirs.push(home.join(".npm-global/bin"));
-    }
-    dirs
-}
-
-#[cfg(unix)]
-fn is_executable(p: &Path) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::metadata(p)
-        .map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-        .unwrap_or(false)
-}
-
-/// Windows has no executable bit: a file is a candidate when it is a file with a launchable extension.
-#[cfg(not(unix))]
-fn is_executable(p: &Path) -> bool {
-    let launchable = p
-        .extension()
-        .and_then(|e| e.to_str())
-        .is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "exe" | "cmd" | "bat" | "com"));
-    launchable && std::fs::metadata(p).map(|m| m.is_file()).unwrap_or(false)
-}
-
 fn find_binary(name: &str) -> Option<PathBuf> {
-    candidate_dirs()
-        .into_iter()
-        .map(|d| d.join(name))
-        .find(|p| is_executable(p))
+    mm_sys::programs::find(name)
+}
+
+/// A command for one of the CLIs. Many are scripts that start `node` by name, so they get the full PATH.
+fn command(path: impl AsRef<std::ffi::OsStr>) -> Command {
+    let mut c = Command::new(path);
+    if let Some(p) = mm_sys::programs::child_path() {
+        c.env("PATH", p);
+    }
+    c
 }
 
 async fn read_version(path: &Path) -> Option<String> {
-    let fut = Command::new(path)
+    let fut = command(path)
         .arg("--version")
         .stdin(Stdio::null())
         .stderr(Stdio::null())
@@ -473,7 +446,7 @@ pub fn run(
     on_event: impl Fn(AgentEvent) + Send + Sync + 'static,
 ) -> anyhow::Result<RunHandle> {
     let args = build_args(info, &opts);
-    let mut cmd = Command::new(&info.path);
+    let mut cmd = command(&info.path);
     cmd.args(&args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

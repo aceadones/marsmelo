@@ -835,7 +835,7 @@ impl Agent {
             }
             "wait" => {
                 let secs = args["seconds"].as_f64().unwrap_or(1.0).clamp(0.1, 5.0);
-                tokio::time::sleep(Duration::from_secs_f64(secs)).await;
+                let _ = tokio::time::timeout(Duration::from_secs_f64(secs), self.inbox.until_stopped()).await;
                 StepResult { stop_batch: true, ..StepResult::ok("waited") }
             }
             "find_on_screen" => {
@@ -905,7 +905,10 @@ impl Agent {
             }
             "delegate" => self.delegate(&s("agent"), &s("task"), &s("folder")).await?,
             name if name.starts_with("mcp_") => {
-                let (ok, text) = self.rt.connectors.call(name, args.clone()).await?;
+                let (ok, text) = tokio::select! {
+                    r = self.rt.connectors.call(name, args.clone()) => r?,
+                    _ = self.inbox.until_stopped() => return Ok(StepResult::fail("stopped")),
+                };
                 let text = tools::short(&text, 4000);
                 StepResult { ok, stop_batch: false, text, finished: None, recipe: Some(format!("Use {name}")) }
             }
