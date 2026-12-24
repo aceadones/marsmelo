@@ -51,12 +51,30 @@ pub fn report_startup_error(error: anyhow::Error) {
         "Marsmelo could not finish the reset. Reopen Marsmelo to discard an interrupted reset safely.\n{}",
         aerr(error)
     );
-    eprintln!("{message}");
+    startup_alert("Reset incomplete", &message);
+}
+
+/// The data folder could not be opened: say why, instead of an app that never appears.
+pub fn report_open_error(data: &std::path::Path, error: &anyhow::Error) {
+    startup_alert("Marsmelo could not start", &open_error_text(data, error));
+}
+
+fn open_error_text(data: &std::path::Path, error: &anyhow::Error) -> String {
+    let why = mm_sys::redact::redact(&format!("{error:#}"));
+    if why.contains("is newer than this build") {
+        return format!("Your chats and settings were last used by a newer Marsmelo, and this older one cannot read them. Nothing was changed. Install the latest version to go on.\n\n{why}");
+    }
+    format!("Its data folder could not be opened. Nothing was deleted.\n\nFolder: {}\n{why}", data.display())
+}
+
+/// An alert that works before any window exists.
+fn startup_alert(title: &str, message: &str) {
+    eprintln!("{title}: {message}");
     #[cfg(windows)]
-    data_reset::report_startup_error(&message);
+    data_reset::startup_alert(title, message);
     #[cfg(target_os = "macos")]
     let _ = std::process::Command::new("/usr/bin/osascript")
-        .args(["-e", "on run argv\n display alert \"Reset incomplete\" message (item 1 of argv) as critical\nend run", &message])
+        .args(["-e", "on run argv\n display alert (item 1 of argv) message (item 2 of argv) as critical\nend run", title, message])
         .status();
 }
 
@@ -117,4 +135,27 @@ pub async fn reset_everything(confirm: String, app: AppHandle, st: State<'_, App
         app.exit(0);
     });
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_folder_from_a_newer_version_gets_a_plain_answer_not_a_crash() {
+        let dir = std::env::temp_dir().join(format!("mm-newer-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        drop(mm_core::Runtime::open_for_diagnostics(&dir).unwrap());
+        // The schema number sits at byte 60 of an SQLite file.
+        let db = dir.join("marsmelo.db");
+        let mut bytes = std::fs::read(&db).unwrap();
+        bytes[60..64].copy_from_slice(&9999u32.to_be_bytes());
+        std::fs::write(&db, bytes).unwrap();
+        let e = mm_core::Runtime::open_for_diagnostics(&dir).err().expect("an older build must refuse it");
+        let text = open_error_text(&dir, &e);
+        assert!(text.contains("newer Marsmelo") && text.contains("Nothing was changed"), "{text}");
+        let other = open_error_text(&dir, &anyhow::anyhow!("disk I/O error"));
+        assert!(other.contains("disk I/O error") && other.contains("Nothing was deleted"), "{other}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

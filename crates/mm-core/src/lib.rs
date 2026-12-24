@@ -409,10 +409,27 @@ pub struct Runtime {
     watches: Mutex<watch::WatchSet>,
 }
 
-/// ~/Library/Application Support/Marsmelo
+/// `~/Library/Application Support/Marsmelo`, or `%APPDATA%\Marsmelo` on Windows.
 pub fn default_data_dir() -> PathBuf {
-    let home = std::env::var("HOME").map(PathBuf::from).unwrap_or_else(|_| PathBuf::from("/tmp"));
-    home.join("Library/Application Support/Marsmelo")
+    data_dir_for(cfg!(windows), |k| std::env::var(k).ok(), |p| p.join("marsmelo.db").is_file())
+}
+
+fn data_dir_for(windows: bool, env: impl Fn(&str) -> Option<String>, in_use: impl Fn(&Path) -> bool) -> PathBuf {
+    let var = |k: &str| env(k).filter(|v| !v.trim().is_empty()).map(PathBuf::from);
+    let mac_style = var("HOME").map(|h| h.join("Library/Application Support/Marsmelo"));
+    if !windows {
+        return mac_style.unwrap_or_else(|| PathBuf::from("/tmp/Library/Application Support/Marsmelo"));
+    }
+    // HOME is not a Windows variable, but Git and some editors set it, and earlier builds went by it:
+    // a folder there that already holds chats stays in use.
+    if let Some(old) = mac_style.filter(|p| in_use(p)) {
+        return old;
+    }
+    // Not %LOCALAPPDATA%\Marsmelo: the installer puts the program itself there.
+    var("APPDATA")
+        .or_else(|| var("USERPROFILE").map(|h| h.join("AppData").join("Roaming")))
+        .unwrap_or_else(std::env::temp_dir)
+        .join("Marsmelo")
 }
 
 impl Runtime {
@@ -1214,6 +1231,21 @@ mod tests {
         let (seen, rt, run_id) = send_run_confirms(RunOrigin::Local).await;
         assert_eq!(seen, vec![false]);
         assert_eq!(rt.store.run_origin(run_id).unwrap(), "local");
+    }
+
+    #[test]
+    fn the_data_folder_belongs_to_the_person_on_both_systems() {
+        let env = |pairs: &'static [(&'static str, &'static str)]| move |k: &str| pairs.iter().find(|(n, _)| *n == k).map(|(_, v)| v.to_string());
+        let (empty, used) = (|_: &Path| false, |_: &Path| true);
+        assert_eq!(data_dir_for(false, env(&[("HOME", "/Users/me")]), empty), Path::new("/Users/me/Library/Application Support/Marsmelo"));
+        // A normal Windows PC has no HOME: never a shared folder like \\tmp.
+        let win = data_dir_for(true, env(&[("APPDATA", "C:/Users/me/AppData/Roaming"), ("USERPROFILE", "C:/Users/me")]), empty);
+        assert_eq!(win, Path::new("C:/Users/me/AppData/Roaming/Marsmelo"));
+        assert_eq!(data_dir_for(true, env(&[("USERPROFILE", "C:/Users/me")]), empty), Path::new("C:/Users/me/AppData/Roaming/Marsmelo"));
+        // HOME set by Git: ignored for a new install, kept when chats are already there.
+        const GIT: &[(&str, &str)] = &[("HOME", "C:/Users/me"), ("APPDATA", "C:/Users/me/AppData/Roaming")];
+        assert_eq!(data_dir_for(true, env(GIT), empty), Path::new("C:/Users/me/AppData/Roaming/Marsmelo"));
+        assert_eq!(data_dir_for(true, env(GIT), used), Path::new("C:/Users/me/Library/Application Support/Marsmelo"));
     }
 
     #[test]

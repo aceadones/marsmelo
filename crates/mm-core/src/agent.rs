@@ -1188,9 +1188,10 @@ fn copied_from_screen(screen: &str, note: &str) -> bool {
 }
 
 fn shellexpand(p: &str) -> String {
-    if let Some(rest) = p.strip_prefix("~/")
-        && let Ok(h) = std::env::var("HOME") {
-            return format!("{h}/{rest}");
+    let rest = if p == "~" { Some("") } else { p.strip_prefix("~/") };
+    if let Some(rest) = rest
+        && let Ok(h) = mm_sys::data_reset::home() {
+            return h.join(rest).to_string_lossy().trim_end_matches('/').to_string();
         }
     p.to_string()
 }

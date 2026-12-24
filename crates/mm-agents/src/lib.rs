@@ -129,7 +129,7 @@ async fn read_version(path: &Path) -> Option<String> {
 fn codex_signed_in() -> Option<bool> {
     let home = std::env::var_os("CODEX_HOME")
         .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".codex")))?;
+        .or_else(|| std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(|h| PathBuf::from(h).join(".codex")))?;
     let bytes = std::fs::read(home.join("auth.json")).ok()?;
     if bytes.is_empty() {
         return Some(false);

@@ -1947,7 +1947,10 @@ fn main() {
         reset::report_startup_error(e);
         return;
     }
-    let rt = Runtime::open(&data).expect("could not open Marsmelo's data folder");
+    let rt = match Runtime::open(&data) {
+        Ok(rt) => rt,
+        Err(e) => return reset::report_open_error(&data, &e),
+    };
 
     let builder = tauri::Builder::default();
     // Windows: lets the tray menu start Marsmelo at sign-in (a registry Run entry).

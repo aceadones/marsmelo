@@ -39,11 +39,13 @@ pub fn native_confirm(title: &str, message: &str) -> bool {
     }
     #[cfg(windows)]
     {
-        use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_YESNO, MB_DEFBUTTON2, MB_ICONWARNING, IDYES};
+        use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_YESNO, MB_DEFBUTTON2, MB_ICONWARNING, MB_SETFOREGROUND, MB_TOPMOST, IDYES};
         use windows::core::PCWSTR;
         let title: Vec<u16> = title.encode_utf16().chain([0]).collect();
         let message: Vec<u16> = message.encode_utf16().chain([0]).collect();
-        unsafe { MessageBoxW(None, PCWSTR(message.as_ptr()), PCWSTR(title.as_ptr()), MB_YESNO | MB_DEFBUTTON2 | MB_ICONWARNING) == IDYES }
+        // On top: the task works in another app, and a question that opens behind it looks like a hang.
+        let style = MB_YESNO | MB_DEFBUTTON2 | MB_ICONWARNING | MB_SETFOREGROUND | MB_TOPMOST;
+        unsafe { MessageBoxW(None, PCWSTR(message.as_ptr()), PCWSTR(title.as_ptr()), style) == IDYES }
     }
     #[cfg(not(any(target_os = "macos", windows)))]
     { let _ = (title, message); false }
