@@ -258,6 +258,7 @@ impl ToolHost for LiveHost {
             self.agent.inbox.push(Control::Stop);
             return (true, "Stopped. Tell the person and ask what they want instead.".into());
         }
+        // Counted first, so that `ended` either sees this call or is seen by it.
         self.pending.fetch_add(1, Ordering::SeqCst);
         let r = {
             let _one_at_a_time = self.serial.lock().await;
@@ -273,6 +274,18 @@ impl ToolHost for LiveHost {
             self.agent.inbox.take_stop();
         }
         r
+    }
+
+    fn cancelled(&self) {
+        if self.pending.load(Ordering::SeqCst) > 0 {
+            self.agent.inbox.push(Control::Stop);
+        }
+    }
+
+    /// They may be saying "no, stop" or "yes, go on": a countdown gets its full time again, so the
+    /// model can hear which before anything is sent.
+    fn person_cut_in(&self) {
+        self.agent.inbox.restart_countdown();
     }
 
     fn hung_up(&self) {
@@ -469,6 +482,21 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn talking_during_a_countdown_starts_it_over() {
+        let r = rig(false);
+        let send = compose(&r).await;
+        let h = r.host.clone();
+        let call = tokio::spawn(async move { h.call("press", json!({"id": send})).await });
+        confirm_id(&r).await;
+        tokio::time::sleep(Duration::from_millis(700)).await;
+        r.host.person_cut_in();
+        tokio::time::sleep(Duration::from_millis(700)).await;
+        assert_eq!(pressed(&r), 0, "1.4 s in, but only 0.7 s since they spoke");
+        assert!(call.await.unwrap().0, "nobody said stop: it goes on");
+        assert_eq!(pressed(&r), 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn cancel_pending_stops_a_waiting_action_and_the_stop_wears_off() {
         let r = rig(true);
         let send = compose(&r).await;
@@ -553,9 +581,13 @@ mod tests {
         while !r.events.lock().unwrap().iter().any(|e| matches!(e, Event::Confirm { .. })) {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
+        // A second action the model had queued behind it.
+        let host = r.host.clone();
+        let queued = tokio::spawn(async move { host.call("press", json!({"id": id})).await });
         r.host.hung_up();
         let (ok, said) = sending.await.unwrap();
         assert!(!ok && t.elapsed() < Duration::from_millis(900), "the countdown (1 s) must not run out: {said} {:?}", t.elapsed());
+        assert!(!queued.await.unwrap().0);
         assert_eq!(r.desk.sent.lock().unwrap().len(), 0, "nothing is sent after hanging up");
         // A call of the model that comes in late does nothing either.
         let (ok, said) = r.host.call("press", json!({"id": id})).await;

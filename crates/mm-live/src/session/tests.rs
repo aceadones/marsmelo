@@ -115,15 +115,24 @@ impl FrameSource for FakeFrames {
 struct FakeHost {
     calls: Mutex<Vec<(String, Value)>>,
     over: AtomicBool,
+    /// "cancelled", "cut in", "ended", in order.
+    told: Mutex<Vec<&'static str>>,
 }
 #[async_trait]
 impl ToolHost for FakeHost {
+    fn cancelled(&self) {
+        self.told.lock().unwrap().push("cancelled");
+    }
+    fn person_cut_in(&self) {
+        self.told.lock().unwrap().push("cut in");
+    }
     async fn call(&self, name: &str, args: Value) -> (bool, String) {
         self.calls.lock().unwrap().push((name.to_string(), args));
         if name == "key" { (false, "blocked by a rule".into()) } else { (true, format!("{name} worked")) }
     }
     fn hung_up(&self) {
         self.over.store(true, Ordering::SeqCst);
+        self.told.lock().unwrap().push("ended");
     }
 }
 
@@ -323,6 +332,28 @@ async fn a_withdrawn_tool_call_gets_no_answer() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn withdrawn_calls_and_the_end_of_the_call_reach_the_host() {
+    let server = Server::bind().await;
+    let mut rig = start(Box::new(GeminiAdapter::new("k").with_url(&server.url)), Options { frame_every: Some(Duration::from_secs(60)), ..quick() }, true);
+    let mut c = gemini_ready(&server).await;
+    c.send(json!({"toolCallCancellation": {"ids": ["x"]}})).await;
+    let host = rig.host.clone();
+    let told = move || host.told.lock().unwrap().clone();
+    for _ in 0..100 {
+        if !told().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(told(), vec!["cancelled"]);
+    rig.cmd.send(Command::End).unwrap();
+    (&mut rig.done).await.unwrap();
+    let mut told = told();
+    told.dedup();
+    assert_eq!(told, vec!["cancelled", "ended"]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn barge_in_cuts_playback_at_once_and_sends_what_was_held_back() {
     let server = Server::bind().await;
     let mut rig = start(Box::new(GeminiAdapter::new("k").with_url(&server.url)), Options { frame_every: Some(Duration::from_secs(60)), ..quick() }, true);
@@ -344,6 +375,7 @@ async fn barge_in_cuts_playback_at_once_and_sends_what_was_held_back() {
     let e = wait_event(&mut rig, |e| matches!(e, LiveEvent::Interrupted { .. })).await;
     assert_eq!(e, LiveEvent::Interrupted { local: true });
     assert_eq!(rig.sink.flushes.load(Ordering::SeqCst), 1);
+    assert_eq!(*rig.host.told.lock().unwrap(), vec!["cut in"], "waiting actions hear about it at once");
     // Their first words (held as possible echo) and the loud chunk reach the model: silence first, then speech.
     let mut speech = 0;
     while speech < 3 {
