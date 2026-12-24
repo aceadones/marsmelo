@@ -21,8 +21,8 @@ pub fn clean_path(raw: &str) -> Result<PathBuf, String> {
         return Err("That path has odd characters in it.".into());
     }
     if let Some(rest) = p.strip_prefix("~/") {
-        let home = std::env::var("HOME").map_err(|_| "Could not find your home folder.".to_string())?;
-        p = format!("{}/{}", home.trim_end_matches('/'), rest);
+        let home = mm_sys::data_reset::home().map_err(|_| "Could not find your home folder.".to_string())?;
+        p = home.join(rest).to_string_lossy().into_owned();
     }
     let path = PathBuf::from(&p);
     if !path.is_absolute() {

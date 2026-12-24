@@ -1992,25 +1992,6 @@ fn toggle_login(app: &AppHandle) {
     }
 }
 
-/// The data folder cannot be opened (no rights, a full or missing disk, a damaged file). Say so in a box:
-/// an app that just does not open tells the person nothing.
-fn report_no_data(data: &std::path::Path, e: anyhow::Error) {
-    let why = aerr(e);
-    let advice = if why.contains("not a database") || why.contains("malformed") {
-        "The file marsmelo.db in it is damaged. Nothing was changed. To start fresh, rename that file and open Marsmelo again: chats and routines start empty, saved keys stay."
-    } else {
-        "Nothing was changed. Check that the disk is not full and that you may write to this folder, then open Marsmelo again."
-    };
-    let message = format!("Marsmelo could not open its data in {}.\n\n{why}\n\n{advice}", data.display());
-    eprintln!("{message}");
-    #[cfg(windows)]
-    mm_sys::data_reset::report_startup_error("Marsmelo cannot start", &message);
-    #[cfg(target_os = "macos")]
-    let _ = std::process::Command::new("/usr/bin/osascript")
-        .args(["-e", "on run argv\n display alert \"Marsmelo cannot start\" message (item 1 of argv) as critical\nend run", &message])
-        .status();
-}
-
 fn main() {
     // A crash message never carries a key.
     mm_sys::redact::install_panic_hook();
@@ -2024,10 +2005,7 @@ fn main() {
     };
     let rt = match Runtime::open(&data) {
         Ok(rt) => rt,
-        Err(e) => {
-            report_no_data(&data, e);
-            return;
-        }
+        Err(e) => return reset::report_open_error(&data, &e),
     };
 
     let builder = tauri::Builder::default();
