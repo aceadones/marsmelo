@@ -893,7 +893,7 @@ impl Runtime {
         let settings = self.settings();
         let condition = req.condition.clone().validated()?;
         let then_task = req.then_task.clone().map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
-        if then_task.is_some() && origin.needs_click() && !settings.remote_can_use_connectors {
+        if then_task.is_some() && origin.from_outside() && !settings.remote_can_use_connectors {
             bail!("A watch started from your phone can't run a follow-up task unless \"phone can use connectors\" is on in Settings. I can still tell you when it happens.");
         }
         let rt = self.clone();
@@ -1046,7 +1046,7 @@ impl Runtime {
     /// The task that follows a watch runs through the normal agent path, so the rules gate and
     /// the confirm countdown apply. It waits (up to two minutes) for a free run slot.
     async fn run_follow_up(self: &Arc<Self>, app: &str, task: String, origin: RunOrigin) {
-        if origin.needs_click() && !self.settings().remote_can_use_connectors {
+        if origin.from_outside() && !self.settings().remote_can_use_connectors {
             self.emit_watch(Event::Blocked { code: "watch_remote".into(), reason: "The follow-up for your watch was not run: tasks that start from the phone need \"phone can use connectors\" switched on.".into() });
             return;
         }
@@ -1710,6 +1710,9 @@ mod tests {
             let i = rt.start_watch(contains("Safari", "done", None), origin).await.unwrap();
             rt.watch_stop(i.id);
         }
+        // Asked for in the app itself: allowed as it is.
+        let i = rt.start_watch(contains("Safari", "done", Some("open Mail")), RunOrigin::Webview).await.unwrap();
+        rt.watch_stop(i.id);
         let mut s = rt.settings();
         s.remote_can_use_connectors = true;
         rt.save_settings(&s).unwrap();

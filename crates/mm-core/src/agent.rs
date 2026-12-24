@@ -580,7 +580,7 @@ impl Agent {
         }
         // Second line of defence behind the advertised list: remote text never delegates,
         // and reaches connectors only when the person turned that on.
-        if self.origin.needs_click()
+        if self.origin.from_outside()
             && (call.name == "delegate" || (call.name.starts_with("mcp_") && !self.settings.remote_can_use_connectors))
         {
             self.emit(step(StepStatus::Failed, Some("not allowed for remote runs".into())));
@@ -1839,6 +1839,13 @@ mod tests {
         let f = failures(&evs);
         assert!(!f.iter().any(|(t, d)| t == "mcp_fake__send_money" && d == "not allowed for remote runs"), "{f:?}");
         assert!(f.contains(&("delegate".to_string(), "not allowed for remote runs".to_string())), "{f:?}");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_task_from_the_app_window_keeps_connectors_and_coding_agents() {
+        let (evs, _d) = remote_run(crate::RunOrigin::Webview, false).await;
+        let f = failures(&evs);
+        assert!(!f.iter().any(|(_, d)| d == "not allowed for remote runs"), "{f:?}");
     }
 
     #[tokio::test(flavor = "multi_thread")]

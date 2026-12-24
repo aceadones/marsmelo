@@ -369,7 +369,13 @@ impl RunOrigin {
     /// Asked for by something other than the person at this Mac (a phone, a chat, or another
     /// agent): every risky step waits for a real click, never a countdown that runs out.
     pub fn needs_click(self) -> bool {
-        self.is_remote() || matches!(self, RunOrigin::Mcp | RunOrigin::Webview)
+        self.from_outside() || self == RunOrigin::Webview
+    }
+    /// Asked for by someone or something other than the person at this Mac: no coding agents,
+    /// and connectors or follow-up tasks only if Settings allow it. The app's own window
+    /// (Webview) is the person at this Mac, so it keeps every tool.
+    pub fn from_outside(self) -> bool {
+        self.is_remote() || self == RunOrigin::Mcp
     }
 }
 
@@ -818,7 +824,7 @@ impl Runtime {
         let agents = if settings.practice { vec![] } else { self.agents().await };
         // Practice mode must not reach anything real: no connectors, no delegation.
         // Remote runs (phone, Telegram) never delegate; connectors only if the person allowed it.
-        let can_delegate = !agents.is_empty() && model != "offline-demo" && !settings.practice && !origin.needs_click();
+        let can_delegate = !agents.is_empty() && model != "offline-demo" && !settings.practice && !origin.from_outside();
         let profile = settings.model_profile(&model);
         let mut tool_specs = tools::builtin_tools(can_delegate);
         let connector_names = if !tools::connectors_allowed(origin, &settings) {
@@ -1358,6 +1364,9 @@ mod tests {
         let mut s = Settings::default();
         assert!(tools::connectors_allowed(RunOrigin::Local, &s));
         assert!(tools::connectors_allowed(RunOrigin::Scheduled, &s));
+        // Typed or spoken in the app itself.
+        assert!(tools::connectors_allowed(RunOrigin::Webview, &s));
+        assert!(!tools::connectors_allowed(RunOrigin::Mcp, &s));
         assert!(!tools::connectors_allowed(RunOrigin::Phone, &s));
         assert!(!tools::connectors_allowed(RunOrigin::Telegram, &s));
         s.remote_can_use_connectors = true;
