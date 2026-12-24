@@ -1,5 +1,6 @@
 package com.marsmelo.phone
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import org.json.JSONArray
 import org.json.JSONObject
@@ -96,7 +97,12 @@ class Agent(
                 if (verb != null && !device.countdown(verb, label)) "cancelled by the person"
                 else device.press(id, a.optString("name").ifEmpty { null })
             }
-            "type" -> device.type(id, a.optString("text"), a.optBoolean("enter"))
+            "type" -> {
+                // With a Send button on the screen, Enter in the message box sends too.
+                val sends = a.optBoolean("enter") && last?.els.orEmpty().any { it.clickable && Safety.risky(it.label) == "Sending" }
+                if (sends && !device.countdown("Sending", a.optString("text"))) "cancelled by the person"
+                else device.type(id, a.optString("text"), a.optBoolean("enter"))
+            }
             "scroll" -> device.scroll(a.optString("direction", "down"), id)
             "key" -> device.key(a.optString("name"))
             "open_app" -> device.openApp(a.optString("name"))
@@ -104,6 +110,8 @@ class Agent(
             "wait" -> { delay(a.optLong("ms", 1000).coerceIn(100, 5000)); "ok" }
             else -> "unknown tool $name"
         }
+    } catch (e: CancellationException) {
+        throw e // Stop was pressed: not a failed step
     } catch (e: Exception) {
         "failed: ${e.message}"
     }

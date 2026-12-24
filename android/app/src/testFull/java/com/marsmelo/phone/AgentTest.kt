@@ -1,6 +1,7 @@
 package com.marsmelo.phone
 
 import android.graphics.Rect
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
@@ -55,6 +56,32 @@ class AgentTest {
         val out = Agent(dev, { _, _ -> replies.removeAt(0) }, "send it", false).run()
         assertEquals(End.Stopped, out.end)
         assertEquals(listOf("countdown Sending"), dev.log)
+    }
+
+    @Test fun enter_beside_a_send_button_waits_like_the_button() = runBlocking {
+        val dev = Fake(mutableListOf(listOf(el(1, "Message", false), el(2, "Send")))).apply { cancel = true }
+        val replies = mutableListOf(reply(call("type", "{\"id\":1,\"text\":\"on my way\",\"enter\":true}")))
+        val out = Agent(dev, { _, _ -> replies.removeAt(0) }, "tell Sam I'm on my way", false).run()
+        assertEquals(End.Stopped, out.end)
+        assertEquals(listOf("countdown Sending"), dev.log)
+
+        // A search box has no Send button: no wait.
+        val dev2 = Fake(mutableListOf(listOf(el(1, "Search", false))))
+        val r2 = mutableListOf(reply(call("type", "{\"text\":\"cats\",\"enter\":true}")), reply(call("done", "{\"summary\":\"x\"}")))
+        Agent(dev2, { _, _ -> r2.removeAt(0) }, "search cats", false).run()
+        assertEquals(listOf("type cats"), dev2.log)
+    }
+
+    @Test fun stop_in_the_middle_of_a_step_ends_the_task() = runBlocking {
+        val dev = object : Device by Fake(mutableListOf(listOf(el(1, "Next")))) {
+            override suspend fun press(id: Int?, name: String?): String { kotlinx.coroutines.awaitCancellation() }
+        }
+        var asked = 0
+        val job = launch { Agent(dev, { _, _ -> asked++; reply(call("press", "{\"id\":1}"), call("wait", "{\"ms\":100}")) }, "go", false).run() }
+        kotlinx.coroutines.delay(50)
+        job.cancel(); job.join()
+        assertTrue(job.isCancelled)
+        assertEquals(1, asked)
     }
 
     @Test fun only_questions_are_spoken() = runBlocking {

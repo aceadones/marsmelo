@@ -32,8 +32,10 @@ object Phone : PhoneAgent {
         val s = Secrets(ctx)
         val model = Model(s.get("base_url", MainActivity.DEFAULT_BASE), s.apiKey, s.get("model", MainActivity.DEFAULT_MODEL))
         val question = Talk.isQuestion(task)
-        job?.cancel()
+        val before = job
+        before?.cancel()
         job = scope.launch {
+            before?.join() // its "Stopped." comes first, not over this task's Stop button
             svc.status("Working…")
             tell("Working…", true)
             val out = try {

@@ -69,7 +69,8 @@ fn now_ms() -> u64 {
 
 /// Text in pieces of at most `max` UTF-16 units, with every line break on its own (it becomes a
 /// Return key) and no emoji cut in half: half of one is not a character any app can show.
-#[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
+/// (Windows takes the halves one after the other, so only the Mac needs this.)
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) fn text_pieces(text: &str, max: usize) -> Vec<String> {
     let (mut out, mut cur, mut units) = (Vec::new(), String::new(), 0);
     for c in text.replace("\r\n", "\n").chars() {

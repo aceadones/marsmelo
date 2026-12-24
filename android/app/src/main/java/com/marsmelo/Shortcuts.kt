@@ -61,8 +61,8 @@ object Shortcuts {
     }
 
     private fun alarm(t: String): Shortcut? {
-        val m = Regex("^(?:set |make |create |add )?(?:an |a |my )?(?:alarm|wake me up|wake me)(?: up)? (?:for|at|to) (\\w+)(?::(\\d{2}))? ?(am|pm|a\\.m\\.|p\\.m\\.|in the morning|in the evening|tonight)?$").find(t)
-            ?: Regex("^(?:wake me up|wake me) at (\\w+)(?::(\\d{2}))? ?(am|pm|a\\.m\\.|p\\.m\\.|in the morning|in the evening)?$").find(t)
+        val m = Regex("^(?:set |make |create |add )?(?:an |a |my )?(?:alarm|wake me up|wake me)(?: up)? (?:for|at|to) (\\w+)(?::(\\d{2}))? ?(am|pm|a\\.m\\.?|p\\.m\\.?|in the morning|in the evening|tonight)?$").find(t)
+            ?: Regex("^(?:wake me up|wake me) at (\\w+)(?::(\\d{2}))? ?(am|pm|a\\.m\\.?|p\\.m\\.?|in the morning|in the evening)?$").find(t)
             ?: return null
         var h = num(m.groupValues[1]) ?: return null
         val min = m.groupValues[2].toIntOrNull() ?: 0

@@ -276,12 +276,15 @@ class AgentService : AccessibilityService(), Device {
     fun finished(text: String) {
         android.os.Handler(mainLooper).post {
             showPill(text, "OK") { hidePill() }
-            pill?.postDelayed({ hidePill() }, 4000)
+            pill?.postDelayed(hideLater, 4000)
         }
         (getSystemService(NOTIFICATION_SERVICE) as NotificationManager).cancel(NOTE_ID)
     }
 
+    private val hideLater = Runnable { hidePill() }
+
     private fun showPill(text: String, button: String, onButton: () -> Unit) {
+        pill?.removeCallbacks(hideLater) // the last task's pill must not take this one, and its Stop, away
         val wm = getSystemService(WINDOW_SERVICE) as WindowManager
         if (pill == null) {
             val dp = resources.displayMetrics.density

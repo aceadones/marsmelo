@@ -11,6 +11,7 @@ class ShortcutsTest {
         assertEquals(Shortcut.Alarm(6, 0), Shortcuts.parse("set an alarm for 6"))
         assertEquals(Shortcut.Alarm(18, 30), Shortcuts.parse("Hey MarsMelo, set an alarm for 6:30 pm please"))
         assertEquals(Shortcut.Alarm(7, 15), Shortcuts.parse("wake me up at 7:15 am"))
+        assertEquals(Shortcut.Alarm(19, 0), Shortcuts.parse("Set an alarm for 7 p.m.")) // how speech is written down
         assertEquals(Shortcut.Alarm(0, 0), Shortcuts.parse("alarm at 12 am"))
     }
 
