@@ -113,11 +113,58 @@ pub struct SnapshotOptions {
     pub max_depth: u16,
     pub include_menu_bar: bool,
     pub include_text: bool,
+    /// Ask for every property on its own, the slow way. Only for comparing the two.
+    pub one_by_one: bool,
 }
 
 impl Default for SnapshotOptions {
     fn default() -> Self {
-        SnapshotOptions { max_nodes: 400, max_visit: 6000, max_depth: 60, include_menu_bar: false, include_text: true }
+        SnapshotOptions { max_nodes: 400, max_visit: 6000, max_depth: 60, include_menu_bar: false, include_text: true, one_by_one: false }
+    }
+}
+
+/// What decides whether an element is worth listing, and where to look next.
+#[derive(Default)]
+pub(crate) struct Basics {
+    pub role: String,
+    pub frame: Option<Rect>,
+    pub children: Vec<Element>,
+}
+
+/// The rest, read only for elements that are listed.
+#[derive(Default)]
+pub(crate) struct Details {
+    /// Title, else description, placeholder or help text.
+    pub label: Option<String>,
+    pub value: Option<String>,
+    pub subrole: Option<String>,
+    pub focused: bool,
+    pub disabled: bool,
+}
+
+/// One question to the other app per property. Each is a round trip, about ten for one button.
+pub(crate) fn basics_one_by_one(el: &Element) -> Basics {
+    Basics { role: el.attr_string("AXRole").unwrap_or_default(), frame: el.frame(), children: el.attr_elements("AXChildren") }
+}
+
+pub(crate) fn details_one_by_one(el: &Element, secret: bool) -> Details {
+    Details {
+        label: ["AXTitle", "AXDescription", "AXPlaceholderValue", "AXHelp"].iter().find_map(|a| el.attr_string(a)),
+        value: if secret { None } else { el.attr_string("AXValue") },
+        subrole: el.attr_string("AXSubrole"),
+        focused: el.attr_bool("AXFocused").unwrap_or(false),
+        disabled: el.attr_bool("AXEnabled") == Some(false),
+    }
+}
+
+/// Windows and tests: no batch call here, so one by one.
+#[cfg(not(target_os = "macos"))]
+impl Element {
+    pub(crate) fn basics(&self) -> Basics {
+        basics_one_by_one(self)
+    }
+    pub(crate) fn details(&self, secret: bool) -> Details {
+        details_one_by_one(self, secret)
     }
 }
 
@@ -161,31 +208,22 @@ pub fn snapshot(pid: Option<i32>, opts: &SnapshotOptions) -> Result<Snapshot> {
         if visited > opts.max_visit || nodes.len() >= opts.max_nodes {
             break;
         }
-        let role = el.attr_string("AXRole").unwrap_or_default();
-        let frame = el.frame();
+        let Basics { role, frame, children } = if opts.one_by_one { basics_one_by_one(&el) } else { el.basics() };
         let visible = match (frame, window_frame) {
             (Some(f), Some(wf)) => f.w > 1.0 && f.h > 1.0 && f.intersects(&wf),
             (Some(f), None) => f.w > 1.0 && f.h > 1.0,
             _ => false,
         };
-        let actions = if visible { el.actions() } else { vec![] };
+        // Buttons and fields are listed whatever they offer: only ask the others what they can do.
         let actionable = visible
-            && (is_interactive_role(&role)
-                || actions.iter().any(|a| a == "AXPress" || a == "AXConfirm" || a == "AXPick"));
+            && (is_interactive_role(&role) || el.actions().iter().any(|a| a == "AXPress" || a == "AXConfirm" || a == "AXPick"));
         let is_text = visible && opts.include_text && TEXTY.contains(&role.as_str());
 
         if actionable || is_text {
-            let label = el
-                .attr_string("AXTitle")
-                .or_else(|| el.attr_string("AXDescription"))
-                .or_else(|| el.attr_string("AXPlaceholderValue"))
-                .or_else(|| el.attr_string("AXHelp"))
-                .or_else(|| el.attr_element("AXTitleUIElement").and_then(|t| t.attr_string("AXValue")));
-            let value = if role == "AXSecureTextField" {
-                None
-            } else {
-                el.attr_string("AXValue").map(|v| truncate(&v, 160))
-            };
+            let secret = role == "AXSecureTextField";
+            let d = if opts.one_by_one { details_one_by_one(&el, secret) } else { el.details(secret) };
+            let label = d.label.or_else(|| el.attr_element("AXTitleUIElement").and_then(|t| t.attr_string("AXValue")));
+            let value = d.value.map(|v| truncate(&v, 160));
             let keep = actionable || label.is_some() || value.is_some();
             let dup = frame.is_some_and(|f| {
                 seen_frames.iter().any(|(r, sf, l)| r == &role && *sf == f && *l == label)
@@ -197,13 +235,13 @@ pub fn snapshot(pid: Option<i32>, opts: &SnapshotOptions) -> Result<Snapshot> {
                 let id = nodes.len() as u32 + 1;
                 nodes.push(Node {
                     id,
-                    subrole: el.attr_string("AXSubrole"),
+                    subrole: d.subrole,
                     label: label.map(|l| truncate(&l, 120)),
                     value,
                     frame,
                     actionable,
-                    focused: el.attr_bool("AXFocused").unwrap_or(false),
-                    disabled: el.attr_bool("AXEnabled") == Some(false),
+                    focused: d.focused,
+                    disabled: d.disabled,
                     depth,
                     role: role.clone(),
                 });
@@ -211,7 +249,7 @@ pub fn snapshot(pid: Option<i32>, opts: &SnapshotOptions) -> Result<Snapshot> {
             }
         }
         if depth < opts.max_depth && !SKIP_CHILDREN.contains(&role.as_str()) {
-            for child in el.attr_elements("AXChildren") {
+            for child in children {
                 queue.push_back((child, depth + 1));
             }
         }
