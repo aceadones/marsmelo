@@ -67,18 +67,17 @@ pub fn scroll(dx: i32, dy: i32) -> Result<()> {
 /// Type text as Unicode, in chunks (works for any keyboard layout).
 pub fn type_text(text: &str, chars_per_sec: Option<u32>) -> Result<()> {
     let delay = chars_per_sec.map(|c| Duration::from_micros(1_000_000 / c.max(1) as u64));
-    let units: Vec<u16> = text.encode_utf16().collect();
-    let chunk = if delay.is_some() { 1 } else { 16 };
-    for part in units.chunks(chunk) {
-        if part.len() == 1 && (part[0] == b'\n' as u16 || part[0] == b'\r' as u16) {
+    for part in crate::text_pieces(text, if delay.is_some() { 1 } else { 16 }) {
+        if part == "\n" {
             key_combo("return")?;
             continue;
         }
+        let part: Vec<u16> = part.encode_utf16().collect();
         let down = CGEvent::new_keyboard_event(source()?, 0, true).map_err(|_| anyhow!("key event"))?;
-        down.set_string_from_utf16_unchecked(part);
+        down.set_string_from_utf16_unchecked(&part);
         post(down);
         let up = CGEvent::new_keyboard_event(source()?, 0, false).map_err(|_| anyhow!("key event"))?;
-        up.set_string_from_utf16_unchecked(part);
+        up.set_string_from_utf16_unchecked(&part);
         post(up);
         sleep(delay.unwrap_or(Duration::from_millis(4)));
     }
@@ -161,17 +160,17 @@ pub fn key_combo_to_pid(pid: i32, combo: &str) -> Result<()> {
 
 /// Text typed into one app only.
 pub fn type_text_to_pid(pid: i32, text: &str) -> Result<()> {
-    let units: Vec<u16> = text.encode_utf16().collect();
-    for part in units.chunks(16) {
-        if part.len() == 1 && (part[0] == b'\n' as u16 || part[0] == b'\r' as u16) {
+    for part in crate::text_pieces(text, 16) {
+        if part == "\n" {
             key_combo_to_pid(pid, "return")?;
             continue;
         }
+        let part: Vec<u16> = part.encode_utf16().collect();
         let down = CGEvent::new_keyboard_event(source()?, 0, true).map_err(|_| anyhow!("key event"))?;
-        down.set_string_from_utf16_unchecked(part);
+        down.set_string_from_utf16_unchecked(&part);
         post_pid(pid, down);
         let up = CGEvent::new_keyboard_event(source()?, 0, false).map_err(|_| anyhow!("key event"))?;
-        up.set_string_from_utf16_unchecked(part);
+        up.set_string_from_utf16_unchecked(&part);
         post_pid(pid, up);
         sleep(Duration::from_millis(4));
     }

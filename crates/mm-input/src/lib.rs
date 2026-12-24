@@ -67,6 +67,31 @@ fn now_ms() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
 }
 
+/// Text in pieces of at most `max` UTF-16 units, with every line break on its own (it becomes a
+/// Return key) and no emoji cut in half: half of one is not a character any app can show.
+#[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
+pub(crate) fn text_pieces(text: &str, max: usize) -> Vec<String> {
+    let (mut out, mut cur, mut units) = (Vec::new(), String::new(), 0);
+    for c in text.replace("\r\n", "\n").chars() {
+        if c == '\n' || c == '\r' || (units > 0 && units + c.len_utf16() > max) {
+            if units > 0 {
+                out.push(std::mem::take(&mut cur));
+            }
+            units = 0;
+        }
+        if c == '\n' || c == '\r' {
+            out.push("\n".into());
+        } else {
+            cur.push(c);
+            units += c.len_utf16();
+        }
+    }
+    if units > 0 {
+        out.push(cur);
+    }
+    out
+}
+
 /// Remember that Marsmelo just posted an event (so a moving pointer is not mistaken for the person).
 pub(crate) fn mark_posted() {
     LAST_POST_MS.store(now_ms(), Ordering::Relaxed);
@@ -213,6 +238,21 @@ pub fn open_url(url: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn typed_text_keeps_emoji_whole_and_line_breaks_apart() {
+        // The old pieces were 16 units whatever was in them: this emoji sits on units 16 and 17.
+        let t = "see you at noon😀 ok";
+        assert_eq!(t.encode_utf16().take(16).last(), Some(0xD83D));
+        assert_eq!(text_pieces(t, 16), ["see you at noon", "😀 ok"]);
+        assert_eq!(text_pieces("a😀b", 1), ["a", "😀", "b"]);
+        // "Use a line break for Return": each one is a key press, wherever it stands.
+        assert_eq!(text_pieces("ls\npwd\r\n", 16), ["ls", "\n", "pwd", "\n"]);
+        assert_eq!(text_pieces("", 16), Vec::<String>::new());
+        let long = "héllo wörld, ".repeat(20);
+        assert_eq!(text_pieces(&long, 16).concat(), long);
+        assert!(text_pieces(&long, 16).iter().all(|p| p.encode_utf16().count() <= 16));
+    }
 
     /// Presses at these times (key down 60 ms each), polled every 20 ms: when does it say stop?
     fn stops(presses: &[u64], own: &[u64]) -> Vec<u64> {
