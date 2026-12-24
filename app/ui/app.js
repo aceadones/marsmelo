@@ -270,7 +270,8 @@ function renderThread(forceBottom){
 
 /* ---------- run state ---------- */
 function newR(p){
-  return {runId:p.run_id,chatId:p.chat_id,task:p.task,brain:p.brain,desktop:p.desktop,t0:Date.now(),steps:[],idx:{},app:'',win:'',status:'Starting…',lines:[],openText:false,cost:0,delegates:{},fin:null,el:null};
+  const live=p.task==='Live voice call'; // no rounds and no "thinking": the call panel shows its state
+  return {runId:p.run_id,chatId:p.chat_id,task:p.task,brain:p.brain,live,desktop:p.desktop,t0:Date.now(),steps:[],idx:{},app:'',win:'',status:live?'':'Starting…',lines:[],openText:false,cost:0,delegates:{},fin:null,el:null};
 }
 function runEl(){
   const R=S.R;if(R.el)return R.el;
@@ -288,7 +289,7 @@ function doPaint(){
   const R=S.R;if(!R||!R.el)return;
   const el=R.el;el.classList.toggle('practice',R.desktop==='practice');
   const sc=$('#scroller');const near=sc?sc.scrollHeight-sc.scrollTop-sc.clientHeight<160:false;
-  $('.rc-head',el).innerHTML=`<div class="spin"></div><b>${esc(modelLabel())}</b><span>· ${R.desktop==='practice'?'Practice desktop':'Your Mac'}</span><span class="sp"></span><span class="tm">${dur((Date.now()-R.t0)/1000)}</span><span>${money(R.cost)}</span>`;
+  $('.rc-head',el).innerHTML=`<div class="spin"></div><b>${esc(R.live?R.brain:modelLabel())}</b><span>· ${R.desktop==='practice'?'Practice desktop':'Your Mac'}</span><span class="sp"></span><span class="tm">${dur((Date.now()-R.t0)/1000)}</span><span>${money(R.cost)}</span>`;
   $('.rc-seen',el).innerHTML=R.app?`${ic('eye')}<span>Seeing <b style="color:var(--text);font-weight:500">${esc(R.app)}</b>${R.win?' — '+esc(R.win):''}${R.elements?` <span style="color:var(--text-3)">· ${R.elements} elements</span>`:''}</span>`:'';
   $('.rc-steps',el).innerHTML=R.steps.map(s=>`<div class="stp ${esc(s.status)}"><div class="ic">${s.status==='running'?'<div class="spin"></div>':ic(STEP_IC[s.status]||'dash')}</div><div class="lb"><span>${esc(s.label)}</span>${s.detail?`<div class="dt">${esc(s.detail)}</div>`:''}</div></div>`).join('');
   $('.rc-status',el).innerHTML=R.status&&!R.steps.some(s=>s.status==='running')?`<div class="spin"></div><span>${esc(R.status)}</span>`:'';

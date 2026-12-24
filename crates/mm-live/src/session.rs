@@ -10,6 +10,7 @@ use async_trait::async_trait;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::Value;
 use std::collections::{HashSet, VecDeque};
+use std::future::Future;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
@@ -22,6 +23,8 @@ use tokio_tungstenite::tungstenite::{Error as WsError, Message, client::IntoClie
 pub trait ToolHost: Send + Sync {
     /// Run one call to the end. `Err(text)` and `Ok(text)` both go back to the model; `ok` says which.
     async fn call(&self, name: &str, args: Value) -> (bool, String);
+    /// The call is over, whoever ended it: stop what is still running and start nothing more.
+    fn hung_up(&self) {}
 }
 
 /// Screen frames. `grab` may take a while (it runs on a blocking thread); `None` means "no frame now"
@@ -73,30 +76,92 @@ fn fnv(bytes: &[u8]) -> u64 {
     h ^ bytes.len() as u64
 }
 
+/// What the person did while the session was busy waiting, to be passed on once it can be.
+#[derive(Default)]
+struct Meanwhile {
+    typed: VecDeque<String>,
+    /// They silenced the voice; how much of the reply had been heard by then.
+    hushed: Option<u64>,
+}
+
+/// Wait for `what` and keep listening to the person. None: they hung up. Everything in a session that can
+/// take a while (connecting, the pause before the next try, a send on a stuck line) goes through here,
+/// because otherwise End, Stop and Mute do nothing exactly when the call is in trouble.
+async fn heed<T>(p: Person<'_>, what: impl Future<Output = T>) -> Option<T> {
+    tokio::pin!(what);
+    loop {
+        tokio::select! {
+            biased;
+            done = &mut what => return Some(done),
+            cmd = p.commands.recv() => match cmd {
+                None | Some(Command::End) => return None,
+                Some(Command::Mute(on)) => if on != *p.muted {
+                    *p.muted = on;
+                    let _ = p.events.send(LiveEvent::Muted { on });
+                },
+                Some(Command::Text(t)) => p.meanwhile.typed.push_back(t),
+                Some(Command::Interrupt) => {
+                    p.meanwhile.hushed = Some(p.sink.played_ms());
+                    p.sink.flush();
+                }
+            }
+        }
+    }
+}
+
+struct Person<'a> {
+    commands: &'a mut mpsc::UnboundedReceiver<Command>,
+    events: &'a mpsc::UnboundedSender<LiveEvent>,
+    sink: &'a dyn AudioSink,
+    muted: &'a mut bool,
+    meanwhile: &'a mut Meanwhile,
+}
+
+macro_rules! person {
+    ($p:expr, $muted:expr, $meanwhile:expr) => {
+        Person { commands: &mut $p.commands, events: &$p.events, sink: &*$p.sink, muted: &mut *$muted, meanwhile: &mut *$meanwhile }
+    };
+}
+
+/// Close politely, but never wait for a line that is stuck.
+async fn bye(ws: &mut Ws) {
+    let _ = tokio::time::timeout(Duration::from_millis(300), ws.close(None)).await;
+}
+
+const HUNG_UP: &str = "ended";
+/// Sound recorded while the connection was away for longer than this is dropped. A model that suddenly
+/// hears half a minute of old talk would act on it.
+const OLD_NEWS: Duration = Duration::from_secs(2);
+
 /// Run a session until it ends. Returns the reason.
 pub async fn run(mut p: SessionParts) -> String {
     let mut resume: Option<String> = None;
     let mut attempt = 0usize;
     let mut first = true;
     let mut muted = false;
+    let mut meanwhile = Meanwhile::default();
+    let mut away = Instant::now();
     let reason = loop {
         let state = if first { "connecting" } else { "reconnecting" };
         let _ = p.events.send(LiveEvent::State { state, detail: None });
-        let ws = match connect(&*p.adapter).await {
+        let Some(connected) = heed(person!(p, &mut muted, &mut meanwhile), connect(&*p.adapter)).await else { break HUNG_UP.into() };
+        let ws = match connected {
             Ok(ws) => ws,
             Err((msg, fatal)) => {
                 if fatal || attempt >= p.opts.backoff.len() {
                     let _ = p.events.send(LiveEvent::Error { message: msg.clone(), fatal: true });
                     break msg;
                 }
-                tokio::time::sleep(p.opts.backoff[attempt]).await;
+                let wait = tokio::time::sleep(p.opts.backoff[attempt]);
+                if heed(person!(p, &mut muted, &mut meanwhile), wait).await.is_none() { break HUNG_UP.into(); }
                 attempt += 1;
                 continue;
             }
         };
         let started = Instant::now();
-        let out = once(&mut p, ws, &mut resume, &mut muted, first).await;
+        let out = once(&mut p, ws, &mut resume, &mut muted, &mut meanwhile, first, away).await;
         first = false;
+        away = Instant::now();
         match out {
             Outcome::End(r) => break r,
             Outcome::Dropped(why) => {
@@ -111,10 +176,11 @@ pub async fn run(mut p: SessionParts) -> String {
                 }
                 let wait = p.opts.backoff.get(attempt).copied().unwrap_or_default();
                 attempt += 1;
-                tokio::time::sleep(wait).await;
+                if heed(person!(p, &mut muted, &mut meanwhile), tokio::time::sleep(wait)).await.is_none() { break HUNG_UP.into(); }
             }
         }
     };
+    p.host.hung_up();
     p.sink.flush();
     let _ = p.events.send(LiveEvent::Ended { reason: reason.clone() });
     reason
@@ -164,14 +230,12 @@ fn parse(msg: Message) -> Option<Value> {
     }
 }
 
-async fn once(p: &mut SessionParts, mut ws: Ws, resume: &mut Option<String>, muted: &mut bool, first: bool) -> Outcome {
+async fn once(p: &mut SessionParts, mut ws: Ws, resume: &mut Option<String>, muted: &mut bool, meanwhile: &mut Meanwhile, first: bool, away: Instant) -> Outcome {
     p.adapter.reset();
     let setup = p.adapter.setup(&p.cfg, resume.as_deref());
-    if let Err(e) = send_all(&mut ws, setup).await {
-        return Outcome::Dropped(e);
-    }
-    // Wait for the service to accept the setup.
-    let ready = tokio::time::timeout(p.opts.setup_timeout, async {
+    // Send it, and wait for the service to accept it.
+    let ready = heed(person!(p, muted, meanwhile), tokio::time::timeout(p.opts.setup_timeout, async {
+        send_all(&mut ws, setup).await.map_err(|e| (false, e))?;
         loop {
             let m = match ws.next().await {
                 Some(Ok(Message::Close(_))) | None => return Err((true, "The live service closed the connection during setup.".to_string())),
@@ -188,10 +252,15 @@ async fn once(p: &mut SessionParts, mut ws: Ws, resume: &mut Option<String>, mut
                 }
             }
         }
-    })
+    }))
     .await;
+    let Some(ready) = ready else {
+        bye(&mut ws).await;
+        return Outcome::End(HUNG_UP.into());
+    };
     match ready {
         Err(_) => return Outcome::Dropped("setup timed out".into()),
+        Ok(Err((false, e))) => return Outcome::Dropped(e),
         Ok(Err((_, msg))) => {
             // A refused setup (bad model name, bad key) will not get better by retrying.
             let _ = p.events.send(LiveEvent::Error { message: msg.clone(), fatal: true });
@@ -215,6 +284,11 @@ async fn once(p: &mut SessionParts, mut ws: Ws, resume: &mut Option<String>, mut
     let mut frame_tick = tokio::time::interval(p.opts.frame_every.unwrap_or_else(|| p.adapter.frame_every()).max(Duration::from_millis(10)));
     frame_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut housekeeping = tokio::time::interval(Duration::from_millis(100));
+    let mut told_muted = *muted;
+    let (mut last_heard, mut last_ping, mut answers_pings) = (Instant::now(), Instant::now(), false);
+    if *muted || away.elapsed() > OLD_NEWS {
+        while p.mic.try_recv().is_ok() {}
+    }
     // Quiet mode: replies wait here until the model's turn ends (see crate::quiet).
     let quiet = p.opts.quiet;
     let mut turn = crate::quiet::Turn::default();
@@ -223,15 +297,35 @@ async fn once(p: &mut SessionParts, mut ws: Ws, resume: &mut Option<String>, mut
         ($msgs:expr) => {{
             let m = $msgs;
             if !m.is_empty() {
-                if let Err(e) = send_all(&mut ws, m).await {
-                    return Outcome::Dropped(e);
+                let sending = tokio::time::timeout(p.opts.send_timeout, send_all(&mut ws, m));
+                match heed(person!(p, muted, meanwhile), sending).await {
+                    Some(Ok(Ok(()))) => last_sent = Instant::now(),
+                    Some(Ok(Err(e))) => return Outcome::Dropped(e),
+                    Some(Err(_)) => return Outcome::Dropped("the connection is stuck".into()),
+                    None => {
+                        bye(&mut ws).await;
+                        return Outcome::End(HUNG_UP.into());
+                    }
                 }
-                last_sent = Instant::now();
             }
         }};
     }
 
     loop {
+        // What the person did while something was being sent, or while there was no connection.
+        if told_muted != *muted {
+            told_muted = *muted;
+            if told_muted { out!(p.adapter.audio_end()); }
+        }
+        if let Some(played) = meanwhile.hushed.take() {
+            turn.interrupted();
+            let _ = p.events.send(LiveEvent::Interrupted { local: true });
+            out!(p.adapter.barge_in(played));
+        }
+        while let Some(t) = meanwhile.typed.front().cloned() {
+            out!(p.adapter.text(&t));
+            meanwhile.typed.pop_front();
+        }
         tokio::select! {
             incoming = ws.next() => {
                 let msg = match incoming {
@@ -239,6 +333,8 @@ async fn once(p: &mut SessionParts, mut ws: Ws, resume: &mut Option<String>, mut
                     Some(Err(e)) => return Outcome::Dropped(e.to_string()),
                     Some(Ok(m)) => m,
                 };
+                last_heard = Instant::now();
+                answers_pings |= matches!(msg, Message::Pong(_));
                 let Some(v) = parse(msg) else { continue };
                 for inc in p.adapter.decode(&v) {
                     match inc {
@@ -290,7 +386,7 @@ async fn once(p: &mut SessionParts, mut ws: Ws, resume: &mut Option<String>, mut
                         Incoming::Error { message, fatal } => {
                             let _ = p.events.send(LiveEvent::Error { message: message.clone(), fatal });
                             if fatal {
-                                let _ = ws.close(None).await;
+                                bye(&mut ws).await;
                                 return Outcome::End(message);
                             }
                         }
@@ -301,7 +397,7 @@ async fn once(p: &mut SessionParts, mut ws: Ws, resume: &mut Option<String>, mut
                 let Some(chunk) = chunk else {
                     let message = "The microphone stopped.".to_string();
                     let _ = p.events.send(LiveEvent::Error { message: message.clone(), fatal: true });
-                    let _ = ws.close(None).await;
+                    bye(&mut ws).await;
                     return Outcome::End(message);
                 };
                 let rms = rms_i16(&chunk);
@@ -344,23 +440,19 @@ async fn once(p: &mut SessionParts, mut ws: Ws, resume: &mut Option<String>, mut
             cmd = p.commands.recv() => {
                 match cmd {
                     None | Some(Command::End) => {
-                        let _ = ws.close(None).await;
-                        return Outcome::End("ended".into());
+                        bye(&mut ws).await;
+                        return Outcome::End(HUNG_UP.into());
                     }
                     Some(Command::Mute(on)) => {
                         if on != *muted {
                             *muted = on;
                             let _ = p.events.send(LiveEvent::Muted { on });
-                            if on { out!(p.adapter.audio_end()); }
                         }
                     }
-                    Some(Command::Text(t)) => out!(p.adapter.text(&t)),
+                    Some(Command::Text(t)) => meanwhile.typed.push_back(t),
                     Some(Command::Interrupt) => {
-                        turn.interrupted();
-                        let played = p.sink.played_ms();
+                        meanwhile.hushed = Some(p.sink.played_ms());
                         p.sink.flush();
-                        let _ = p.events.send(LiveEvent::Interrupted { local: true });
-                        out!(p.adapter.barge_in(played));
                     }
                 }
             }
@@ -399,6 +491,21 @@ async fn once(p: &mut SessionParts, mut ws: Ws, resume: &mut Option<String>, mut
                 if now_speaking != speaking {
                     speaking = now_speaking;
                     let _ = p.events.send(LiveEvent::Speaking { on: speaking });
+                }
+                if answers_pings && last_heard.elapsed() >= p.opts.ping_every * 3 {
+                    return Outcome::Dropped("the live service went quiet".into());
+                }
+                if last_ping.elapsed() >= p.opts.ping_every {
+                    last_ping = Instant::now();
+                    match heed(person!(p, muted, meanwhile), tokio::time::timeout(p.opts.send_timeout, ws.send(Message::Ping(Vec::new().into())))).await {
+                        Some(Ok(Ok(()))) => {}
+                        Some(Ok(Err(e))) => return Outcome::Dropped(e.to_string()),
+                        Some(Err(_)) => return Outcome::Dropped("the connection is stuck".into()),
+                        None => {
+                            bye(&mut ws).await;
+                            return Outcome::End(HUNG_UP.into());
+                        }
+                    }
                 }
                 if last_sent.elapsed() >= p.opts.keepalive {
                     // Idle sockets get closed by the services: a little silence says we are here.

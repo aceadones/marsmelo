@@ -160,6 +160,11 @@ pub struct Options {
     pub keepalive: Duration,
     /// Wait this long for the service to confirm the setup.
     pub setup_timeout: Duration,
+    /// A message that cannot be handed over in this time means the connection is stuck.
+    pub send_timeout: Duration,
+    /// Ask the service for a sign of life this often. Once it has answered such a question, hearing
+    /// nothing at all for three times as long means that the connection is gone (Wi-Fi off, laptop lid).
+    pub ping_every: Duration,
     /// Pauses before reconnect attempts; when they run out the session ends.
     pub backoff: Vec<Duration>,
     /// Mic level (0..1 RMS) that counts as the person talking over the model.
@@ -180,6 +185,8 @@ impl Default for Options {
             frame_every: None,
             keepalive: Duration::from_secs(20),
             setup_timeout: Duration::from_secs(15),
+            send_timeout: Duration::from_secs(8),
+            ping_every: Duration::from_secs(5),
             backoff: vec![Duration::from_millis(500), Duration::from_secs(1), Duration::from_secs(2), Duration::from_secs(4), Duration::from_secs(8)],
             barge_rms: 0.10,
             barge_chunks: 3,

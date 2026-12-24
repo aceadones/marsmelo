@@ -1140,6 +1140,9 @@ fn control(app: AppHandle, st: State<'_, AppState>, c: Control) -> bool {
             return true;
         }
     }
+    if st.live.takes(&c) {
+        return true;
+    }
     let landed = st.rt.control(c);
     // Nothing was running but a call is on: Stop ends the call.
     if stop && !landed && st.call.active() {

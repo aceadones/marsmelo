@@ -17,6 +17,7 @@
 
 use super::{AppState, R, err};
 use mm_live::audio::{Mic, Speaker};
+use mm_core::events::Control;
 use mm_live::{Command, LiveEvent, Options, SessionParts};
 use serde_json::{Value, json};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -30,6 +31,8 @@ pub struct LiveState {
     cur: Mutex<Option<Arc<Running>>>,
     next: AtomicU64,
     starting: AtomicBool,
+    /// Stop was pressed while the call was still being set up.
+    hang_up: AtomicBool,
 }
 
 struct Running {
@@ -48,9 +51,29 @@ impl LiveState {
             None => false,
         }
     }
+    fn end(&self) {
+        if !self.send(Command::End) && self.starting.load(Ordering::SeqCst) {
+            self.hang_up.store(true, Ordering::SeqCst);
+        }
+    }
+    /// The call is set up: from now on it takes commands, starting with a Stop that came too early.
+    fn begin(&self, r: Arc<Running>) {
+        *self.cur.lock().unwrap() = Some(r);
+        if self.hang_up.swap(false, Ordering::SeqCst) {
+            self.send(Command::End);
+        }
+    }
     /// Typed words for the model (from the bar's text box during a call). False when no call is on.
     pub fn text(&self, t: String) -> bool {
         self.send(Command::Text(t))
+    }
+    /// A control from any window. Words typed while a call is on are for the voice model: nobody reads
+    /// the run's own inbox then, so there they would be lost although the window shows them as sent.
+    pub fn takes(&self, c: &Control) -> bool {
+        match c {
+            Control::Steer { text } | Control::Answer { text } => self.text(text.clone()),
+            _ => false,
+        }
     }
 }
 
@@ -72,7 +95,7 @@ fn ui(app: &AppHandle, active: bool, muted: bool) {
 }
 
 pub fn end(app: &AppHandle) {
-    app.state::<AppState>().live.send(Command::End);
+    app.state::<AppState>().live.end();
 }
 
 // ------------------------------------------------------------------ start
@@ -91,6 +114,7 @@ pub async fn live_start(app: AppHandle) -> R<Value> {
     if st.voice.cur.lock().map(|c| c.is_some()).unwrap_or(false) {
         return Err("Finish the push-to-talk recording first.".into());
     }
+    st.live.hang_up.store(false, Ordering::SeqCst);
     st.live.starting.store(true, Ordering::SeqCst);
     let r = start_inner(&app).await;
     st.live.starting.store(false, Ordering::SeqCst);
@@ -124,7 +148,7 @@ async fn start_inner(app: &AppHandle) -> R<Value> {
     let (ev_tx, mut ev_rx) = mpsc::unbounded_channel::<LiveEvent>();
     let id = st.live.next.fetch_add(1, Ordering::SeqCst) + 1;
     let running = Arc::new(Running { id, cmd: cmd_tx, muted: AtomicBool::new(false) });
-    *st.live.cur.lock().unwrap() = Some(running.clone());
+    st.live.begin(running.clone());
     st.speaker.stop();
     ui(app, true, false);
 
@@ -222,4 +246,33 @@ pub fn live_mute(st: tauri::State<'_, AppState>) {
 #[tauri::command]
 pub fn live_interrupt(st: tauri::State<'_, AppState>) {
     st.live.send(Command::Interrupt);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn words_typed_during_a_call_reach_the_voice_model() {
+        let live = LiveState::default();
+        let typed = Control::Steer { text: "use the blue one".into() };
+        assert!(!live.takes(&typed), "no call: the running task gets them");
+        let (cmd, mut heard) = mpsc::unbounded_channel();
+        *live.cur.lock().unwrap() = Some(Arc::new(Running { id: 1, cmd, muted: AtomicBool::new(false) }));
+        assert!(live.takes(&typed));
+        assert!(matches!(heard.try_recv(), Ok(Command::Text(t)) if t == "use the blue one"));
+        // The buttons of a question or a countdown still go to the run.
+        assert!(!live.takes(&Control::Approve { id: 1 }) && !live.takes(&Control::Cancel { id: 1 }));
+    }
+
+    #[test]
+    fn a_stop_while_the_call_is_starting_counts() {
+        let live = LiveState::default();
+        live.starting.store(true, Ordering::SeqCst);
+        live.end();
+        let (cmd, mut heard) = mpsc::unbounded_channel();
+        live.begin(Arc::new(Running { id: 1, cmd, muted: AtomicBool::new(false) }));
+        assert!(matches!(heard.try_recv(), Ok(Command::End)));
+        assert!(heard.try_recv().is_err(), "once");
+    }
 }

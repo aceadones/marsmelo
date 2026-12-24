@@ -114,12 +114,16 @@ impl FrameSource for FakeFrames {
 #[derive(Default)]
 struct FakeHost {
     calls: Mutex<Vec<(String, Value)>>,
+    over: AtomicBool,
 }
 #[async_trait]
 impl ToolHost for FakeHost {
     async fn call(&self, name: &str, args: Value) -> (bool, String) {
         self.calls.lock().unwrap().push((name.to_string(), args));
         if name == "key" { (false, "blocked by a rule".into()) } else { (true, format!("{name} worked")) }
+    }
+    fn hung_up(&self) {
+        self.over.store(true, Ordering::SeqCst);
     }
 }
 
@@ -465,9 +469,11 @@ async fn the_mic_dying_ends_the_call() {
     let server = Server::bind().await;
     let rig = start(Box::new(GeminiAdapter::new("k").with_url(&server.url)), quick(), true);
     let _c = gemini_ready(&server).await;
+    assert!(!rig.host.over.load(Ordering::SeqCst));
     drop(rig.mic);
     let reason = tokio::time::timeout(Duration::from_secs(5), rig.done).await.unwrap().unwrap();
     assert_eq!(reason, "The microphone stopped.");
+    assert!(rig.host.over.load(Ordering::SeqCst), "whoever ends the call, the running step is told");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -631,4 +637,86 @@ async fn quiet_mode_drops_preambles_and_reports_but_speaks_answers() {
 
     rig.cmd.send(Command::End).unwrap();
     rig.done.await.unwrap();
+}
+
+// ------------------------------------------------------------------ hanging up when the network is bad
+
+/// Hang up and say how long that took.
+async fn hang_up(rig: Rig) -> (String, Duration) {
+    let t = std::time::Instant::now();
+    rig.cmd.send(Command::End).unwrap();
+    let reason = tokio::time::timeout(Duration::from_secs(4), rig.done).await.expect("End must end the call").unwrap();
+    (reason, t.elapsed())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn end_works_when_the_other_side_stops_reading() {
+    let server = Server::bind().await;
+    let mut rig = start(Box::new(GeminiAdapter::new("k").with_url(&server.url)), quick(), true);
+    let _conn = gemini_ready(&server).await; // stays open, but nobody reads from it any more
+    wait_event(&mut rig, |e| matches!(e, LiveEvent::State { state: "connected", .. })).await;
+    // Far more than the system buffers, so that a send cannot finish.
+    for _ in 0..40 {
+        rig.mic.send(vec![1u8; 1 << 20]).unwrap();
+    }
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    let (reason, took) = hang_up(rig).await;
+    assert_eq!(reason, "ended");
+    assert!(took < Duration::from_secs(1), "{took:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn end_works_while_connecting_and_between_tries() {
+    // The address answers but never finishes the handshake.
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("ws://{}/", l.local_addr().unwrap());
+    let rig = start(Box::new(GeminiAdapter::new("k").with_url(url)), quick(), true);
+    let _held = l.accept().await.unwrap();
+    let (reason, took) = hang_up(rig).await;
+    assert!(reason == "ended" && took < Duration::from_secs(1), "{reason} {took:?}");
+    // Nothing listens at all: it waits before the next try.
+    let gone = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("ws://{}/", gone.local_addr().unwrap());
+    drop(gone);
+    let rig = start(Box::new(GeminiAdapter::new("k").with_url(url)), Options { backoff: vec![Duration::from_secs(30)], ..quick() }, true);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let (reason, took) = hang_up(rig).await;
+    assert!(reason == "ended" && took < Duration::from_secs(1), "{reason} {took:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn mute_and_typed_words_count_while_it_reconnects() {
+    let server = Server::bind().await;
+    let mut rig = start(Box::new(GeminiAdapter::new("k").with_url(&server.url)), Options { backoff: vec![Duration::from_millis(400); 3], ..quick() }, true);
+    let c = gemini_ready(&server).await;
+    wait_event(&mut rig, |e| matches!(e, LiveEvent::State { state: "connected", .. })).await;
+    c.close().await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    rig.cmd.send(Command::Mute(true)).unwrap();
+    wait_event(&mut rig, |e| matches!(e, LiveEvent::Muted { on: true })).await;
+    rig.mic.send(tone(3000)).unwrap(); // said after pressing Mute: nobody may hear it
+    rig.cmd.send(Command::Text("typed while away".into())).unwrap();
+    let mut c2 = gemini_ready(&server).await;
+    let first = c2.recv_where(|v| (v["realtimeInput"]["audio"].is_object() || v["realtimeInput"]["text"].is_string()).then(|| v.clone())).await;
+    assert_eq!(first["realtimeInput"]["text"], "typed while away");
+    rig.cmd.send(Command::End).unwrap();
+    assert_eq!(rig.done.await.unwrap(), "ended");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_line_that_goes_dead_is_noticed() {
+    let server = Server::bind().await;
+    let opts = Options { ping_every: Duration::from_millis(80), ..quick() };
+    let mut rig = start(Box::new(GeminiAdapter::new("k").with_url(&server.url)), opts.clone(), true);
+    let mut c = gemini_ready(&server).await;
+    // Reading answers the pings; then nothing comes back any more, without the socket closing.
+    let _ = tokio::time::timeout(Duration::from_millis(400), async { loop { c.recv().await; } }).await;
+    wait_event(&mut rig, |e| matches!(e, LiveEvent::State { state: "reconnecting", .. })).await;
+    // A service that never answers pings is not taken for dead.
+    let _silent = gemini_ready(&server).await;
+    wait_event(&mut rig, |e| matches!(e, LiveEvent::State { state: "connected", .. })).await;
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert!(!events_so_far(&mut rig).iter().any(|e| matches!(e, LiveEvent::State { .. })));
+    rig.cmd.send(Command::End).unwrap();
+    assert_eq!(rig.done.await.unwrap(), "ended");
 }

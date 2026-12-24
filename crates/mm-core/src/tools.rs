@@ -133,7 +133,15 @@ pub fn risk(tool: &str, args: &Value, label: Option<&str>) -> Option<String> {
         RISKY_WORDS.iter().find(|w| joined.contains(&format!(" {w} ")))
     };
     match tool {
-        "press" | "click" | "click_at" => word_hit(&label_l).map(|w| format!("This will {w}: \"{}\"", label.unwrap_or(""))),
+        "press" | "click" | "click_at" => {
+            let shown = label.unwrap_or("");
+            match label_l.replace('\u{2019}', "'").trim() {
+                l if l.starts_with("don't save") => Some(format!("This closes it without saving: \"{shown}\"")),
+                // The button of a save panel. "Find and Replace" and the like stay free.
+                "replace" => Some(format!("This may replace what is there: \"{shown}\"")),
+                _ => word_hit(&label_l).map(|w| format!("This will {w}: \"{shown}\"")),
+            }
+        }
         "type_text" | "set_text" => {
             let t = args["text"].as_str().unwrap_or("");
             if credential_like(t) {
@@ -448,6 +456,15 @@ mod tests {
         assert!(risk("press", &json!({}), Some("Move to Trash")).is_some());
         assert!(risk("press", &json!({}), Some("New Message")).is_none());
         assert!(risk("press", &json!({}), Some("Sender details")).is_none());
+        // Turning the Mac off, or throwing away work that was not saved, is as final as sending.
+        for l in ["Shut Down", "Shut Down…", "Restart", "Restart Now", "Log Off", "Don’t Save", "Don't Save", "Discard Changes", "Replace"] {
+            assert!(risk("press", &json!({}), Some(l)).is_some(), "{l} must ask first");
+            assert!(risk("click", &json!({}), Some(l)).is_some(), "{l} must ask first");
+        }
+        assert_eq!(risk("press", &json!({}), Some("Don’t Save")).unwrap(), "This closes it without saving: \"Don’t Save\"");
+        for l in ["Save", "Find and Replace…", "Down", "Start"] {
+            assert!(risk("press", &json!({}), Some(l)).is_none(), "{l} is harmless");
+        }
         assert!(risk("key", &json!({"combo": "cmd+return"}), None).is_some());
         assert!(risk("key", &json!({"combo": "Command + Shift + D"}), None).is_some());
         assert!(risk("key", &json!({"combo": "cmd + enter"}), None).is_some());

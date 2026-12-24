@@ -175,7 +175,7 @@ let lineTimer=0;
 listen('live',e=>{
   const p=e.payload||{};
   switch(p.type){
-    case 'ui':{const was=L.on;L.on=!!p.active;L.muted=!!p.muted;if(!L.on)liveReset();else if(!was){L.state='connecting';L.line='';L.err='';}break;}
+    case 'ui':{const was=L.on;L.on=!!p.active;L.muted=!!p.muted;if(!L.on)liveReset();else if(!was){L.state='connecting';L.line='';L.err='';L.said='';}break;}
     case 'state':L.state=p.state;if(p.state==='connected')L.err='';break;
     case 'level':L.hist.shift();L.hist.push(L.muted?0:Math.min(1,(Number(p.rms)||0)*2));paintLive();return;
     case 'transcript':
@@ -187,8 +187,9 @@ listen('live',e=>{
     case 'error':
       L.err=p.message||'The live call had a problem.';
       if(p.code==='mic_silent')MMPerm.fromError({code:'mic_denied'});
-      say(L.err,'err');break;
-    case 'ended':{const r=p.reason||'';liveReset();if(r&&r!=='ended')say(r,'err');break;}
+      L.said=L.err;say(L.err,'err');break;
+    // The reason of a failed call arrives as an error and then as the end (twice): say it once.
+    case 'ended':{const r=p.reason||'';liveReset();if(r&&r!=='ended'&&r!==L.said){L.said=r;say(r,'err');}break;}
     default:return;
   }
   paintCall();

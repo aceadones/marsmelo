@@ -660,7 +660,7 @@ fn browser(b: Browser, action: &str, a: &Value, opts: Opts) -> R<Draft> {
 // ---------- System Events ----------
 
 /// Menu words that need a pause: the shared risky words, plus the ones only menus have.
-const MENU_EXTRA: &[&str] = &["quit", "shut down", "restart", "log out", "sign out", "empty trash", "move to trash"];
+const MENU_EXTRA: &[&str] = &["quit", "empty trash", "move to trash"];
 
 fn menu_is_risky(path: &[String]) -> bool {
     path.iter().any(|p| {

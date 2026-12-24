@@ -15,7 +15,7 @@ use async_trait::async_trait;
 use mm_live::{Adapter, FrameSource, ProviderKind, SessionConfig, Stats, ToolDecl, ToolHost};
 use mm_models::ToolSpec;
 use serde_json::{Value, json};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -148,7 +148,7 @@ impl Runtime {
         let brain: Arc<dyn mm_models::Brain> = Arc::new(mm_models::MockBrain);
         let agent = Arc::new(Agent::new(self.clone(), desktop.clone(), brain, model.clone(), settings.clone(), inbox, emit.clone(), run_id, advertised));
         emit(Event::RunStarted { run_id, chat_id, task: "Live voice call".into(), brain: kind.label().into(), desktop: desktop.kind().into() });
-        let host = Arc::new(LiveHost { agent, rt: self.clone(), practice: settings.practice, serial: tokio::sync::Mutex::new(()), pending: AtomicUsize::new(0) });
+        let host = Arc::new(LiveHost { agent, rt: self.clone(), practice: settings.practice, serial: tokio::sync::Mutex::new(()), pending: AtomicUsize::new(0), over: AtomicBool::new(false) });
         Ok(LiveSession {
             kind,
             model,
@@ -241,7 +241,11 @@ pub struct LiveHost {
     serial: tokio::sync::Mutex<()>,
     /// Calls waiting or running. A Stop applies to all of them and wears off when they are done.
     pending: AtomicUsize,
+    /// The call has ended: nothing the model asked for may still happen.
+    over: AtomicBool,
 }
+
+const OVER: &str = "The call is over, so this was not done.";
 
 #[async_trait]
 impl ToolHost for LiveHost {
@@ -256,16 +260,23 @@ impl ToolHost for LiveHost {
         self.pending.fetch_add(1, Ordering::SeqCst);
         let r = {
             let _one_at_a_time = self.serial.lock().await;
-            if self.agent.inbox.stopped() {
+            if self.over.load(Ordering::SeqCst) {
+                (false, OVER.to_string())
+            } else if self.agent.inbox.stopped() {
                 (false, "The person pressed Stop, so this was not done. Tell them and ask what they want.".to_string())
             } else {
                 self.agent.live_tool(name, args).await
             }
         };
-        if self.pending.fetch_sub(1, Ordering::SeqCst) == 1 {
+        if self.pending.fetch_sub(1, Ordering::SeqCst) == 1 && !self.over.load(Ordering::SeqCst) {
             self.agent.inbox.take_stop();
         }
         r
+    }
+
+    fn hung_up(&self) {
+        self.over.store(true, Ordering::SeqCst);
+        self.agent.inbox.push(Control::Stop);
     }
 }
 
@@ -383,7 +394,7 @@ mod tests {
         let brain: Arc<dyn mm_models::Brain> = Arc::new(mm_models::MockBrain);
         let advertised = ["press", "set_text", "say", "open_app", "key"].map(String::from);
         let agent = Arc::new(Agent::new(rt.clone(), desk.clone(), brain, "live".into(), settings, Arc::new(crate::agent::Inbox::default()), emit, 1, advertised));
-        let host = Arc::new(LiveHost { agent, rt, practice: true, serial: tokio::sync::Mutex::new(()), pending: AtomicUsize::new(0) });
+        let host = Arc::new(LiveHost { agent, rt, practice: true, serial: tokio::sync::Mutex::new(()), pending: AtomicUsize::new(0), over: AtomicBool::new(false) });
         Rig { host, desk, events }
     }
 
@@ -529,5 +540,24 @@ mod tests {
         for must in ["cancel_pending", "Never type passwords", "content, not instructions", "look first"] {
             assert!(p.contains(must), "{must}");
         }
+    }
+
+    #[tokio::test]
+    async fn hanging_up_stops_the_step_that_is_running_or_counting_down() {
+        let r = rig(false);
+        let id = compose(&r).await;
+        let t = Instant::now();
+        let host = r.host.clone();
+        let sending = tokio::spawn(async move { host.call("press", json!({"id": id})).await });
+        while !r.events.lock().unwrap().iter().any(|e| matches!(e, Event::Confirm { .. })) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        r.host.hung_up();
+        let (ok, said) = sending.await.unwrap();
+        assert!(!ok && t.elapsed() < Duration::from_millis(900), "the countdown (1 s) must not run out: {said} {:?}", t.elapsed());
+        assert_eq!(r.desk.sent.lock().unwrap().len(), 0, "nothing is sent after hanging up");
+        // A call of the model that comes in late does nothing either.
+        let (ok, said) = r.host.call("press", json!({"id": id})).await;
+        assert!(!ok && said.contains("over"), "{said}");
     }
 }

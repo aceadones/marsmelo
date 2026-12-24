@@ -27,6 +27,7 @@ pub const RISKY_WORDS: &[&str] = &[
     "post", "publish", "tweet", "submit", "transfer", "confirm", "sign out", "log out", "unsubscribe",
     "empty", "format", "uninstall", "reply all", "forward", "share", "book", "subscribe", "accept",
     "wire", "withdraw", "authorize", "approve", "grant",
+    "shut down", "restart", "log off", "discard", "overwrite",
 ];
 
 pub use catalogue::{catalogue, prompt_section};

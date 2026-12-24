@@ -431,3 +431,42 @@ test('no command waits for another program on the main thread', () => {
     }
   }
 });
+
+test('the header of a Live call names the voice service and never says "Starting…" for the whole call', () => {
+  const src = read(UI, 'app.js');
+  const newR = new Function(src.match(/function newR\(p\)\{[\s\S]*?\n\}/)[0] + ';return newR;')();
+  const call = newR({ task: 'Live voice call', brain: 'Gemini Live' });
+  assert.ok(call.live && call.status === '' && call.brain === 'Gemini Live');
+  assert.strictEqual(newR({ task: 'Open Notes', brain: 'x' }).status, 'Starting…');
+  assert.match(src, /R\.live\?R\.brain:modelLabel\(\)/);
+  assert.match(read(path.join(SRC, '..', '..', '..', 'crates', 'mm-core', 'src'), 'live.rs'), /task: "Live voice call"/);
+});
+
+test('a Live call that fails says why once, and the next one may say it again', () => {
+  const vm = require('node:vm');
+  const messages = [], on = {};
+  const window = {
+    addEventListener() {},
+    __TAURI__: { core: { invoke: async () => ({}) }, event: { listen(name, f) { on[name] = f; } } },
+  };
+  vm.runInNewContext(read(UI, 'call.js'), {
+    window, MMEsc: { esc }, MMPerm: new Proxy({}, { get: (_, key) => window.MMPerm[key] }), setTimeout, clearTimeout,
+    document: { querySelectorAll: () => [], addEventListener() {}, documentElement: { classList: { toggle() {} } } },
+  });
+  window.MMCall.init({ onMessage: m => messages.push(m) });
+  const live = p => on.live({ payload: p });
+  const failing = () => {
+    live({ type: 'ui', active: true });
+    live({ type: 'error', message: 'Bad key.', fatal: true });
+    live({ type: 'ended', reason: 'Bad key.' });
+    live({ type: 'ended', reason: 'Bad key.' });
+    live({ type: 'ui', active: false });
+  };
+  failing();
+  assert.deepStrictEqual(messages, ['Bad key.']);
+  failing();
+  assert.deepStrictEqual(messages, ['Bad key.', 'Bad key.']);
+  live({ type: 'ui', active: true });
+  live({ type: 'ended', reason: 'ended' });
+  assert.strictEqual(messages.length, 2, 'hanging up is not an error');
+});
