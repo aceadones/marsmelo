@@ -112,6 +112,8 @@ class AgentTest {
         assertEquals("Sending", Safety.risky("Send"))
         assertEquals("Deleting", Safety.risky("Delete chat"))
         assertNull(Safety.risky("Liked Songs"))
+        assertTrue(Safety.saysMore("Delete all", "all"))
+        assertTrue(!Safety.saysMore("Delete all", "delete all") && !Safety.saysMore("Liked Songs", "liked"))
         assertNull(Safety.risky("Sent from my phone and a long line of text that is clearly a message body"))
         assertTrue(Safety.blocked("com.google.android.packageinstaller", false, "x")!!.contains("installer"))
         assertTrue(Safety.blocked("com.whatsapp", true, "x")!!.contains("locked"))
