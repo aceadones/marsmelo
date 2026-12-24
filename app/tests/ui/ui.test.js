@@ -331,3 +331,13 @@ test('Windows dictation does not request Mac microphone permissions or open Sett
   assert.ok(messages.every(message => /not available on Windows/.test(message)));
   assert.ok(!invoked.some(cmd => ['voice_permissions', 'open_privacy', 'voice_start', 'call_start'].includes(cmd)));
 });
+
+test('no command waits for a system alert on the main thread', () => {
+  // A plain (not async) command runs on the main thread: while the alert is up, the window is frozen.
+  for (const f of fs.readdirSync(SRC).filter(f => f.endsWith('.rs'))) {
+    const src = read(SRC, f);
+    for (const m of src.matchAll(/#\[tauri::command\][^\n]*\n(?:pub )?fn (\w+)[\s\S]*?\n\}/g)) {
+      assert.ok(!m[0].includes('native_confirm'), `${f}: ${m[1]} blocks the main thread`);
+    }
+  }
+});

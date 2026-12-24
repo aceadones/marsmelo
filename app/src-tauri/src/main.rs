@@ -103,7 +103,7 @@ async fn app_state(st: State<'_, AppState>) -> R<Value> {
     }))
 }
 
-#[tauri::command]
+#[tauri::command(async)] // asks in a system alert: never on the main thread, which draws the window
 fn save_settings(st: State<'_, AppState>, app: AppHandle, mut settings: Settings) -> R<()> {
     // Addresses typed in Settings become places requests (and a saved key) go to.
     guard::check_http_url(&settings.base_url, true)?;
@@ -204,7 +204,7 @@ async fn remote_reset_pairing(st: State<'_, AppState>) -> R<()> {
     remote.reset_pairing(&st.rt.settings()).await.map_err(aerr)
 }
 
-#[tauri::command]
+#[tauri::command(async)] // asks in a system alert: never on the main thread, which draws the window
 fn set_api_key(st: State<'_, AppState>, key: Option<String>) -> R<bool> {
     if !mm_sys::native_confirm("Change saved model key?", "Allow Marsmelo to change or remove the saved model credential?") { return Err("Key change cancelled".into()); }
     st.rt.set_api_key(key.as_deref()).map_err(aerr)?;
@@ -284,7 +284,7 @@ async fn connect_speed(st: State<'_, AppState>, key: Option<String>, base_url: S
 }
 
 /// Save a connection: key to the Keychain (when one was typed), provider, base URL and model to Settings.
-#[tauri::command]
+#[tauri::command(async)] // asks in a system alert: never on the main thread, which draws the window
 fn connect_save(st: State<'_, AppState>, app: AppHandle, key: Option<String>, openrouter: bool, provider_name: String, base_url: String, model: String) -> R<Value> {
     guard::check_http_url(&base_url, false)?;
     if !mm_sys::native_confirm("Save model connection?", &format!("Use the model service at {base_url} and allow updating its saved credential?")) { return Err("Connection change cancelled".into()); }
