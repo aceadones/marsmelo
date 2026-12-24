@@ -26,6 +26,7 @@ pub mod pill;
 pub mod platform;
 pub mod privacy;
 pub mod prompt;
+mod routine;
 pub mod rules;
 pub mod selfset;
 pub mod speech;
@@ -783,6 +784,12 @@ impl Runtime {
             && let Some(phrase) = self.plan_watch(task).await
         {
             return self.run_watch_command(reservation, phrase, origin, task, chat_id, emit).await;
+        }
+        // "every morning at 9, summarise my mail": a routine is added, nothing runs now.
+        if settings.instant_commands
+            && let Some(r) = self.plan_routine(origin, task)
+        {
+            return self.run_routine_command(reservation, r, origin, task, chat_id, emit).await;
         }
         // The first action of this run is timed (from the first spoken word when it began as speech).
         let emit = self.timing_for_task(task, emit);

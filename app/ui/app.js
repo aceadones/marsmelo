@@ -824,7 +824,7 @@ document.addEventListener('change',async e=>{
   const el=e.target;
   if(LATE.has(el.dataset.s))setSetting(el.dataset.s,el.value.trim());
   if(el.dataset.chg==='tg-toggle'){const r=await inv('set_telegram_enabled',{enabled:el.checked});if(r!==ERR)paintTg(r);}
-  if(el.dataset.chg==='sch-toggle'){const r=await inv('toggle_schedule',{id:Number(el.dataset.id),enabled:el.checked});if(r!==ERR)renderMain();}
+  if(el.dataset.chg==='sch-toggle'){const r=await inv('toggle_schedule',{id:Number(el.dataset.id),enabled:el.checked});if(r!==ERR)renderMain();else el.checked=!el.checked;}
   if(el.dataset.chg==='conn-toggle'){const c=S.conn.stored.find(c=>c.id===Number(el.dataset.id));const r=await inv('save_connector',{connector:{...c,enabled:el.checked}});if(r!==ERR)renderMain();}
   if(el.dataset.s&&el.type==='checkbox'){
     const k=el.dataset.s;

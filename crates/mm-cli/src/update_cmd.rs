@@ -186,7 +186,7 @@ pub async fn update(args: &[String], rt: &Runtime, data: &Path) -> Result<()> {
     if cfg!(windows) {
         println!("  The installer is running and will reopen Marsmelo when it finishes.");
     } else {
-        println!("  Quit and reopen Marsmelo to use it. Something wrong? `marsmelo update --rollback` goes back.");
+        println!("  Quit and reopen Marsmelo to use it. Until you do, `marsmelo update --rollback` goes back.");
     }
     Ok(())
 }

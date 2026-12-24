@@ -479,10 +479,11 @@ impl Store {
         let c = self.lock();
         if enabled {
             let s = get_schedule(&c, id)?;
-            let next = schedule::parse(&s.spec)
-                .ok()
-                .and_then(|sp| schedule::next_after(&sp, Local::now()))
-                .map(|d| d.timestamp());
+            let Some(next) = schedule::next_after(&schedule::parse(&s.spec)?, Local::now()) else {
+                // On but never due again: it would look alive and never run.
+                anyhow::bail!("The time of this one-time routine has passed. Add it again with a new time, or use Run now.");
+            };
+            let next = next.timestamp();
             c.execute("UPDATE schedules SET enabled=1,next_run=?2 WHERE id=?1", params![id, next])?;
         } else {
             c.execute("UPDATE schedules SET enabled=0 WHERE id=?1", [id])?;
@@ -852,6 +853,13 @@ mod tests {
         s.set_schedule_enabled(sc.id, false).unwrap();
         assert!(s.due_schedules(later + Duration::days(1)).unwrap().is_empty());
         s.set_schedule_enabled(sc.id, true).unwrap();
+        let past = s.add_schedule("x", "open Mail", "in 1m").unwrap();
+        s.set_schedule_enabled(past.id, false).unwrap();
+        s.lock().execute("UPDATE schedules SET spec='once 2026-01-05 09:00' WHERE id=?1", [past.id]).unwrap();
+        let e = s.set_schedule_enabled(past.id, true).unwrap_err().to_string();
+        assert!(e.contains("has passed"), "{e}");
+        assert!(!s.list_schedules().unwrap().iter().any(|r| r.id == past.id && r.enabled));
+        s.delete_schedule(past.id).unwrap();
         let re = &s.list_schedules().unwrap()[0];
         assert!(re.enabled);
         assert!((re.next_run.unwrap() - (now_ts() + 1800)).abs() <= 2);
