@@ -339,6 +339,8 @@ impl MarsmeloTools {
         let s = self.settings();
         let d = self.rt.desktop(&s);
         d.set_mode(s.mode);
+        let d2 = d.clone();
+        let _ = tokio::task::spawn_blocking(move || d2.follow_person()).await;
         let (view, hidden) = match self.look(&d).await {
             Ok(v) => v,
             Err(e) => return failed("failed", json!({"reason": format!("{e:#}")})),
