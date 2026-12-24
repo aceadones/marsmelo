@@ -3,7 +3,7 @@ use anyhow::{Context, Result, anyhow};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::process::Stdio;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -26,6 +26,8 @@ pub struct McpClient {
     next_id: AtomicU64,
     server_info: StdMutex<Option<Value>>,
     stderr_tail: Arc<StdMutex<VecDeque<String>>>,
+    /// The server has closed its output (it quit or crashed): nothing will be answered any more.
+    closed: Arc<AtomicBool>,
     /// The connector's own token values: never shown, even if the server prints them.
     secrets: Vec<String>,
 }
@@ -46,7 +48,12 @@ impl McpClient {
         env: &BTreeMap<String, String>,
     ) -> Result<McpClient> {
         crate::validate_spawn(command, args, env).map_err(|e| anyhow!("{e}"))?;
-        let mut cmd = Command::new(command);
+        let bare = !command.contains(['/', '\\']);
+        let program = if bare { mm_sys::programs::find(command).unwrap_or_else(|| command.into()) } else { command.into() };
+        let mut cmd = Command::new(program);
+        if let Some(p) = mm_sys::programs::child_path() {
+            cmd.env("PATH", p);
+        }
         // The model key in Marsmelo's own environment is not the connector's business.
         for var in INHERITED_SECRETS {
             if !env.contains_key(*var) {
@@ -59,9 +66,15 @@ impl McpClient {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
-        let mut child = cmd
-            .spawn()
-            .with_context(|| format!("failed to start MCP server `{name}` ({command})"))?;
+        let mut child = cmd.spawn().map_err(|e| {
+            let missing = e.kind() == std::io::ErrorKind::NotFound;
+            match (missing, command) {
+                (true, "npx" | "node") => anyhow!("{name} needs Node.js, which was not found. Install it from nodejs.org, then try again."),
+                (true, "uvx" | "uv") => anyhow!("{name} needs uv, which was not found. Install it from docs.astral.sh/uv, then try again."),
+                (true, _) => anyhow!("{name}: the program `{command}` was not found. Install it, or use its full path."),
+                _ => anyhow!("failed to start MCP server `{name}` ({command}): {e}"),
+            }
+        })?;
         let stdin = child.stdin.take().context("no child stdin")?;
         let stdout = child.stdout.take().context("no child stdout")?;
         let stderr = child.stderr.take().context("no child stderr")?;
@@ -84,8 +97,10 @@ impl McpClient {
                 }
             });
         }
+        let closed = Arc::new(AtomicBool::new(false));
         // stdout reader
         {
+            let closed = closed.clone();
             let pending = pending.clone();
             let writer = writer.clone();
             tokio::spawn(async move {
@@ -98,8 +113,13 @@ impl McpClient {
                     let Ok(msg) = serde_json::from_str::<Value>(line) else { continue };
                     handle_incoming(&msg, &pending, &writer).await;
                 }
-                // EOF: fail everything outstanding.
-                let drained: Vec<_> = pending.lock().unwrap().drain().collect();
+                // EOF: fail everything outstanding. Marked under the lock, so a request is either
+                // drained here or sees the mark.
+                let drained: Vec<_> = {
+                    let mut p = pending.lock().unwrap();
+                    closed.store(true, Ordering::SeqCst);
+                    p.drain().collect()
+                };
                 for (_, tx) in drained {
                     let _ = tx.send(Err("MCP server closed its output".into()));
                 }
@@ -114,6 +134,7 @@ impl McpClient {
             next_id: AtomicU64::new(1),
             server_info: StdMutex::new(None),
             stderr_tail,
+            closed,
             secrets: env.iter().filter(|(k, v)| v.len() >= 6 && mm_sys::redact::is_secret_env_name(k)).map(|(_, v)| v.clone()).collect(),
         };
 
@@ -125,7 +146,8 @@ impl McpClient {
                     "capabilities": {},
                     "clientInfo": {"name": "marsmelo", "version": env!("CARGO_PKG_VERSION")}
                 }),
-                Duration::from_secs(20),
+                // `npx -y` and `uvx` download the server the first time.
+                Duration::from_secs(90),
             )
             .await
             .with_context(|| format!("MCP `{name}` initialize failed"))?;
@@ -137,6 +159,11 @@ impl McpClient {
         .await
         .context("sending initialized notification")?;
         Ok(client)
+    }
+
+    /// The server is still there.
+    pub fn alive(&self) -> bool {
+        !self.closed.load(Ordering::SeqCst)
     }
 
     pub fn name(&self) -> &str {
@@ -166,7 +193,14 @@ impl McpClient {
     async fn request_with_timeout(&self, method: &str, params: Value, dur: Duration) -> Result<Value> {
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);
         let (tx, rx) = oneshot::channel();
-        self.pending.lock().unwrap().insert(id, tx);
+        {
+            let mut p = self.pending.lock().unwrap();
+            if self.closed.load(Ordering::SeqCst) {
+                drop(p);
+                return Err(self.with_stderr(anyhow!("MCP server `{}` has quit", self.name)));
+            }
+            p.insert(id, tx);
+        }
         let msg = json!({"jsonrpc":"2.0","id":id,"method":method,"params":params});
         if let Err(e) = write_line(&self.writer, &msg).await {
             self.pending.lock().unwrap().remove(&id);

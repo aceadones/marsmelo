@@ -350,7 +350,9 @@ async fn real_main() -> Result<()> {
             println!("last 7 days: {} runs, ${:.4}", w.runs, w.cost_usd);
         }
         "mcp" => {
-            rt.sync_connectors().await;
+            // In the background: a coding agent gives up on a server that does not answer soon.
+            let rt2 = rt.clone();
+            tokio::spawn(async move { rt2.sync_connectors().await });
             let mut tools = mm_core::mcp_server::MarsmeloTools::new(rt.clone());
             if flag(&args, "--practice") || flag(&args, "--demo") {
                 // For trying it out: a pretend Mail window, nothing real is touched. Not saved.

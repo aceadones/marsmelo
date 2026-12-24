@@ -682,6 +682,14 @@ impl Runtime {
         self.connectors.sync(&all).await;
     }
 
+    /// Get connectors ready for a task, but do not hold it up for one that is slow to start:
+    /// that one goes on starting and is there for the next task.
+    async fn connectors_for_task(self: &Arc<Self>) {
+        let rt = self.clone();
+        let sync = tokio::spawn(async move { rt.sync_connectors_now().await });
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(6), sync).await;
+    }
+
     pub async fn connector_status(&self) -> Vec<connectors::ConnectorStatus> {
         let all = self.store.list_connectors_redacted().unwrap_or_default();
         self.connectors.status(&all).await
@@ -856,7 +864,7 @@ impl Runtime {
         let connector_names = if !tools::connectors_allowed(origin, &settings) {
             vec![]
         } else {
-            self.sync_connectors_now().await;
+            self.connectors_for_task().await;
             tool_specs.extend(self.connectors.tool_specs().await);
             self.connectors.names().await
         };

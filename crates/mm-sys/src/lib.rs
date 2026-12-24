@@ -7,6 +7,7 @@
 //! * [`redact`]: hide key-like text before it is shown or stored.
 //! * [`fsperm`]: the data folder and its database files are private to the signed-in user.
 //! * [`launch`]: "open Spotify" to something the Windows shell opens (built-in apps, then the Start menu).
+//! * [`programs`]: find `npx`, `codex` and friends from an app that has no terminal PATH.
 //! * [`startmenu`]: the Windows Start menu as an app list (plain file reading, tested everywhere).
 //! * [`display`]: Windows only. Marsmelo's coordinates are "points" on every OS; on Windows a
 //!   point is a physical pixel divided by the display scale, so one unit means the same
@@ -19,6 +20,7 @@ pub mod only_copy;
 pub mod data_reset;
 pub mod fsperm;
 pub mod launch;
+pub mod programs;
 pub mod redact;
 pub mod secrets;
 pub mod startmenu;

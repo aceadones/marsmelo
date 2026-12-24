@@ -128,7 +128,7 @@ impl Runtime {
         let mut specs: Vec<ToolSpec> = tools::builtin_tools(false).into_iter().filter(|t| !NOT_FOR_VOICE.contains(&t.name.as_str())).collect();
         let mut connector_names = vec![];
         if tools::connectors_allowed(crate::RunOrigin::Local, &settings) {
-            self.sync_connectors_now().await;
+            self.connectors_for_task().await;
             specs.extend(self.connectors.tool_specs().await);
             connector_names = self.connectors.names().await;
         }
