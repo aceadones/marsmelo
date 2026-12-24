@@ -1,7 +1,7 @@
 //! The macOS backend: Accessibility (AXUIElement) through Core Foundation.
 
 use crate::ffi::*;
-use crate::Rect;
+use crate::{Basics, Details, Rect, basics_one_by_one, details_one_by_one};
 use anyhow::{Result, anyhow, bail};
 use core_foundation::array::{CFArray, CFArrayRef};
 use core_foundation::base::{CFGetTypeID, CFRelease, CFRetain, CFType, CFTypeRef, TCFType};
@@ -80,6 +80,43 @@ impl Element {
         Some(unsafe { CFType::wrap_under_create_rule(v) })
     }
 
+    /// Several attributes in one round trip, in the order asked. An app that has no value for one
+    /// answers with an error object in its place, which the readers below turn into None.
+    /// None as a whole: this app does not support the batch call.
+    fn attrs(&self, names: &[&'static str]) -> Option<Vec<CFType>> {
+        let keys: Vec<CFString> = names.iter().map(|n| CFString::from_static_string(n)).collect();
+        let keys = CFArray::from_CFTypes(&keys);
+        let mut out: CFArrayRef = std::ptr::null();
+        let err = unsafe { AXUIElementCopyMultipleAttributeValues(self.0, keys.as_concrete_TypeRef(), 0, &mut out) };
+        if out.is_null() {
+            return None;
+        }
+        let out: CFArray<CFType> = unsafe { CFArray::wrap_under_create_rule(out) };
+        let v: Vec<CFType> = out.iter().map(|x| (*x).clone()).collect();
+        (err == kAXErrorSuccess && v.len() == names.len()).then_some(v)
+    }
+
+    /// Role, place and children, in one round trip instead of four.
+    pub(crate) fn basics(&self) -> Basics {
+        let Some(v) = self.attrs(&["AXRole", "AXPosition", "AXSize", "AXChildren"]) else { return basics_one_by_one(self) };
+        Basics { role: cf_to_string(&v[0]).unwrap_or_default(), frame: cf_frame(&v[1], &v[2]), children: cf_elements(&v[3]) }
+    }
+
+    /// Everything the list shows about an element, in one round trip instead of up to eight.
+    pub(crate) fn details(&self, secret: bool) -> Details {
+        // A password's value is never even asked for.
+        let names = ["AXTitle", "AXDescription", "AXPlaceholderValue", "AXHelp", "AXSubrole", "AXFocused", "AXEnabled", "AXValue"];
+        let Some(v) = self.attrs(if secret { &names[..7] } else { &names }) else { return details_one_by_one(self, secret) };
+        let flag = |i: usize| v[i].downcast::<CFBoolean>().map(bool::from);
+        Details {
+            label: v[..4].iter().find_map(cf_to_string),
+            subrole: cf_to_string(&v[4]),
+            focused: flag(5).unwrap_or(false),
+            disabled: flag(6) == Some(false),
+            value: v.get(7).and_then(cf_to_string),
+        }
+    }
+
     pub fn attr_string(&self, name: &str) -> Option<String> {
         self.attr(name).and_then(|v| cf_to_string(&v))
     }
@@ -108,19 +145,7 @@ impl Element {
     }
 
     pub fn frame(&self) -> Option<Rect> {
-        let pos = self.attr("AXPosition")?;
-        let size = self.attr("AXSize")?;
-        let mut p = CGPoint::default();
-        let mut s = CGSize::default();
-        unsafe {
-            if !AXValueGetValue(pos.as_CFTypeRef(), kAXValueCGPointType, &mut p as *mut _ as *mut c_void) {
-                return None;
-            }
-            if !AXValueGetValue(size.as_CFTypeRef(), kAXValueCGSizeType, &mut s as *mut _ as *mut c_void) {
-                return None;
-            }
-        }
-        Some(Rect { x: p.x, y: p.y, w: s.width, h: s.height })
+        cf_frame(&self.attr("AXPosition")?, &self.attr("AXSize")?)
     }
 
     /// A CFRange attribute such as AXSelectedTextRange, as (location, length) in UTF-16 units.
@@ -194,6 +219,24 @@ fn ax_result(err: AXError, what: &str) -> Result<()> {
         kAXErrorAPIDisabled => bail!("Accessibility permission is off for Marsmelo"),
         e => Err(anyhow!("accessibility call {what} failed ({e})")),
     }
+}
+
+fn cf_frame(pos: &CFType, size: &CFType) -> Option<Rect> {
+    let mut p = CGPoint::default();
+    let mut s = CGSize::default();
+    unsafe {
+        // Anything else in their place (null, a string) must not reach AXValueGetValue.
+        if pos.type_of() != AXValueGetTypeID() || size.type_of() != AXValueGetTypeID() {
+            return None;
+        }
+        // False for the error object of a missing attribute.
+        if !AXValueGetValue(pos.as_CFTypeRef(), kAXValueCGPointType, &mut p as *mut _ as *mut c_void)
+            || !AXValueGetValue(size.as_CFTypeRef(), kAXValueCGSizeType, &mut s as *mut _ as *mut c_void)
+        {
+            return None;
+        }
+    }
+    Some(Rect { x: p.x, y: p.y, w: s.width, h: s.height })
 }
 
 fn cf_to_string(v: &CFType) -> Option<String> {
@@ -285,3 +328,22 @@ pub fn wake_web_tree(app: &Element) {
     let _ = app.set_bool("AXEnhancedUserInterface", true);
 }
 
+
+#[cfg(test)]
+mod tests {
+    use crate::{SnapshotOptions, snapshot};
+
+    /// Needs a real window in front and the Accessibility permission:
+    /// `cargo test -p mm-ax -- --ignored --nocapture` with, say, Music or Safari in front.
+    #[test]
+    #[ignore = "reads the window in front"]
+    fn the_batched_read_sees_the_same_window_faster() {
+        std::thread::sleep(std::time::Duration::from_secs(3)); // time to bring an app forward
+        let front = Some(super::focused_app().expect("Accessibility permission").0);
+        let read = |one_by_one| snapshot(front, &SnapshotOptions { one_by_one, ..Default::default() }).unwrap();
+        read(false); // wake the app's tree
+        let (slow, fast) = (read(true), read(false));
+        println!("{}: {} elements, one by one {} ms, batched {} ms", fast.app, fast.nodes.len(), slow.took_ms, fast.took_ms);
+        assert_eq!(slow.to_prompt(), fast.to_prompt());
+    }
+}
