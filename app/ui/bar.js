@@ -171,7 +171,7 @@ listen('mm',e=>{
       if(!s){s={};st.map[p.index]=s;st.steps.push(s);}
       const lab=p.progress?`Step ${p.progress[0]} of ${p.progress[1]} · ${p.label}`:p.label;
       Object.assign(s,{label:lab,status:p.status});
-      if(p.status==='running')st.label=lab;
+      if(p.status==='running')st.label=lab;else st.ask=null; /* answered, maybe somewhere else */
       break;}
     case 'confirm':st.confirm={id:p.id,reason:p.reason,seconds:p.seconds,auto:!(p.needs_click??alwaysAsk)};break;
     case 'confirm_resolved':st.confirm=null;break;

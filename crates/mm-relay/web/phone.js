@@ -151,7 +151,8 @@ function onDenied(v, sock) {
 }
 function onPeers(v) {
   S.conn = 'online';
-  const was = S.macOnline; S.macOnline = !!v.mac; if (!S.macOnline || !was) S.macAnswered = false; // presence only says a Mac socket exists: wait for an authenticated reply if (S.macOnline) S.pairError = '';
+  const was = S.macOnline; S.macOnline = !!v.mac; if (!S.macOnline || !was) S.macAnswered = false; // presence only says a Mac socket exists: wait for an authenticated reply
+  S.pairError = ''; // the relay let us in, so an earlier refusal is over
   paintTop();
   if (S.macOnline && !was) send({ type: 'hello' }); else if (!S.macOnline && was) render();
 }
@@ -165,7 +166,12 @@ function onMsg(m) {
       if (m.running) {
         if (!S.run || S.run.fin) S.run = newRun({ run_id: m.active && m.active.run_id, chat_id: m.active && m.active.chat_id, task: '' });
         S.view = 'run';
-      } else if (S.run && !S.run.fin) { S.run = null; if (S.view === 'run') S.view = 'home'; }
+      } else if (S.run && !S.run.fin) {
+        // It ended while this phone was asleep: show how, instead of an empty home page.
+        const R = S.run; S.run = null;
+        if (S.view === 'run' && R.chatId != null) { S.chatId = R.chatId; S.chatTitle = R.task || 'Chat'; S.msgs = []; S.view = 'chat'; send({ type: 'messages', chat_id: S.chatId }); }
+        else if (S.view === 'run') S.view = 'home';
+      }
       break;
     case 'chats': S.chats = m.chats || []; break;
     case 'resync': send({ type: 'hello' }); return; // the Mac missed some events: ask for a fresh picture
@@ -176,7 +182,10 @@ function onMsg(m) {
       toast(m.message || 'Something went wrong', true);
       if (S.run && S.run.starting) { S.run = null; S.view = S.chatId ? 'chat' : 'home'; }
       break;
-    case 'run_started': S.run = newRun(m); S.chatId = m.chat_id; S.view = 'run'; break;
+    case 'run_started': { // also sent again after a reconnect: the clock goes on
+      const t0 = S.run && S.run.runId === m.run_id ? S.run.t0 : Date.now();
+      S.run = Object.assign(newRun(m), { t0 }); }
+      S.chatId = m.chat_id; S.view = 'run'; break;
     default: onRunEvent(m);
   }
   render();
@@ -190,7 +199,7 @@ function onRunEvent(p) {
       let s = R.steps[R.idx[p.index]];
       if (!s) { s = {}; R.idx[p.index] = R.steps.length; R.steps.push(s); }
       Object.assign(s, { label: p.label, status: p.status, detail: p.detail });
-      if (p.status === 'running') R.status = '';
+      if (p.status === 'running') R.status = ''; else R.ask = null; // answered, maybe on the Mac
       break; }
     case 'say': R.lines.push({ k: 'say', text: p.text }); break;
     case 'confirm': R.confirm = { id: p.id, reason: p.reason, seconds: p.seconds, needsClick: !!p.needs_click, t: Date.now() }; buzz([70, 50, 70]); break;

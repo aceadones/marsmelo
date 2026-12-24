@@ -362,7 +362,9 @@ function onMM(p){
       let s=R.steps[R.idx[p.index]];
       if(!s){s={};R.idx[p.index]=R.steps.length;R.steps.push(s);}
       Object.assign(s,{label:p.progress?`Step ${p.progress[0]} of ${p.progress[1]} · ${p.label}`:p.label,status:p.status,detail:p.detail,tool:p.tool});
-      R.openText=false;if(p.status==='running')R.status='';break;}
+      R.openText=false;if(p.status==='running')R.status='';
+      else if(R.askEl){R.askEl.remove();R.askEl=null;updateSend();} /* answered, maybe in the bar or on the phone */
+      break;}
     case 'confirm':showConfirm(p);break;
     case 'confirm_resolved':
       if(R.confirmEl){R.confirmEl.remove();R.confirmEl=null;}
