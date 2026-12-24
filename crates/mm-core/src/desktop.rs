@@ -104,6 +104,21 @@ pub enum LabelHit {
     Click { x: f64, y: f64, label: String },
 }
 
+impl LabelHit {
+    pub fn label(&self) -> &str {
+        match self {
+            LabelHit::Press { label, .. } | LabelHit::Click { label, .. } => label,
+        }
+    }
+
+    /// The countdown was decided on the words that were asked for. When those land on a control that
+    /// says more ("all" on "Delete all"), nobody has been asked about that yet.
+    pub fn asks_more_than(&self, asked: &str) -> bool {
+        let risky = |l: &str| crate::tools::risk("press", &serde_json::Value::Null, Some(l)).is_some();
+        risky(self.label()) && !risky(asked)
+    }
+}
+
 fn words_of(s: &str) -> Vec<String> {
     s.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(String::from).collect()
 }
@@ -112,6 +127,9 @@ fn words_of(s: &str) -> Vec<String> {
 /// (an app that was just opened is still drawing).
 pub fn press_label(d: &dyn Desktop, label: &str, wait_ms: u64) -> Result<String> {
     match find_label_live(d, label, wait_ms) {
+        Some(hit) if hit.asks_more_than(label) => {
+            bail!("\"{label}\" is only part of \"{}\" here: use the full name, so the person is asked first", hit.label())
+        }
         Some(LabelHit::Press { id, label, at }) => {
             // `false` means the element has no press action, so nothing happened yet.
             if !d.press(id)? {
@@ -1394,6 +1412,19 @@ mod tests {
         assert_eq!(id("home"), Some(1));
         assert_eq!(id("made for you"), Some(99), "a plain label is clicked at its centre");
         assert_eq!(id("podcasts"), None);
+    }
+
+    #[test]
+    fn part_of_a_risky_name_is_not_enough_to_press_it() {
+        let v = View { app: "Mail".into(), window: None, text: String::new(), took_ms: 0, nodes: vec![
+            vnode(1, "Delete all", true), vnode(2, "Send now", true), vnode(3, "Show all mail", true),
+        ]};
+        let more = |t: &str| v.find_label(t).unwrap().asks_more_than(t);
+        assert!(more("now"), "Send now");
+        assert!(!more("send now") && !more("send"), "the countdown already covers these");
+        assert!(!more("show all"));
+        let v = View { nodes: v.nodes[..1].to_vec(), ..v };
+        assert!(v.find_label("all").unwrap().asks_more_than("all"), "Delete all");
     }
 
     use super::*;

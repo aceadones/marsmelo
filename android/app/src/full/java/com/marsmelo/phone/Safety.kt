@@ -25,6 +25,9 @@ object Safety {
         "log out" to "Logging out", "subscribe" to "Subscribing", "book" to "Booking", "confirm" to "Confirming",
     )
 
+    /** "All" that lands on "Delete all": the countdown was decided on the asked name, so nobody was asked. */
+    fun saysMore(label: String, asked: String) = risky(label) != null && risky(asked) == null
+
     /** The countdown word for a tap that is hard to undo ("Sending"), or null. */
     fun risky(label: String): String? {
         val l = " " + label.lowercase().replace(Regex("[^a-z ]"), " ").replace(Regex("\\s+"), " ").trim() + " "

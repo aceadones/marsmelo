@@ -169,6 +169,8 @@ class AgentService : AccessibilityService(), Device {
                     if (hit == null) delay(150)
                 }
                 hit ?: return "no \"$name\" on screen"
+                if (Safety.saysMore(hit.label, name)) return "that is \"${hit.label}\": look again and press it by id"
+                hit
             }
             else -> return "press needs an id or a name"
         }

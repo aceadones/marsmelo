@@ -49,7 +49,7 @@ impl Runtime {
         }
         let apps = self.app_index().await;
         let last = self.instant.lock().unwrap().last.clone();
-        let plan = mm_instant::parse(text, &Ctx { apps: &apps, last: last.as_ref() })?;
+        let mut plan = mm_instant::parse(text, &Ctx { apps: &apps, last: last.as_ref() })?;
         // "Make it bigger" is about Marsmelo's drawings only while there are any.
         let restyles = plan.actions.iter().any(|a| matches!(a, Action::System { op } if op.starts_with("draw_") && op != "draw_clear"));
         if restyles && self.drawings.load(std::sync::atomic::Ordering::SeqCst) == 0 {
@@ -64,7 +64,13 @@ impl Runtime {
             }
             let label = label.clone();
             let hit = tokio::task::spawn_blocking(move || desktop.snapshot().ok().and_then(|v| v.find_label(&label))).await.ok().flatten();
-            hit.as_ref()?;
+            let hit = hit?;
+            // From here on it goes by its full name, so "click all" on "Delete all" asks first.
+            if let Some(Action::PressLabel { label }) = plan.actions.first_mut()
+                && hit.asks_more_than(label)
+            {
+                *label = hit.label().to_string();
+            }
         }
         Some(plan)
     }
