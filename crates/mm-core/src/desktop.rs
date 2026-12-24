@@ -5,11 +5,13 @@
 use anyhow::{Result, anyhow, bail};
 use crate::Mode;
 use crate::background::{self, KeyInput, TextField};
+use crate::target::{OPEN_WAIT, Opened, Probe, WorkTarget, opened_state};
 use mm_ax::Rect;
 use mm_input::{Button, MouseSpeed};
 use serde::Serialize;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Debug, Serialize)]
 pub struct ViewNode {
@@ -375,6 +377,16 @@ pub trait Desktop: Send + Sync {
     }
     /// Tell the desktop how to act (Background or Visual). Practice ignores it.
     fn set_mode(&self, _mode: Mode) {}
+    /// A new task starts: forget which app the last one worked in.
+    fn begin_task(&self) {}
+    /// On a long session (a live call, another agent) the person may move to another app between
+    /// requests: work there from now on. Called before the screen is read, never in the middle of steps.
+    fn follow_person(&self) {}
+    /// Wait until the app that `system("open_app")` just started can take keys. False: it is
+    /// running but something else is still in front, so keys would land in the wrong app.
+    fn settle_opened(&self) -> Result<bool> {
+        Ok(true)
+    }
     /// Replace a text field's content when `set_text` could not. The default is
     /// Cmd+A then typing (practice); the Mac checks the selection first.
     fn replace_text(&self, _id: u32, text: &str) -> Result<()> {
@@ -463,7 +475,7 @@ pub struct MacDesktop {
     /// 0 = Background, 1 = Visual.
     mode: AtomicU8,
     /// The app Background mode works in: the front app at the start, or the app last opened.
-    target: Mutex<Option<i32>>,
+    target: Mutex<WorkTarget>,
 }
 
 /// The real Accessibility element behind a text field.
@@ -539,7 +551,6 @@ fn find_pid(name: &str) -> Option<i32> {
 /// process, so they are cached per pid for a minute (pids get reused).
 fn proc_info(pid: i32) -> crate::rules::ProcInfo {
     use std::collections::HashMap;
-    use std::time::Instant;
     type Cache = HashMap<i32, (Instant, Option<String>)>;
     static CACHE: Mutex<Option<Cache>> = Mutex::new(None);
     let bundle = {
@@ -616,24 +627,60 @@ fn empty_desktop_view() -> View {
     }
 }
 
-impl MacDesktop {
-    fn background(&self) -> bool {
-        self.mode.load(Ordering::Relaxed) == 0
-    }
+/// The running apps of this computer, for [`WorkTarget`].
+struct Running;
 
-    /// The app Background mode acts in. Falls back to the front app (never Marsmelo itself).
-    fn target_pid(&self) -> Result<i32> {
-        if let Some(p) = *self.target.lock().unwrap()
-            && pid_alive(p) {
-                return Ok(p);
-            }
+impl Probe for Running {
+    fn alive(&self, pid: i32) -> bool {
+        pid_alive(pid)
+    }
+    fn find(&self, name: &str) -> Option<i32> {
+        find_pid(name)
+    }
+    fn front(&self) -> Result<i32> {
         let pid = front_pid()?;
         let pid = if pid == own_pid() { last_other_app().unwrap_or(pid) } else { pid };
         if pid == own_pid() {
             bail!("no app to work in: open or click the app first");
         }
-        *self.target.lock().unwrap() = Some(pid);
         Ok(pid)
+    }
+}
+
+/// Has this app a window yet? Keys sent to an app that is still starting are lost.
+fn has_window(pid: i32) -> bool {
+    let app = mm_ax::Element::application(pid);
+    app.attr_element("AXFocusedWindow").or_else(|| app.attr_element("AXMainWindow")).is_some()
+}
+
+/// Ask `ready` every 100 ms until it says yes; false when `limit` runs out first.
+fn wait_until(limit: Duration, mut ready: impl FnMut() -> bool) -> bool {
+    let end = Instant::now() + limit;
+    loop {
+        if ready() {
+            return true;
+        }
+        if Instant::now() >= end {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+impl MacDesktop {
+    fn background(&self) -> bool {
+        self.mode.load(Ordering::Relaxed) == 0
+    }
+
+    /// The app Background mode acts in: the one in front when the task began (never Marsmelo
+    /// itself), or the one the task opened. Waits a moment for an app that is still starting.
+    fn target_pid(&self) -> Result<i32> {
+        loop {
+            if let Some(pid) = self.target.lock().unwrap().current(Instant::now(), &Running)? {
+                return Ok(pid);
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
     }
 
     /// Where to click an element: re-read live, after scrolling it into view when it is off the window.
@@ -689,7 +736,7 @@ impl Desktop for MacDesktop {
         let target = if self.background() {
             self.target_pid()
         } else {
-            *self.target.lock().unwrap() = None;
+            self.target.lock().unwrap().clear();
             front_pid().map(|pid| if pid == own_pid() { last_other_app().unwrap_or(pid) } else { pid })
         };
         // Nothing to look at is not a failure: the task may be "open Spotify".
@@ -765,8 +812,37 @@ impl Desktop for MacDesktop {
     fn set_mode(&self, mode: Mode) {
         self.mode.store(if mode == Mode::Background { 0 } else { 1 }, Ordering::Relaxed);
         if mode == Mode::Visual {
-            *self.target.lock().unwrap() = None;
+            self.target.lock().unwrap().clear();
         }
+    }
+
+    fn begin_task(&self) {
+        self.target.lock().unwrap().begin(Instant::now());
+    }
+
+    fn follow_person(&self) {
+        if self.background() {
+            self.target.lock().unwrap().follow(&Running);
+        }
+    }
+
+    fn settle_opened(&self) -> Result<bool> {
+        let Some(name) = self.target.lock().unwrap().just_opened() else { return Ok(true) };
+        if self.background() {
+            let pid = self.target_pid()?;
+            wait_until(OPEN_WAIT, || has_window(pid));
+            return Ok(true);
+        }
+        // Keys go to whatever is in front, so the new app has to be there first. An app we cannot
+        // find by that name gets a shorter wait and the benefit of the doubt.
+        let mut state = Opened::Unknown;
+        let start = Instant::now();
+        wait_until(OPEN_WAIT, || {
+            state = opened_state(&name, &Running);
+            state == Opened::Ready || (state == Opened::Unknown && start.elapsed() > Duration::from_millis(1500))
+        });
+        // On Windows a Store app's window belongs to another process, so "behind" proves nothing there.
+        Ok(state != Opened::Behind || cfg!(windows))
     }
 
     fn move_mouse(&self, x: f64, y: f64, speed: MouseSpeed, on_step: &mut dyn FnMut(f64, f64)) -> Result<()> {
@@ -826,12 +902,12 @@ impl Desktop for MacDesktop {
             mm_input::open_app_quietly(name)?;
             for _ in 0..12 {
                 if let Some(pid) = find_pid(name).filter(|p| pid_alive(*p)) {
-                    *self.target.lock().unwrap() = Some(pid);
+                    self.target.lock().unwrap().pick(pid, &Running);
                     return Ok(());
                 }
                 std::thread::sleep(std::time::Duration::from_millis(250));
             }
-            *self.target.lock().unwrap() = None;
+            self.target.lock().unwrap().clear();
             mm_input::open_app(name)?;
             std::thread::sleep(std::time::Duration::from_millis(700));
             return Ok(());
@@ -845,7 +921,7 @@ impl Desktop for MacDesktop {
         crate::rules::open_url_scheme_ok(url).map_err(|e| anyhow!(e))?;
         mm_input::open_url(url)?;
         // The default browser takes it: follow whichever app is in front next.
-        *self.target.lock().unwrap() = None;
+        self.target.lock().unwrap().clear();
         std::thread::sleep(std::time::Duration::from_millis(900));
         Ok(())
     }
@@ -855,7 +931,15 @@ impl Desktop for MacDesktop {
     }
 
     fn system(&self, op: &str, arg: &str) -> Result<()> {
-        crate::instant::mac_system(op, arg)
+        crate::instant::mac_system(op, arg)?;
+        // What was opened is what the next steps are about.
+        match op {
+            "open_app" => self.target.lock().unwrap().opening(arg, Instant::now()),
+            "open_url_in" => self.target.lock().unwrap().opening(arg.split('\n').next().unwrap_or(arg), Instant::now()),
+            "open_url" => self.target.lock().unwrap().clear(),
+            _ => {}
+        }
+        Ok(())
     }
 
     fn label_at(&self, x: f64, y: f64) -> Option<String> {

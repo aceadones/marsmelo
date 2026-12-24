@@ -124,6 +124,7 @@ impl Runtime {
         privacy::record(&self.store, Some(run_id), &ep, &model, 0, &["audio", "screen", "text"], false);
 
         let desktop = self.desktop(&settings);
+        desktop.begin_task();
         let mut specs: Vec<ToolSpec> = tools::builtin_tools(false).into_iter().filter(|t| !NOT_FOR_VOICE.contains(&t.name.as_str())).collect();
         let mut connector_names = vec![];
         if tools::connectors_allowed(crate::RunOrigin::Local, &settings) {

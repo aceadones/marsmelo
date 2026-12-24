@@ -1276,6 +1276,9 @@ impl Agent {
     /// Returns (worked, text for the model). Screen-changing tools answer with the new screen.
     pub async fn live_tool(&self, name: &str, args: Value) -> (bool, String) {
         if name == "look" {
+            // The person may have moved to another app since the last thing they asked for.
+            let d = self.desktop.clone();
+            let _ = blocking(move || { d.follow_person(); Ok(()) }).await;
             return match self.live_look().await {
                 Ok(v) => (true, v.text),
                 Err(e) => (false, format!("Could not read the screen: {e:#}")),

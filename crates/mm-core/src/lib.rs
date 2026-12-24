@@ -30,6 +30,7 @@ pub mod rules;
 pub mod selfset;
 pub mod speech;
 pub mod stt;
+mod target;
 pub mod skills;
 pub mod timeline;
 pub mod tools;
@@ -774,6 +775,11 @@ impl Runtime {
         }
         // The first action of this run is timed (from the first spoken word when it began as speech).
         let emit = self.timing_for_task(task, emit);
+        // Work in the app the person is in now, not where the last task worked. A screen read a moment
+        // ago, while they were still talking, already did this.
+        if !(settings.early_start && self.has_warm()) {
+            self.desktop(&settings).begin_task();
+        }
         // Simple requests run locally with no model call at all.
         if settings.instant_commands
             && let Some(plan) = self.plan_instant(task).await

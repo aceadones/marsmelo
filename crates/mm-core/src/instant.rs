@@ -199,8 +199,22 @@ impl Runtime {
                 Ok(()) => {
                     done += 1;
                     emit(step(index, action, StepStatus::Ok, None));
-                    // Give a freshly opened app a moment to come to the front.
-                    if i + 1 < n && matches!(action, Action::OpenApp { .. } | Action::OpenUrl { .. }) && desktop.kind() == "mac" {
+                    // The next step must land in the app that was just opened, not the one before it.
+                    if let Some(next) = plan.actions.get(i + 1).filter(|_| matches!(action, Action::OpenApp { .. })) {
+                        let d = desktop.clone();
+                        let ready = tokio::task::spawn_blocking(move || d.settle_opened()).await.map_err(|e| anyhow!("{e}")).and_then(|r| r).unwrap_or(true);
+                        if !ready && lands_in_front(next) {
+                            let name = match action {
+                                Action::OpenApp { name, .. } => name.as_str(),
+                                _ => "The app",
+                            };
+                            summary = format!("{name} is still opening, so I stopped there. Ask again once it is up.");
+                            emit(step(index + 1, next, StepStatus::Cancelled, Some(summary.clone())));
+                            status = RunStatus::Stopped;
+                            break;
+                        }
+                    }
+                    if i + 1 < n && matches!(action, Action::OpenUrl { .. }) && desktop.kind() == "mac" {
                         tokio::time::sleep(std::time::Duration::from_millis(450)).await;
                     }
                 }
@@ -225,6 +239,12 @@ impl Runtime {
         emit(Event::Finished { run_id, status, summary: summary.clone(), steps: done, cost_usd: 0.0, ms });
         Ok(Outcome { status, summary, steps: done, usage: Default::default() })
     }
+}
+
+/// Does this step act on whatever app is in front (so the right one has to be there)?
+fn lands_in_front(a: &Action) -> bool {
+    matches!(a, Action::Type { .. } | Action::Key { .. } | Action::PressLabel { .. } | Action::Scroll { .. })
+        || matches!(a, Action::System { op } if op == "zoom_window")
 }
 
 /// Carry out one action on a desktop.

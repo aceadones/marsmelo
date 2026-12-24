@@ -402,12 +402,18 @@ impl Runtime {
         let (_, model) = self.brain(&s);
         let key = prefix_key(&s, &model, &self.chat_history(self.active_chat()));
         let d = self.desktop(&s);
+        d.begin_task();
         let Ok(Ok(view)) = tokio::task::spawn_blocking(move || d.snapshot()).await else { return };
         self.early.lock().unwrap().warm = Some(WarmView { view, at: Instant::now(), key });
     }
 
     pub fn early_clear_warm(&self) {
         self.early.lock().unwrap().warm = None;
+    }
+
+    /// Is a fresh screen waiting for the next run?
+    pub(crate) fn has_warm(&self) -> bool {
+        self.early.lock().unwrap().warm.as_ref().is_some_and(|w| w.at.elapsed() <= WARM_MAX_AGE)
     }
 
     /// The kept screen, if it is fresh. Always forgets it.
@@ -434,6 +440,7 @@ impl Runtime {
             }
         };
         let settings = self.settings();
+        self.desktop(&settings).begin_task();
         let chat = self.resolve_chat(None, text)?;
         let emit = self.timing_emit(emit, Some(t0), true);
         self.run_instant(slot, inst, text, Some(chat), emit, (settings, crate::RunOrigin::Webview)).await.map(|_| ())
