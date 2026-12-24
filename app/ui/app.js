@@ -343,7 +343,12 @@ function onMM(p){
     }
     return;
   }
-  const R=S.R;if(!R)return;
+  const R=S.R;
+  if(!R){
+    // What a task taught Marsmelo is worked out after the task has finished.
+    if(p.type==='remembered')toast('Remembered: '+tclip(p.content),null,p.id!=null?{label:'Undo',run:()=>undoMemory(p.id)}:undefined);
+    return;
+  }
   switch(p.type){
     case 'status':R.status=p.text;break;
     case 'screen':R.app=p.app;R.win=p.window;R.elements=p.elements;break;

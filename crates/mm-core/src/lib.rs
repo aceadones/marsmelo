@@ -820,7 +820,7 @@ impl Runtime {
             a.run_id = run_id;
             a.chat_id = chat_id;
         }
-        let _slot = reservation; // frees the slot when this function ends
+        let slot = reservation; // freed when the run has finished, or when this function ends early
         let history = self.chat_history(chat_id);
 
         if let Some(c) = chat_id {
@@ -910,6 +910,8 @@ impl Runtime {
         }
         self.budget_check(0.0, &emit);
         emit(Event::Finished { run_id, status: out.status, summary: out.summary.clone(), steps: out.steps, cost_usd: out.usage.cost_usd, ms });
+        // The next task can start now.
+        drop(slot);
         // Anything worth remembering? One more question to the model, asked after the task is reported done:
         // it can take as long as any other answer, and nobody should wait for it.
         if out.status == RunStatus::Done && settings.learn && model != "offline-demo" {

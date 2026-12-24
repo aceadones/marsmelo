@@ -215,6 +215,11 @@ pub struct Agent {
     paused_round: AtomicBool,
 }
 
+/// How many steps worked, as the person would count them.
+fn done_steps(results: &[(ToolCall, StepResult)]) -> u32 {
+    results.iter().filter(|(c, r)| r.ok && c.name != "set_title").count() as u32
+}
+
 /// Replace every full screen list in the history with a short note.
 fn omit_old_screens(messages: &mut [Message]) {
     for m in messages.iter_mut().skip(1) {
@@ -1011,10 +1016,10 @@ impl Agent {
                 self.emit(Event::AskUser { question: s("question") });
                 match self.inbox.answer(Duration::from_secs(600)).await {
                     Some(a) => StepResult { stop_batch: true, ..StepResult::ok(format!("The person answered: {a}")) },
-                    None => StepResult {
-                        finished: Some((RunStatus::Stopped, "Waiting for your answer timed out.".into())),
-                        ..StepResult::fail("no answer")
-                    },
+                    None => {
+                        let why = if self.inbox.stopped() { "Stopped." } else { "Waiting for your answer timed out." };
+                        StepResult { finished: Some((RunStatus::Stopped, why.into())), ..StepResult::fail("no answer") }
+                    }
                 }
             }
             "bridge" => self.bridge(args).await,
@@ -1205,16 +1210,18 @@ impl Agent {
                 results
             };
             let (resp, results) = tokio::join!(chat, exec);
-            let done_now = || results.iter().filter(|(c, r)| r.ok && c.name != "set_title").count() as u32;
             let resp = match resp {
+                None => {
+                    steps += done_steps(&results);
+                    return finish(RunStatus::Stopped, "Stopped.".into(), steps, usage);
+                }
                 Some(Ok(r)) => r,
-                None => return finish(RunStatus::Stopped, "Stopped.".into(), steps + done_now(), usage),
                 Some(Err(e)) => return finish(RunStatus::Failed, crate::privacy::explain(&e), steps, usage),
             };
             usage.add(&resp.usage);
             self.emit(Event::BrainReply { ms: resp.total_ms, first_token_ms: resp.first_token_ms, steps: resp.tool_calls.len() });
             self.emit(Event::Usage { tokens_in: usage.input_tokens, tokens_out: usage.output_tokens, cost_usd: usage.cost_usd });
-            steps += done_now();
+            steps += done_steps(&results);
             self.rt.budget_check(usage.cost_usd, &self.emit);
             said.push_str(&resp.text);
 
@@ -1399,10 +1406,16 @@ nothing new, reply with the single word none.",
     match brain.chat(req, &|_| {}).await {
         Ok(r) => {
             for c in r.tool_calls.iter().filter(|c| c.name == "remember").take(2) {
-                if let Some(content) = c.arguments["content"].as_str().filter(|s| s.len() > 3)
-                    && rt.store.add_memory(MemoryKind::User, content, "reflection").is_ok() {
-                        emit(Event::Remembered { kind: "user".into(), content: content.into(), id: None });
-                    }
+                // The result it learns from can hold text from a web page or an email. Nobody is asked
+                // here, so anything `remember` would ask about first is dropped.
+                let content = tools::sanitize_memory(c.arguments["content"].as_str().unwrap_or(""));
+                if content.len() <= 3 || tools::memory_needs_confirm(&content) {
+                    continue;
+                }
+                if let Ok(m) = rt.store.add_memory(MemoryKind::User, &content, "reflection") {
+                    let id = (m.source == "reflection").then_some(m.id);
+                    emit(Event::Remembered { kind: "user".into(), content, id });
+                }
             }
             r.usage
         }
