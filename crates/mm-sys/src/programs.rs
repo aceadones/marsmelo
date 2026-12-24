@@ -95,6 +95,19 @@ pub fn find(name: &str) -> Option<PathBuf> {
     find_in(name, &dirs(&Places::here(), cfg!(windows)), cfg!(windows))
 }
 
+/// Where this program is, written so that other programs can start it. Windows answers
+/// `\\?\C:\...` for a resolved path, which a command prompt and many tools do not take.
+pub fn own_path() -> std::io::Result<PathBuf> {
+    Ok(plain(std::env::current_exe()?.canonicalize()?))
+}
+
+fn plain(p: PathBuf) -> PathBuf {
+    match p.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
+        Some(rest) if rest.as_bytes().get(1) == Some(&b':') => rest.into(),
+        _ => p,
+    }
+}
+
 /// The PATH to give a program we start.
 pub fn child_path() -> Option<OsString> {
     std::env::join_paths(dirs(&Places::here(), cfg!(windows))).ok()
@@ -119,6 +132,7 @@ mod tests {
         Places { path: Some(path.into()), home: Some(home.into()), roaming: Some(home.join("AppData/Roaming")), local: None, program_files: None }
     }
 
+    #[cfg(unix)] // the PATH below is written the Mac way
     #[test]
     fn programs_outside_the_dock_apps_path_are_found() {
         let t = tempfile::tempdir().unwrap();
@@ -133,6 +147,14 @@ mod tests {
         assert_eq!(d[0], Path::new("/usr/bin"), "PATH keeps its order and comes first");
         program(&t.path().join(".local/bin"), "marsmelo-test-uvx");
         assert!(find_in("marsmelo-test-uvx", &dirs(&p, false), false).is_some());
+    }
+
+    #[test]
+    fn a_resolved_windows_path_is_written_the_usual_way() {
+        assert_eq!(plain(r"\\?\C:\Apps\marsmelo.exe".into()), Path::new(r"C:\Apps\marsmelo.exe"));
+        // Network and device paths mean something else without it.
+        assert_eq!(plain(r"\\?\UNC\pc\share\x.exe".into()), Path::new(r"\\?\UNC\pc\share\x.exe"));
+        assert_eq!(plain("/usr/local/bin/marsmelo".into()), Path::new("/usr/local/bin/marsmelo"));
     }
 
     #[test]

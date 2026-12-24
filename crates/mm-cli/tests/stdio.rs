@@ -65,7 +65,10 @@ fn print_config_gives_the_absolute_path_for_every_client() {
     assert!(out.status.success());
     let text = String::from_utf8(out.stdout).unwrap();
     let exe = std::path::Path::new(env!("CARGO_BIN_EXE_marsmelo")).canonicalize().unwrap();
-    assert!(text.contains(&exe.display().to_string()));
+    let exe = exe.display().to_string();
+    let exe = exe.strip_prefix(r"\\?\").unwrap_or(&exe);
+    assert!(text.contains(&serde_json::to_string(exe).unwrap()), "{text}");
+    assert!(!text.contains("?"), "a path other programs can start: {text}");
     for want in ["mcpServers", "[mcp_servers.marsmelo]", "\"type\": \"local\""] {
         assert!(text.contains(want), "{want}");
     }

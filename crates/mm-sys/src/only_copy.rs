@@ -55,6 +55,12 @@ fn claim_in(dir: &Path, data: &Path, patience: Duration, last_look: Duration) ->
             Err(_) => return Some(OnlyCopy { _lock: None, show }),
         }
         if !asked {
+            // Windows lets only the program the person just used bring a window to the front: pass that on.
+            #[cfg(windows)]
+            unsafe {
+                use windows::Win32::UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow};
+                let _ = AllowSetForegroundWindow(ASFW_ANY);
+            }
             asked = std::fs::write(&show, b"").is_ok();
         } else if !show.exists() {
             until = until.min(Instant::now() + last_look);

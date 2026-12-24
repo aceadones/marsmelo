@@ -179,7 +179,7 @@ async fn real_main() -> Result<()> {
         return update_cmd::uninstall(&args, &data_dir());
     }
     if cmd == "mcp" && flag(&args, "--print-config") {
-        return mcp_cmd::print_config(&std::env::current_exe()?.canonicalize()?, opt(&args, "--client").as_deref());
+        return mcp_cmd::print_config(&mm_sys::programs::own_path()?, opt(&args, "--client").as_deref());
     }
     let diagnostic = matches!(cmd, "doctor" | "usage");
     let rt = if diagnostic { Runtime::open_for_diagnostics(&data_dir())? } else { Runtime::open(&data_dir())? };
@@ -254,7 +254,7 @@ async fn real_main() -> Result<()> {
             }
         }
         "doctor" => {
-            let exe = std::env::current_exe()?.canonicalize()?;
+            let exe = mm_sys::programs::own_path()?;
             let r = mm_core::doctor::report_with_saved_key(&rt, &exe, flag(&args, "--check-key")).await;
             let signing = signing::Signing::read();
             if flag(&args, "--json") {

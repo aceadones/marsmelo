@@ -153,6 +153,7 @@ mod tests {
     use super::*;
 
     #[test]
+    #[cfg_attr(windows, ignore = "written with the Mac's apps, keys or folders")]
     fn compact_prompt_is_shorter_and_drops_the_bridge() {
         let mk = |compact| PromptParts { user_facts: &[], notes: &[], recipes: &[], skills: &[], custom_instructions: "", connector_names: &[], can_delegate: false, practice: false, mode: crate::Mode::Background, compact };
         let (full, small) = (system_prompt(&mk(false)), system_prompt(&mk(true)));

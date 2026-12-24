@@ -1055,6 +1055,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(windows, ignore = "written with the Mac's apps, keys or folders")]
     fn defaults_cover_banks_and_sensitive_apps_as_ask() {
         let rules: Vec<Rule> = defaults().into_iter().map(|(key, kind, level, label)| Rule { key, is_site: kind == "site", level: Level::parse(&level), label }).collect();
         assert!(rules.iter().all(|r| r.level == Level::Ask));
@@ -1074,6 +1075,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(windows, ignore = "written with the Mac's apps, keys or folders")]
     fn the_store_is_seeded_once_and_reset_restores_defaults() {
         let store = Store::open_in_memory().unwrap();
         let first = load(&store);

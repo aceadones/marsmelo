@@ -285,6 +285,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(windows, ignore = "written with the Mac's apps, keys or folders")]
     fn global_shortcuts_are_refused_in_background() {
         for c in ["cmd+space", "Cmd+Tab", "cmd+shift+tab", "ctrl+left", "ctrl+up", "ctrl+right", "cmd+q", "command+Q", "cmd+alt+esc", "ctrl+2", "cmd+shift+4", "ctrl+cmd+q"] {
             let e = check_shortcut(c).unwrap_err().to_string();
