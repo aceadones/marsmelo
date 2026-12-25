@@ -56,18 +56,18 @@ pub fn parse(text: &str) -> Option<Routine> {
         }
     }
     let (first, mut comma, mut rest) = word(rest)?;
-    let day; // what `schedule::parse` calls the day part
     let mut part = String::new(); // morning, afternoon, evening, night
-    match first.as_str() {
-        "daily" => day = "every day".to_string(),
-        "weekdays" => day = "weekdays".to_string(),
+    // What `schedule::parse` calls the day part.
+    let day = match first.as_str() {
+        "daily" => "every day".to_string(),
+        "weekdays" => "weekdays".to_string(),
         "on" | "every" | "each" => {
             let (w, c, r) = word(rest)?;
             (comma, rest) = (c, r);
             if first == "on" && w != "weekdays" {
                 return None;
             }
-            day = match w.as_str() {
+            match w.as_str() {
                 "day" => "every day".into(),
                 "morning" | "afternoon" | "evening" | "night" => {
                     part = w;
@@ -85,10 +85,10 @@ pub fn parse(text: &str) -> Option<Routine> {
                     return interval(&n[..cut], &n[cut..], rest);
                 }
                 _ => return None,
-            };
+            }
         }
         _ => return None,
-    }
+    };
     // "every monday morning"
     if part.is_empty()
         && !comma
