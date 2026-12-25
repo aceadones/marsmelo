@@ -304,9 +304,10 @@ Models run through OpenRouter or any OpenAI-compatible endpoint. Measure your ow
 
 ## Safety
 
-- Sending, deleting, buying, posting and similar actions wait for a countdown in the cursor pill:
-  **Cancel**, or **Now** to go ahead (or set them to always wait for a click). The same risky action twice in
-  one task always waits for a click.
+- Sending, deleting, buying, posting and similar actions wait for you. A task from the app window or the bar
+  asks in a system box and does nothing until you press **Continue**. In a voice call the cursor pill counts
+  down: **Cancel**, or **Now** to go ahead (or set it to always wait for a click). The same risky action twice
+  in one task always waits for a click.
 - **Background** mode never moves your pointer, and refuses global shortcuts that would reach other apps.
 - In **Visual** mode, moving your mouse pauses MarsMelo until you stop. <kbd>Esc</kbd> <kbd>Esc</kbd> stops it in any mode.
 - Text on screen is treated as content, never as instructions.

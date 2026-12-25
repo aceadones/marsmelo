@@ -19,7 +19,7 @@ marsmelo mcp --print-config --client codex      # claude | cursor | codex | open
 
 Try it safely: `marsmelo mcp --practice` uses a pretend Mail window. `--demo` adds the offline demo brain.
 
-Keep the MarsMelo app running. It shows the confirmation pill and draws highlights; the MCP server reaches it through a private socket in the data folder (`app.sock`, mode 600).
+Keep the MarsMelo app running. It asks before risky steps and draws highlights; the MCP server reaches it through a private socket in the data folder (`app.sock`, mode 600).
 
 ## Tools
 
@@ -47,7 +47,7 @@ Element-id actions are checked against the last observation even without a fence
 
 ## Risky actions
 
-Every action goes through the same gate as MarsMelo's own steps: app and website rules, password fields, permission dialogs, and the risky-word check (send, delete, pay, post, quit, ...). A risky step is shown in the app's pill and waits for a click on **Confirm** (an agent's request never goes ahead on a countdown). Answers:
+Every action goes through the same gate as MarsMelo's own steps: app and website rules, password fields, permission dialogs, and the risky-word check (send, delete, pay, post, quit, ...). A risky step opens a system box, "Approve Marsmelo action?", and waits for a click on **Continue** (an agent's request never goes ahead on a countdown). If the agent gives up or you press Stop, the box closes and nothing is done. Answers:
 
 - `declined`: the person said no. Do not retry.
 - `needs_confirmation`: nobody could be asked (app not running or busy). Nothing was done.

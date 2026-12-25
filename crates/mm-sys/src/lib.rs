@@ -67,6 +67,8 @@ pub fn native_confirm_unless(title: &str, message: &str, cancelled: impl Fn() ->
     {
         let mut c = std::process::Command::new("/usr/bin/osascript");
         c.args(["-e", "on run argv\n display alert (item 1 of argv) message (item 2 of argv) as warning buttons {\"Cancel\", \"Continue\"} default button \"Cancel\" cancel button \"Cancel\"\nend run", title, message]);
+        // It prints which button was pressed: that is not for Marsmelo's own output.
+        c.stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
         wait_unless(c, cancelled)
     }
     #[cfg(windows)]

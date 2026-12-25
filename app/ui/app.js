@@ -752,7 +752,7 @@ document.addEventListener('click',async e=>{
     case 'toggle-practice':{S.settings.practice=!S.settings.practice;queueSave(SETTING_MSG.practice(S.settings.practice));flushSave();renderMain();updateFoot();break;}
     case 'approve':inv('control',{c:{type:'approve',id}});break;
     case 'cancel':inv('control',{c:{type:'cancel',id}});break;
-    case 'answer':{const i=$('#ask-in');if(i&&i.value.trim()){const t=i.value.trim();await inv('control',{c:{type:'answer',text:t}});S.R.askEl&&S.R.askEl.remove();S.R.askEl=null;updateSend();S.R.lines.push({k:'steer',text:t});paintRun();}break;}
+    case 'answer':{const i=$('#ask-in');if(i&&i.value.trim()){const t=i.value.trim();const R=S.R;await inv('control',{c:{type:'answer',text:t}});/* the run may have ended meanwhile */if(R&&R===S.R){R.askEl&&R.askEl.remove();R.askEl=null;updateSend();R.lines.push({k:'steer',text:t});paintRun();}}break;}
     case 'close-modal':closeModal();break;
     case 'bots-beta':S.hlChannel=true;navigate('settings',null);break;
     case 'upd-check':window.MMUpdate&&window.MMUpdate.openSheet(true);break;
