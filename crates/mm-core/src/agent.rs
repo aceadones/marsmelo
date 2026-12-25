@@ -195,7 +195,7 @@ pub struct Agent {
     /// The name pressed last, and when.
     last_name: Mutex<Option<(String, Instant)>>,
     /// The menus of the app on the last screen, and the apps whose menus the model has been shown.
-    menus: Mutex<Option<(String, String)>>,
+    menus: Mutex<Option<(String, Option<String>)>>,
     menus_told: Mutex<HashSet<String>>,
     step_no: Mutex<u32>,
     recipe: Mutex<Vec<String>>,
@@ -272,6 +272,8 @@ const REACT: Duration = Duration::from_millis(120);
 const SAME_NAME: Duration = Duration::from_millis(400);
 /// The longest the model's next look waits for a screen that keeps changing.
 const REST: Duration = Duration::from_millis(300);
+/// The longest a new task waits for the menus of the app in front, the first time that app is used.
+const MENU_WAIT: Duration = Duration::from_millis(150);
 /// Rounds lost to a pause that do not count against the round limit.
 const FREE_ROUNDS: u32 = 20;
 
@@ -389,7 +391,13 @@ impl Agent {
 
     async fn look(&self) -> Result<View> {
         let d = self.desktop.clone();
-        let mut v = blocking(move || d.snapshot()).await?;
+        let v = blocking(move || d.snapshot()).await?;
+        self.vet(v, false).await?.ok_or_else(|| anyhow::anyhow!("no screen"))
+    }
+
+    /// What every screen goes through before a model sees it. A screen that was read `early`, while the
+    /// person was still speaking, is None when something else is in front by now.
+    async fn vet(&self, mut v: View, early: bool) -> Result<Option<View>> {
         // "Read as content": screen text that tries to give orders is shown to the model
         // as content only, and the Island says so.
         if let Some(phrase) = crate::island::scan_view(&v)
@@ -402,30 +410,46 @@ impl Agent {
         let rules = self.rt.app_rules();
         let d = self.desktop.clone();
         let ctx = blocking(move || Ok(d.front_context())).await?;
-        let hidden = crate::rules::system_dialog(&ctx.target)
-            || ctx.also_front.as_ref().is_some_and(crate::rules::system_dialog)
-            || crate::rules::evaluate(&rules, &ctx) == crate::rules::Level::Never;
+        if early && (ctx.target.name != v.app || ctx.target.window.is_some() && ctx.target.window != v.window) {
+            return Ok(None);
+        }
+        let hidden = crate::rules::hides(&rules, &ctx);
         if hidden {
             v.text = format!("App: {} | Window: (hidden)\nThis screen is off limits: your rules or macOS protect it, so you cannot see or act here. Tell the person.\n", v.app);
             v.nodes.clear();
         }
-        // The menus are only worth reading for a model that can choose from them.
-        let menus = if hidden || !self.advertised.contains("bridge") {
-            None
+        if hidden {
+            *self.menus.lock().unwrap() = None;
         } else {
+            self.ask_menus(&v.app).await;
+        }
+        self.emit(Event::Screen { app: v.app.clone(), window: v.window.clone(), elements: v.nodes.len(), ms: if early { 0 } else { v.took_ms } });
+        Ok(Some(v))
+    }
+
+    /// Ask for the menus of the app on the last screen, for a model that can choose from them.
+    /// True: they are still being read.
+    async fn ask_menus(&self, app: &str) -> bool {
+        let known = if self.advertised.contains("bridge") {
             let d = self.desktop.clone();
-            blocking(move || Ok(d.menus())).await?
+            blocking(move || Ok(d.menus())).await.unwrap_or(crate::desktop::Menus::None)
+        } else {
+            crate::desktop::Menus::None
         };
-        *self.menus.lock().unwrap() = menus.map(|m| (v.app.clone(), m));
-        self.emit(Event::Screen { app: v.app.clone(), window: v.window.clone(), elements: v.nodes.len(), ms: v.took_ms });
-        Ok(v)
+        let reading = known == crate::desktop::Menus::Reading;
+        *self.menus.lock().unwrap() = match known {
+            crate::desktop::Menus::Known(m) => Some((app.to_string(), Some(m))),
+            crate::desktop::Menus::Reading => Some((app.to_string(), None)),
+            crate::desktop::Menus::None => None,
+        };
+        reading
     }
 
     /// What the menus of the app in front hold, told once per app and task: most things an app can do
     /// are one menu item, which is quicker than finding buttons for it.
     fn menu_note(&self, v: &View) -> String {
         match &*self.menus.lock().unwrap() {
-            Some((app, list)) if *app == v.app && self.menus_told.lock().unwrap().insert(app.clone()) => format!(
+            Some((app, Some(list))) if *app == v.app && self.menus_told.lock().unwrap().insert(app.clone()) => format!(
                 "Menus of {app} (choose one with bridge{{app: \"system_events\", action: \"menu_click\", args: {{app: \"{app}\", path: \"File > ...\"}}}}, no need to open the menu):\n{list}\n"
             ),
             _ => String::new(),
@@ -1324,11 +1348,12 @@ impl Agent {
         self.desktop.reset_takeover();
 
         let warm = self.first_view.lock().unwrap().take();
+        let warm = match warm {
+            Some(v) => self.vet(v, true).await.ok().flatten(),
+            None => None,
+        };
         let mut view = match warm {
-            Some(v) => {
-                self.emit(Event::Screen { app: v.app.clone(), window: v.window.clone(), elements: v.nodes.len(), ms: 0 });
-                v
-            }
+            Some(v) => v,
             None => match self.look().await {
                 Ok(v) => v,
                 Err(e) => return finish(RunStatus::Failed, format!("{e:#}"), 0, usage),
@@ -1337,6 +1362,12 @@ impl Agent {
         // Earlier turns of this conversation, then the new request with the live screen.
         let mut messages = vec![Message::system(system)];
         messages.extend(history);
+        // The first answer plans the whole job, so it is worth a moment for the menus to be known.
+        let until = Instant::now() + MENU_WAIT;
+        let reading = self.menus.lock().unwrap().as_ref().is_some_and(|(_, m)| m.is_none());
+        while reading && self.ask_menus(&view.app).await && Instant::now() < until && !self.inbox.stopped() {
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
         messages.push(Message::user(format!("Task: {task}\n\n{}Screen:\n{}", self.menu_note(&view), self.digest(&view))));
         let mut said = String::new();
 
@@ -1862,6 +1893,35 @@ mod tests {
         let _ = agent.run("t", vec![], "sys".into(), vec![]).await;
         let req = rec.0.lock().unwrap()[0].clone();
         (req, agent)
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_screen_read_while_the_person_spoke_obeys_the_same_rules() {
+        let ask = |never: bool, moved: bool| async move {
+            let rt = Runtime::open_in_memory().unwrap();
+            // The built-in rules are written on the first look at them, over whatever is there.
+            assert!(!rt.app_rules().is_empty());
+            if never {
+                rt.store.upsert_app_rule("com.apple.mail", "app", "never", "Mail").unwrap();
+            }
+            let desktop = Arc::new(PracticeDesktop::default());
+            let early = desktop.snapshot().unwrap();
+            if moved {
+                desktop.open_url("https://example.com").unwrap();
+            }
+            let rec = Arc::new(Recorder(Mutex::new(vec![])));
+            let settings = Settings { practice: true, ..rt.settings() };
+            let agent = Agent::new(rt, desktop, rec.clone(), "r".into(), settings, Arc::new(Inbox::default()), Arc::new(|_| {}), 1, ["done".to_string()]);
+            agent.set_first_view(Some(early));
+            let _ = agent.run("t", vec![], "sys".into(), vec![]).await;
+            rec.0.lock().unwrap()[0].messages.last().unwrap().text()
+        };
+        assert!(ask(false, false).await.contains("Weekly update from Riya"));
+        let hidden = ask(true, false).await;
+        assert!(!hidden.contains("Riya") && hidden.contains("off limits"), "{hidden}");
+        // Another app came to the front since: that one is shown, not the old screen.
+        let now = ask(false, true).await;
+        assert!(!now.contains("Riya") && now.contains("Page loaded"), "{now}");
     }
 
     #[tokio::test(flavor = "multi_thread")]

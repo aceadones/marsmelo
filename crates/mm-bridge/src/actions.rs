@@ -663,6 +663,12 @@ fn browser(b: Browser, action: &str, a: &Value, opts: Opts) -> R<Draft> {
 const MENU_EXTRA: &[&str] = &["quit", "empty trash", "move to trash"];
 
 fn menu_is_risky(path: &[String]) -> bool {
+    // A menu called Format is about bold and italics, not about disks. Only the title is let through:
+    // the item chosen from it is still checked.
+    let path = match path {
+        [title, rest @ ..] if title.trim().eq_ignore_ascii_case("format") => rest,
+        all => all,
+    };
     path.iter().any(|p| {
         let words: Vec<String> = p.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(String::from).collect();
         let l = format!(" {} ", words.join(" "));

@@ -267,6 +267,12 @@ pub fn strictest<'a>(rules: &'a [Rule], app: Option<&ProcInfo>, host: Option<&st
 }
 
 /// Level for "what is in front right now", for tests and the UI.
+/// Is what is in front off limits to look at: a permission or password dialog, or an app or website the
+/// person set to Never? Then no list, no picture and no early reading of it may reach a model.
+pub fn hides(rules: &[Rule], ctx: &FrontContext) -> bool {
+    system_dialog(&ctx.target) || ctx.also_front.as_ref().is_some_and(system_dialog) || evaluate(rules, ctx) == Level::Never
+}
+
 pub fn evaluate(rules: &[Rule], ctx: &FrontContext) -> Level {
     let host = ctx.url.as_deref().and_then(host_of);
     strictest(rules, Some(&ctx.target), host.as_deref()).map(|r| r.level).unwrap_or(Level::Allowed)

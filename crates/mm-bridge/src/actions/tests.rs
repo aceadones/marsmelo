@@ -486,6 +486,11 @@ fn menu_click_uses_the_shared_risky_words() {
         assert_eq!(p("system_events", "menu_click", json!({"app": "Mail", "path": path.clone()})).risk, Risk::Confirm, "{path}");
     }
     assert_eq!(p("system_events", "menu_click", json!({"app": "Mail", "path": ["View", "Show Sidebar"]})).risk, Risk::Safe);
+    // The Format menu of a text editor is safe; an item that formats or deletes something is not.
+    assert_eq!(p("system_events", "menu_click", json!({"app": "TextEdit", "path": ["Format", "Font", "Bold"]})).risk, Risk::Safe);
+    for path in [json!(["Disk", "Format…"]), json!(["Format", "Format Disk"]), json!(["Format", "Delete Style"]), json!(["File", "Move to Bin"]), json!(["Finder", "Empty Bin…"])] {
+        assert_eq!(p("system_events", "menu_click", json!({"app": "X", "path": path.clone()})).risk, Risk::Confirm, "{path}");
+    }
     for w in crate::RISKY_WORDS {
         assert_eq!(p("system_events", "menu_click", json!({"app": "X", "path": ["Menu", format!("Do {w} now")]})).risk, Risk::Confirm, "{w}");
     }

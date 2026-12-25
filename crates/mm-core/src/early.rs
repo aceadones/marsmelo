@@ -403,7 +403,13 @@ impl Runtime {
         let key = prefix_key(&s, &model, &self.chat_history(self.active_chat()));
         let d = self.desktop(&s);
         d.begin_task();
-        let Ok(Ok(view)) = tokio::task::spawn_blocking(move || d.snapshot()).await else { return };
+        // The same rules as for every other look: a screen that is off limits is not kept.
+        let rules = self.app_rules();
+        let read = move || {
+            let view = d.snapshot().ok()?;
+            (!crate::rules::hides(&rules, &d.front_context())).then_some(view)
+        };
+        let Ok(Some(view)) = tokio::task::spawn_blocking(read).await else { return };
         self.early.lock().unwrap().warm = Some(WarmView { view, at: Instant::now(), key });
     }
 

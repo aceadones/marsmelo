@@ -161,6 +161,16 @@ impl LabelHit {
     }
 }
 
+/// What is known about the menus of an app.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Menus {
+    /// There are none to tell a model about.
+    None,
+    Reading,
+    /// One menu per line: "File: New (Playlist, Folder), Close".
+    Known(String),
+}
+
 fn is_field(n: &ViewNode) -> bool {
     ["AXTextField", "AXTextArea", "AXComboBox", "AXSearchField", "AXSecureTextField"].contains(&n.role.as_str())
 }
@@ -460,10 +470,10 @@ pub trait Desktop: Send + Sync {
     fn choose_menu(&self, _app: &str, _path: &[String]) -> Option<Result<()>> {
         None
     }
-    /// The menus of the app on the last screen, if they are known by now. The first time they are only
-    /// looked up, in the background, so nothing waits for them.
-    fn menus(&self) -> Option<String> {
-        None
+    /// The menus of the app on the last screen. The first time they are only looked up, in the
+    /// background, so nothing has to wait for them.
+    fn menus(&self) -> Menus {
+        Menus::None
     }
     /// Has the screen changed since it was last read (or last asked about)? Element ids stay as they
     /// are. None: this desktop cannot tell, or not quickly enough to be worth asking.
@@ -581,7 +591,7 @@ pub struct MacDesktop {
 }
 
 #[cfg(target_os = "macos")]
-type MenuLists = std::sync::Arc<Mutex<std::collections::HashMap<(i32, String), Option<String>>>>;
+type MenuLists = std::sync::Arc<Mutex<std::collections::HashMap<(i32, String), Menus>>>;
 
 /// Reading a window slower than this is no way to find out quickly whether it changed.
 const QUICK_READ_MS: u64 = 100;
@@ -944,29 +954,32 @@ impl Desktop for MacDesktop {
     }
 
     #[cfg(target_os = "macos")]
-    fn menus(&self) -> Option<String> {
-        let (pid, app) = self.last.lock().unwrap().as_ref().map(|(s, _)| (s.pid, s.app.clone()))?;
+    fn menus(&self) -> Menus {
+        let Some(key) = self.last.lock().unwrap().as_ref().map(|(s, _)| (s.pid, s.app.clone())) else { return Menus::None };
         // A browser's menus are mostly the person's history and bookmarks.
-        if is_browser(pid) {
-            return None;
+        if is_browser(key.0) {
+            return Menus::None;
         }
         let mut known = self.menus.lock().unwrap();
-        if let Some(m) = known.get(&(pid, app.clone())) {
+        if let Some(m) = known.get(&key) {
             return m.clone();
         }
         if known.len() > 40 {
             known.clear();
         }
-        known.insert((pid, app.clone()), None);
+        known.insert(key.clone(), Menus::Reading);
         let store = self.menus.clone();
         std::thread::spawn(move || {
-            if let Ok(list) = mm_ax::menu_list(pid)
-                && !list.is_empty()
-            {
-                store.lock().unwrap().insert((pid, app), Some(list));
+            let list = mm_ax::menu_list(key.0).unwrap_or_default();
+            let mut known = store.lock().unwrap();
+            // Nothing there: the app may still be starting, so the next look asks again.
+            if list.is_empty() {
+                known.remove(&key);
+            } else {
+                known.insert(key, Menus::Known(list));
             }
         });
-        None
+        Menus::Reading
     }
 
     fn changed(&self) -> Option<bool> {
@@ -1288,6 +1301,7 @@ pub struct PracticeDesktop {
     pub restless: AtomicBool,
     /// This pretend desktop can choose menu items (they end up in `log`).
     pub has_menus: AtomicBool,
+    menus_asked: AtomicBool,
 }
 
 impl PracticeDesktop {
@@ -1345,6 +1359,7 @@ impl Default for PracticeDesktop {
             no_press_action: AtomicBool::new(false),
             restless: AtomicBool::new(false),
             has_menus: AtomicBool::new(false),
+            menus_asked: AtomicBool::new(false),
         }
     }
 }
@@ -1457,8 +1472,12 @@ impl Desktop for PracticeDesktop {
         })
     }
 
-    fn menus(&self) -> Option<String> {
-        self.has_menus.load(Ordering::Relaxed).then(|| "File: New Note, Export…\n".to_string())
+    fn menus(&self) -> Menus {
+        if !self.has_menus.load(Ordering::Relaxed) {
+            return Menus::None;
+        }
+        // Read in the background, as on a Mac: the first question comes too early.
+        if self.menus_asked.swap(true, Ordering::Relaxed) { Menus::Known("File: New Note, Export…\n".into()) } else { Menus::Reading }
     }
 
     fn changed(&self) -> Option<bool> {

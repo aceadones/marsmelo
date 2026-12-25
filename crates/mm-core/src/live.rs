@@ -302,10 +302,7 @@ impl FrameSource for LiveHost {
             return None;
         }
         let ctx = self.agent.desktop.front_context();
-        let hidden = rules::system_dialog(&ctx.target)
-            || ctx.also_front.as_ref().is_some_and(rules::system_dialog)
-            || rules::evaluate(&self.rt.app_rules(), &ctx) == rules::Level::Never;
-        if hidden || !mm_capture::screen_recording_allowed() {
+        if rules::hides(&self.rt.app_rules(), &ctx) || !mm_capture::screen_recording_allowed() {
             return None;
         }
         mm_capture::capture_screen(FRAME_SIDE).ok().map(|s| s.jpeg_bytes()).filter(|b| !b.is_empty())

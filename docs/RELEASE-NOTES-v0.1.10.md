@@ -16,10 +16,11 @@
 
 - "Marsmelo wants to control <app>" no longer comes back on every step: macOS asks once per app. Setup asks for every permission together with **Allow everything**; Settings, Permissions has **Ask for all apps** for later.
 - A clear command just runs. Sending, deleting, buying and posting still ask first: a task from the app window or the bar opens a macOS box that waits for **Continue**, a Live call shows a countdown.
-- "Shut Down", "Restart", "Don't Save", "Discard" and "Replace" now ask first too, and asking for "all" can no longer press "Delete all" without a question.
+- "Shut Down", "Restart", "Don't Save", "Discard" and "Replace" now ask first too, and asking for "all" can no longer press "Delete all" without a question. "Move to Bin" asks like "Move to Trash". The Format menu of a text editor no longer asks.
 
 **Fixed**
 
+- Privacy: when you spoke a task, the screen was read while you were still talking, and that early look skipped your "never" rules. An app or website set to Never is now left out there too.
 - Text went into the words beside a box, or lost its first letters, in forms in Safari and other browsers. It now goes into the box, checked before the first letter is typed, and never into a password box.
 - In a browser that was just opened, MarsMelo saw the tabs but not the page. It now waits for the page.
 - Pressing a button by its name ("Brave" in the Dock, "Cancel" in a dialog) was refused with "could not tell what that control is".

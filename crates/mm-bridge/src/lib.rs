@@ -28,6 +28,8 @@ pub const RISKY_WORDS: &[&str] = &[
     "empty", "format", "uninstall", "reply all", "forward", "share", "book", "subscribe", "accept",
     "wire", "withdraw", "authorize", "approve", "grant",
     "shut down", "restart", "log off", "discard", "overwrite",
+    // The Trash is called Bin on a Mac set to British, Indian or Australian English.
+    "move to bin",
 ];
 
 pub use catalogue::{catalogue, prompt_section};

@@ -319,9 +319,7 @@ impl MarsmeloTools {
         let rules = self.rt.app_rules();
         let d3 = d.clone();
         let ctx = blocking(move || Ok(d3.front_context())).await?;
-        let hidden = crate::rules::system_dialog(&ctx.target)
-            || ctx.also_front.as_ref().is_some_and(crate::rules::system_dialog)
-            || crate::rules::evaluate(&rules, &ctx) == crate::rules::Level::Never;
+        let hidden = crate::rules::hides(&rules, &ctx);
         if hidden {
             v.text = format!("App: {} | Window: (hidden)\nThis screen is off limits: your rules or macOS protect it, so you cannot see or act here. Tell the person.\n", v.app);
             v.nodes.clear();
