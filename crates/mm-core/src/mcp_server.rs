@@ -437,7 +437,7 @@ impl MarsmeloTools {
         }
     }
 
-    async fn act(&self, a: Act) -> ToolResult {
+    async fn act(&self, mut a: Act) -> ToolResult {
         if self.sess.is_stopped() {
             return stopped_result();
         }
@@ -454,6 +454,15 @@ impl MarsmeloTools {
             Ok(v) => v,
             Err(r) => return r,
         };
+        // Text goes to the field, not to the words beside it. Settled before the gate looks at it.
+        if a.tool == "set_text"
+            && let (Some(id), Some(v)) = (a.id, view.as_ref())
+        {
+            match v.text_target(id) {
+                Ok(field) => a.id = Some(field),
+                Err(why) => return failed("not_a_text_field", json!({"reason": why})),
+            }
+        }
         let label: Option<String> = match (a.id, a.point) {
             (Some(id), _) => view.as_ref().and_then(|v| v.node(id)).and_then(|n| n.label.clone()),
             (_, Some((x, y))) => {

@@ -554,6 +554,12 @@ impl Agent {
         }
         // Drawing tools name their element with `target`; look it up the same way.
         let id = id.or_else(|| draw::is_draw_tool(&call.name).then(|| draw::parse_target(args).ok()).flatten());
+        // Text goes to the field, not to the words beside it. Settled before the gate looks at it.
+        let (id, not_a_field) = match id.filter(|_| call.name == "set_text").map(|i| view.text_target(i)) {
+            Some(Ok(field)) => (Some(field), None),
+            Some(Err(why)) => (id, Some(why)),
+            None => (id, None),
+        };
         let mut node = id.and_then(|i| view.node(i)).cloned();
         let mut label = node.as_ref().and_then(|n| n.label.clone());
         // press by name: the name is what the safety checks and the step list see.
@@ -622,6 +628,10 @@ impl Agent {
             self.emit(step(StepStatus::Ok, None));
             tokio::time::sleep(Duration::from_millis(250)).await;
             return StepResult::ok("Shown on screen only (Show mode): nothing was clicked or typed. Continue with the next thing to point at, or call done.");
+        }
+        if let Some(why) = not_a_field {
+            self.emit(step(StepStatus::Failed, Some("not a text field".into())));
+            return StepResult::fail(why);
         }
         // The person is using the mouse: wait until they stop. What happens then depends on the step.
         let mut fresh: Option<View> = None;

@@ -94,6 +94,31 @@ impl View {
         }
         best.filter(|(s, _, _)| *s >= 45).map(|(_, _, h)| h)
     }
+
+    /// Where text meant for `id` belongs. Models often pick the words next to a box instead of the
+    /// box: use the one field with that name, or the field those words sit in. Words that belong to
+    /// no field cannot be typed into, and saying so beats typing into nothing.
+    pub fn text_target(&self, id: u32) -> Result<u32, String> {
+        let Some(n) = self.node(id).filter(|n| ["AXStaticText", "AXHeading", "AXImage"].contains(&n.role.as_str())) else {
+            return Ok(id);
+        };
+        let name = |n: &ViewNode| words_of(n.label.as_deref().filter(|l| !l.trim().is_empty()).or(n.value.as_deref()).unwrap_or(""));
+        let want = name(n);
+        let fields = || self.nodes.iter().filter(|f| ["AXTextField", "AXTextArea", "AXComboBox", "AXSearchField", "AXSecureTextField"].contains(&f.role.as_str()));
+        let mut same = fields().filter(|f| !want.is_empty() && f.label.as_deref().is_some_and(|l| words_of(l) == want));
+        if let (Some(f), None) = (same.next(), same.next()) {
+            return Ok(f.id);
+        }
+        let around = n.frame.map(|f| f.center()).and_then(|(x, y)| {
+            fields()
+                .filter_map(|f| f.frame.map(|r| (r, f.id)))
+                .filter(|(r, _)| x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h)
+                .min_by(|a, b| (a.0.w * a.0.h).total_cmp(&(b.0.w * b.0.h)))
+        });
+        around.map(|(_, f)| f).ok_or_else(|| {
+            format!("[{id}] is only text on the screen, not a box to type in, so nothing was typed. Use the id of the field itself, or click where the text should go and use type_text.")
+        })
+    }
 }
 
 /// Where [`View::find_label`] landed.
@@ -496,8 +521,8 @@ pub struct MacDesktop {
     target: Mutex<WorkTarget>,
 }
 
-/// The real Accessibility element behind a text field.
-struct AxField(mm_ax::Element);
+/// The real Accessibility element behind a text field, and the app it is in.
+struct AxField(mm_ax::Element, i32);
 
 impl TextField for AxField {
     fn value(&self) -> Option<String> {
@@ -514,6 +539,12 @@ impl TextField for AxField {
     }
     fn focus(&self) -> Result<()> {
         mm_ax::focus(&self.0)
+    }
+    fn has_focus(&self) -> bool {
+        self.0.attr_bool("AXFocused").unwrap_or(false)
+    }
+    fn focused(&self) -> Option<mm_ax::ElementInfo> {
+        mm_ax::focused_info(self.1)
     }
 }
 
@@ -820,7 +851,8 @@ impl Desktop for MacDesktop {
     fn replace_text(&self, id: u32, text: &str) -> Result<()> {
         let pid = self.background().then(|| self.target_pid()).transpose()?;
         let el = self.with_el(id, |_, el| Ok(el.clone()))?;
-        background::replace_text(&AxField(el), &Keys(pid), text).map(|_| ())
+        let app = pid.or_else(|| self.last.lock().unwrap().as_ref().map(|(s, _)| s.pid)).unwrap_or_default();
+        background::replace_text(&AxField(el, app), &Keys(pid), text).map(|_| ())
     }
 
     fn focus(&self, id: u32) -> Result<()> {
@@ -881,7 +913,7 @@ impl Desktop for MacDesktop {
         if self.background() {
             let pid = self.target_pid()?;
             return match mm_ax::focused_element(pid) {
-                Some(el) => background::insert_text(&AxField(el), &Keys(Some(pid)), text).map(|_| ()),
+                Some(el) => background::insert_text(&AxField(el, pid), &Keys(Some(pid)), text).map(|_| ()),
                 None => mm_input::type_text_to_pid(pid, text),
             };
         }
@@ -1549,6 +1581,43 @@ mod tests {
 
     fn node(id: u32, role: &str, label: &str, actionable: bool) -> ViewNode {
         ViewNode { id, role: role.into(), label: Some(label.into()), value: None, frame: None, actionable, focused: false, disabled: false }
+    }
+
+    #[test]
+    fn text_meant_for_the_words_beside_a_box_goes_into_the_box() {
+        let at = |mut n: ViewNode, x: f64, y: f64, w: f64, h: f64| {
+            n.frame = Some(Rect { x, y, w, h });
+            n
+        };
+        // As Safari lists a form: the words first (their text is the value), then the field.
+        let mut words = node(13, "AXStaticText", "", false);
+        words.label = None;
+        words.value = Some("Your name ".into());
+        let nodes = vec![
+            node(4, "AXHeading", "Test form", false),
+            words,
+            node(14, "AXTextField", "Your name", true),
+            node(15, "AXStaticText", "Password:", false),
+            node(16, "AXSecureTextField", "Password", true),
+            at(node(17, "AXTextArea", "Notes", true), 0.0, 0.0, 200.0, 100.0),
+            at(node(18, "AXStaticText", "a line inside the notes", false), 10.0, 10.0, 50.0, 12.0),
+            node(19, "AXStaticText", "City", false),
+            node(20, "AXTextField", "City", true),
+            node(21, "AXTextField", "City", true),
+            node(22, "AXButton", "Search", true),
+        ];
+        let v = View { app: "Safari".into(), window: None, text: String::new(), nodes, took_ms: 0 };
+        assert_eq!(v.text_target(13), Ok(14));
+        assert_eq!(v.text_target(18), Ok(17), "text inside an editor means the editor");
+        // The password box itself, so the gate refuses it. Before, clicking the word put the keyboard in there.
+        assert_eq!(v.text_target(15), Ok(16));
+        for id in [14, 16, 17, 22, 99] {
+            assert_eq!(v.text_target(id), Ok(id));
+        }
+        for id in [4, 19] {
+            let why = v.text_target(id).unwrap_err();
+            assert!(why.contains("not a box to type in") && why.contains("nothing was typed"), "{why}");
+        }
     }
 
     #[test]

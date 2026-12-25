@@ -7,6 +7,7 @@
 //! the target process only, then a clear error the model can act on.
 
 use anyhow::{Result, bail};
+use std::time::{Duration, Instant};
 
 /// How an action was carried out (reported in logs and tests).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -122,6 +123,31 @@ pub trait TextField {
     fn set_value(&self, text: &str) -> Result<bool>;
     fn set_selection(&self, location: usize, length: usize) -> Result<()>;
     fn focus(&self) -> Result<()>;
+    /// Does this element have the keyboard now?
+    fn has_focus(&self) -> bool;
+    /// What has the keyboard in this app, when it says.
+    fn focused(&self) -> Option<mm_ax::ElementInfo>;
+}
+
+/// How long a click may take to bring the keyboard to the field.
+const FOCUS_WAIT: Duration = Duration::from_millis(300);
+
+/// A web page moves the keyboard to a field a moment after the click. Keys sent before that go to
+/// the page, not the field: wait for it, and never type once a password box turns out to have it.
+fn wait_for_focus(field: &impl TextField, limit: Duration) -> Result<()> {
+    let end = Instant::now() + limit;
+    loop {
+        if field.has_focus() {
+            return Ok(());
+        }
+        if Instant::now() >= end {
+            if field.focused().is_some_and(|f| crate::rules::secure_element(&f)) {
+                bail!("The keyboard is in a password field. Marsmelo never types into those: please type it yourself.");
+            }
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }
 
 /// Keyboard input delivered somewhere (the target process in Background mode).
@@ -155,6 +181,7 @@ pub fn replace_text(field: &impl TextField, keys: &impl KeyInput, text: &str) ->
     if field.set_value(text).unwrap_or(false) && value_is(field, text) {
         return Ok(Via::Ax);
     }
+    wait_for_focus(field, FOCUS_WAIT)?;
     keys.key("cmd+a")?;
     let current = field.value().unwrap_or_default();
     let selection = field.selection();
@@ -208,7 +235,7 @@ pub fn insert_text(field: &impl TextField, keys: &impl KeyInput, text: &str) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
 
     /// A fake field. `select_all_works` says whether Cmd+A selects everything,
     /// `settable` whether AXValue can be written, `reports_selection` whether
@@ -220,6 +247,10 @@ mod tests {
         sticky: bool,
         reports_selection: bool,
         select_all_works: bool,
+        /// How many looks it takes until the field has the keyboard.
+        focus_after: Cell<u32>,
+        /// What the app says has the keyboard instead.
+        other_focus: Option<mm_ax::ElementInfo>,
         log: RefCell<Vec<String>>,
     }
 
@@ -232,6 +263,8 @@ mod tests {
                 sticky: false,
                 reports_selection: true,
                 select_all_works: true,
+                focus_after: Cell::new(0),
+                other_focus: None,
                 log: RefCell::default(),
             }
         }
@@ -261,10 +294,19 @@ mod tests {
         fn focus(&self) -> Result<()> {
             Ok(())
         }
+        fn has_focus(&self) -> bool {
+            let left = self.focus_after.get();
+            self.focus_after.set(left.saturating_sub(1));
+            left == 0
+        }
+        fn focused(&self) -> Option<mm_ax::ElementInfo> {
+            self.other_focus.clone()
+        }
     }
 
     impl KeyInput for Fake {
         fn key(&self, combo: &str) -> Result<()> {
+            assert!(self.focus_after.get() == 0 || self.focus_after.get() > 1000, "typed before the field had the keyboard");
             self.log.borrow_mut().push(format!("key:{combo}"));
             if combo == "cmd+a" {
                 let n = utf16_len(&self.value.borrow());
@@ -365,12 +407,38 @@ mod tests {
             }
             fn set_selection(&self, l: usize, n: usize) -> Result<()> { self.0.set_selection(l, n) }
             fn focus(&self) -> Result<()> { Ok(()) }
+            fn has_focus(&self) -> bool { true }
+            fn focused(&self) -> Option<mm_ax::ElementInfo> { None }
         }
         let mut f = Fake::new("old text");
         f.select_all_works = false;
         let s = Stubborn(f, RefCell::new(0));
         assert_eq!(replace_text(&s, &s.0, "new").unwrap(), Via::Ax);
         assert_eq!(s.0.value.borrow().as_str(), "new");
+    }
+
+    #[test]
+    fn typing_waits_until_the_click_has_reached_the_field() {
+        // A web page: the keyboard arrives a few looks after the click. Keys sent earlier were lost.
+        let mut f = Fake::new("old");
+        f.settable = false;
+        f.focus_after = Cell::new(4);
+        assert_eq!(replace_text(&f, &f, "first\nsecond").unwrap(), Via::KeysVerified);
+        assert_eq!(f.value.borrow().as_str(), "first\nsecond");
+    }
+
+    #[test]
+    fn nothing_is_typed_when_a_password_box_has_the_keyboard() {
+        let mut f = Fake::new("old");
+        f.settable = false;
+        f.focus_after = Cell::new(u32::MAX);
+        f.other_focus = Some(mm_ax::ElementInfo { role: "AXTextField".into(), subrole: Some("AXSecureTextField".into()), ..Default::default() });
+        let e = replace_text(&f, &f, "hello").unwrap_err().to_string();
+        assert!(e.contains("password"), "{e}");
+        assert!(f.log.borrow().iter().all(|l| !l.starts_with("key:") && !l.starts_with("type:")), "{:?}", f.log.borrow());
+        // An app that never says what has the keyboard is still typed into, as before.
+        f.other_focus = None;
+        assert_eq!(replace_text(&f, &f, "hello").unwrap(), Via::KeysVerified);
     }
 
     #[test]
