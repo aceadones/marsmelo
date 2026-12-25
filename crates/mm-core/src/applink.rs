@@ -441,10 +441,8 @@ impl Runtime {
         #[cfg(not(test))]
         {
             let message = format!("{}\nRequested by an MCP client.", req.reason);
-            let approved = tokio::select! {
-                answer = tokio::task::spawn_blocking(move || mm_sys::native_confirm("Approve Marsmelo action?", &message)) => answer.unwrap_or(false),
-                _ = hung_up => false,
-            };
+            let inbox = slot.inbox.clone();
+            let approved = ask_in_box(move |gone| mm_sys::native_confirm_unless("Approve Marsmelo action?", &message, || gone() || inbox.stopped()), hung_up).await;
             let approved = approved && !slot.inbox.stopped();
             drop(slot);
             let _ = emit;
@@ -465,9 +463,49 @@ impl Runtime {
     }
 }
 
+/// Show a question box and wait for the answer. When the asking side goes away, or this wait is given up,
+/// the box is told so (`gone`) and closes: an old question left on the screen would be answered for nothing.
+#[cfg_attr(test, allow(dead_code))]
+async fn ask_in_box(show: impl FnOnce(&dyn Fn() -> bool) -> bool + Send + 'static, hung_up: impl Future<Output = ()>) -> bool {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    struct Gone(Arc<AtomicBool>);
+    impl Drop for Gone {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+    let gone = Gone(Arc::default());
+    let flag = gone.0.clone();
+    tokio::select! {
+        answer = tokio::task::spawn_blocking(move || show(&|| flag.load(Ordering::SeqCst))) => answer.unwrap_or(false),
+        _ = hung_up => false,
+    }
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn the_question_box_closes_when_nobody_waits_for_the_answer_any_more() {
+        // A box that stays until it is told that nobody waits, like the real one.
+        let shown = |closed: std::sync::mpsc::Sender<()>| move |gone: &dyn Fn() -> bool| {
+            let t = std::time::Instant::now();
+            while !gone() && t.elapsed() < Duration::from_secs(5) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            if gone() { let _ = closed.send(()); }
+            false
+        };
+        let soon = || tokio::time::sleep(Duration::from_millis(50));
+        let (tx, closed) = std::sync::mpsc::channel();
+        assert!(!ask_in_box(shown(tx), soon()).await, "the agent went away");
+        assert!(closed.recv_timeout(Duration::from_secs(1)).is_ok(), "the box must close");
+        let (tx, closed) = std::sync::mpsc::channel();
+        assert!(tokio::time::timeout(Duration::from_millis(50), ask_in_box(shown(tx), std::future::pending())).await.is_err());
+        assert!(closed.recv_timeout(Duration::from_secs(1)).is_ok(), "also after the 115 seconds are over");
+        assert!(ask_in_box(|_| true, std::future::pending()).await, "a yes is a yes");
+    }
     use crate::events::Control;
 
     #[test]
