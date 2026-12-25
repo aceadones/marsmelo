@@ -29,8 +29,10 @@ fn mac_tools(can_delegate: bool) -> Vec<ToolSpec> {
              Or give its visible name instead of an id when it will only appear after an earlier step in this \
              same reply (open_app Spotify, then press name \"Liked Songs\"), so several steps fit in one reply.",
              obj(json!({"id": {"type": "integer"}, "name": {"type": "string"}}), &[])),
-        spec("set_text", "Replace the text in a text field or text area [id]. Prefer this over clicking and typing.",
-             obj(json!({"id": {"type": "integer"}, "text": {"type": "string"}}), &["id", "text"])),
+        spec("set_text", "Replace the text in a text field or text area [id]. Prefer this over clicking and typing. \
+             Or give the field's visible name instead of an id when it will only appear after an earlier step in \
+             this same reply (press name \"New Message\", then set_text name \"Subject\").",
+             obj(json!({"id": {"type": "integer"}, "name": {"type": "string"}, "text": {"type": "string"}}), &["text"])),
         spec("click", "Move the pointer to element [id] and click it with the real mouse. Use when press did not work.",
              obj(json!({"id": {"type": "integer"}, "double": {"type": "boolean"}, "right": {"type": "boolean"}}), &["id"])),
         spec("click_at", "Click at screen coordinates (points). Only after find_on_screen gave you coordinates.",

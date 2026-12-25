@@ -11,7 +11,7 @@ music: play | pause | next | previous | now_playing | search_play{query,kind?=so
 spotify: play | pause | next | previous | now_playing | play_uri{uri=spotify:track:ID} | search{query} (opens the results, then click one)\n\
 finder: open{path} | reveal{path} | trash!{path}\n\
 safari, chrome, brave: open_url{url} | get_title | get_url | list_tabs | run_js!{script} (returns the script's text result)\n\
-system_events: menu_click{app,path=[\"File\",\"New Window\"]}\n\
+system_events: menu_click{app,path=[\"File\",\"New Window\"]} (any menu item of any app, at once, nothing opens on screen)\n\
 shortcuts: run!{name,input?} | list"
         .to_string()
 }

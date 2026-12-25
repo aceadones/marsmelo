@@ -95,6 +95,23 @@ impl View {
         best.filter(|(s, _, _)| *s >= 45).map(|(_, _, h)| h)
     }
 
+    /// The one text field with this name, else the one that contains all its words. Two that fit equally
+    /// well (a "City" for the bill and one for the parcel) are not guessed between.
+    pub fn find_field(&self, name: &str) -> Option<u32> {
+        let want = words_of(name);
+        let named = |ok: &dyn Fn(&[String]) -> bool| -> Vec<u32> {
+            self.nodes.iter().filter(|n| is_field(n) && !n.disabled && n.label.as_deref().is_some_and(|l| ok(&words_of(l)))).map(|n| n.id).collect()
+        };
+        if want.is_empty() {
+            return None;
+        }
+        let exact = named(&|have| *have == want);
+        match (if exact.is_empty() { named(&|have| want.iter().all(|w| have.contains(w))) } else { exact })[..] {
+            [id] => Some(id),
+            _ => None,
+        }
+    }
+
     /// Where text meant for `id` belongs. Models often pick the words next to a box instead of the
     /// box: use the one field with that name, or the field those words sit in. Words that belong to
     /// no field cannot be typed into, and saying so beats typing into nothing.
@@ -104,7 +121,7 @@ impl View {
         };
         let name = |n: &ViewNode| words_of(n.label.as_deref().filter(|l| !l.trim().is_empty()).or(n.value.as_deref()).unwrap_or(""));
         let want = name(n);
-        let fields = || self.nodes.iter().filter(|f| ["AXTextField", "AXTextArea", "AXComboBox", "AXSearchField", "AXSecureTextField"].contains(&f.role.as_str()));
+        let fields = || self.nodes.iter().filter(|f| is_field(f));
         let mut same = fields().filter(|f| !want.is_empty() && f.label.as_deref().is_some_and(|l| words_of(l) == want));
         if let (Some(f), None) = (same.next(), same.next()) {
             return Ok(f.id);
@@ -141,6 +158,26 @@ impl LabelHit {
     pub fn asks_more_than(&self, asked: &str) -> bool {
         let risky = |l: &str| crate::tools::risk("press", &serde_json::Value::Null, Some(l)).is_some();
         risky(self.label()) && !risky(asked)
+    }
+}
+
+fn is_field(n: &ViewNode) -> bool {
+    ["AXTextField", "AXTextArea", "AXComboBox", "AXSearchField", "AXSecureTextField"].contains(&n.role.as_str())
+}
+
+/// Look for the field called `name` on a fresh screen, waiting up to `wait_ms` for it to appear.
+pub fn find_field_live(d: &dyn Desktop, name: &str, wait_ms: u64, stopped: &dyn Fn() -> bool) -> Option<(View, u32)> {
+    let end = Instant::now() + Duration::from_millis(wait_ms);
+    loop {
+        if let Ok(view) = d.snapshot()
+            && let Some(id) = view.find_field(name)
+        {
+            return Some((view, id));
+        }
+        if Instant::now() >= end || stopped() {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(50));
     }
 }
 
@@ -418,6 +455,16 @@ pub trait Desktop: Send + Sync {
         let (data_url, rect, px) = self.screenshot()?;
         Ok(Capture { data_url, rect, px, overlay_excluded: true })
     }
+    /// Choose an item of an app's menu bar directly, without opening the menu on screen.
+    /// None: not possible here, use the other way.
+    fn choose_menu(&self, _app: &str, _path: &[String]) -> Option<Result<()>> {
+        None
+    }
+    /// The menus of the app on the last screen, if they are known by now. The first time they are only
+    /// looked up, in the background, so nothing waits for them.
+    fn menus(&self) -> Option<String> {
+        None
+    }
     /// Has the screen changed since it was last read (or last asked about)? Element ids stay as they
     /// are. None: this desktop cannot tell, or not quickly enough to be worth asking.
     fn changed(&self) -> Option<bool> {
@@ -528,7 +575,13 @@ pub struct MacDesktop {
     pageless: Mutex<Option<(i32, Option<String>)>>,
     /// [`look_of`] the screen when it was last read or asked about.
     look: Mutex<u64>,
+    /// Menus by app, None while they are being read.
+    #[cfg(target_os = "macos")]
+    menus: MenuLists,
 }
+
+#[cfg(target_os = "macos")]
+type MenuLists = std::sync::Arc<Mutex<std::collections::HashMap<(i32, String), Option<String>>>>;
 
 /// Reading a window slower than this is no way to find out quickly whether it changed.
 const QUICK_READ_MS: u64 = 100;
@@ -882,6 +935,40 @@ impl Desktop for MacDesktop {
         Ok(view)
     }
 
+    #[cfg(target_os = "macos")]
+    fn choose_menu(&self, app: &str, path: &[String]) -> Option<Result<()>> {
+        let seen = self.last.lock().unwrap().as_ref().filter(|(s, _)| s.app.eq_ignore_ascii_case(app)).map(|(s, _)| s.pid);
+        // The rules were checked for the app by this name: only an app that calls itself that will do.
+        let pid = seen.or_else(|| find_pid(app).filter(|p| mm_ax::app_name(*p).is_some_and(|n| n.eq_ignore_ascii_case(app))))?;
+        Some(mm_ax::choose_menu(pid, path))
+    }
+
+    #[cfg(target_os = "macos")]
+    fn menus(&self) -> Option<String> {
+        let (pid, app) = self.last.lock().unwrap().as_ref().map(|(s, _)| (s.pid, s.app.clone()))?;
+        // A browser's menus are mostly the person's history and bookmarks.
+        if is_browser(pid) {
+            return None;
+        }
+        let mut known = self.menus.lock().unwrap();
+        if let Some(m) = known.get(&(pid, app.clone())) {
+            return m.clone();
+        }
+        if known.len() > 40 {
+            known.clear();
+        }
+        known.insert((pid, app.clone()), None);
+        let store = self.menus.clone();
+        std::thread::spawn(move || {
+            if let Ok(list) = mm_ax::menu_list(pid)
+                && !list.is_empty()
+            {
+                store.lock().unwrap().insert((pid, app), Some(list));
+            }
+        });
+        None
+    }
+
     fn changed(&self) -> Option<bool> {
         let pid = self.last.lock().unwrap().as_ref().filter(|(s, _)| s.took_ms <= QUICK_READ_MS).map(|(s, _)| s.pid)?;
         // The press brought another app forward.
@@ -1199,6 +1286,8 @@ pub struct PracticeDesktop {
     pub no_press_action: AtomicBool,
     /// The person keeps moving the mouse, so every step finds it moved.
     pub restless: AtomicBool,
+    /// This pretend desktop can choose menu items (they end up in `log`).
+    pub has_menus: AtomicBool,
 }
 
 impl PracticeDesktop {
@@ -1255,6 +1344,7 @@ impl Default for PracticeDesktop {
             inspectable: AtomicBool::new(false),
             no_press_action: AtomicBool::new(false),
             restless: AtomicBool::new(false),
+            has_menus: AtomicBool::new(false),
         }
     }
 }
@@ -1355,6 +1445,20 @@ impl Desktop for PracticeDesktop {
         };
         *self.last.lock().unwrap() = Some(view.clone());
         Ok(view)
+    }
+
+    fn choose_menu(&self, app: &str, path: &[String]) -> Option<Result<()>> {
+        self.has_menus.load(Ordering::Relaxed).then(|| {
+            if path.last().is_some_and(|p| p == "Missing") {
+                bail!("The menu File has no \"Missing\". It has: New Note. Nothing was chosen.");
+            }
+            self.note(format!("menu {app}: {}", path.join(" > ")));
+            Ok(())
+        })
+    }
+
+    fn menus(&self) -> Option<String> {
+        self.has_menus.load(Ordering::Relaxed).then(|| "File: New Note, Export…\n".to_string())
     }
 
     fn changed(&self) -> Option<bool> {
@@ -1713,6 +1817,13 @@ mod tests {
         for id in [4, 19] {
             let why = v.text_target(id).unwrap_err();
             assert!(why.contains("not a box to type in") && why.contains("nothing was typed"), "{why}");
+        }
+        // The same fields by name.
+        for (name, id) in [("Your name", Some(14)), ("your name:", Some(14)), ("name", Some(14)), ("Notes", Some(17)), ("password", Some(16))] {
+            assert_eq!(v.find_field(name), id, "{name}");
+        }
+        for name in ["City", "Search", "Test form", "Street", "", "…"] {
+            assert_eq!(v.find_field(name), None, "{name}");
         }
     }
 

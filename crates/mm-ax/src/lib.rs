@@ -14,15 +14,35 @@
 #[cfg(target_os = "macos")]
 mod ffi;
 mod info;
+#[cfg(any(target_os = "macos", test))]
+mod menu;
 #[cfg(target_os = "macos")]
 mod mac;
 mod uia_map;
 #[cfg(windows)]
 mod win;
 
+/// Something that may well work a moment later: the app is still starting, or the item is still greyed out.
+#[derive(Debug)]
+pub struct NotYet {
+    pub why: String,
+    /// How long it is worth trying again.
+    pub ms: u64,
+}
+
+impl std::fmt::Display for NotYet {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.why)
+    }
+}
+
+impl std::error::Error for NotYet {}
+
 pub use info::{ElementInfo, app_name, focused_info, info_at, info_of};
 #[cfg(target_os = "macos")]
 pub use mac::{Element, focused_app, is_trusted, wake_web_tree};
+#[cfg(target_os = "macos")]
+pub use menu::{choose_menu, menu_list};
 #[cfg(windows)]
 pub use win::{Element, focused_app, is_trusted, wake_web_tree};
 

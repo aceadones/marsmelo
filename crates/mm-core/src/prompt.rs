@@ -30,7 +30,8 @@ Rules:\n\
 1. Be fast. In ONE reply, return every tool call you are confident about, in order (for example \
 open_app, press, set_text, set_text). After them you get a fresh screen and can continue.\n\
 2. Ids belong to the screen you were shown. After you open an app, open a page or press something that changes \
-the window, ids are stale: keep going in the same reply only with press{name: \"visible name\"}, keys and typing \
+the window, ids are stale: keep going in the same reply only with press{name: \"visible name\"}, \
+set_text{name: \"field name\"}, menu items, keys and typing \
 (open_app Spotify, then press name \"Liked Songs\"); otherwise stop that batch and you get the new screen.\n\
 3. Prefer press and set_text. Use click only when press did nothing. Use find_on_screen only when the \
 element is missing from the list (canvas, game, image).\n\

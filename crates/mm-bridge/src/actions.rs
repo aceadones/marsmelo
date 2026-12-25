@@ -670,18 +670,32 @@ fn menu_is_risky(path: &[String]) -> bool {
     })
 }
 
+fn menu_target(a: &Value) -> R<(String, Vec<String>)> {
+    let app = req_str(a, "app")?;
+    let path: Vec<String> = match &a["path"] {
+        Value::Array(v) => v.iter().map(|x| x.as_str().map(str::to_string).ok_or_else(|| BridgeError::bad_args("path items must be text"))).collect::<R<_>>()?,
+        Value::String(s) => s.split('>').map(|x| x.trim().to_string()).collect(),
+        _ => return bad("`path` is required, like [\"File\", \"New Window\"] or \"File > New Window\""),
+    };
+    if path.len() < 2 || path.len() > 6 || path.iter().any(|p| p.trim().is_empty()) {
+        return bad("path needs 2 to 6 non-empty menu names");
+    }
+    Ok((app, path))
+}
+
+const MENU_ACTIONS: &[&str] = &["menu_click", "click_menu", "menu"];
+
+/// The app and menu path of a call that chooses a menu item; None for every other call and for one
+/// that is not valid. For a caller that can choose it itself, without AppleScript.
+pub fn menu_call(app: &str, action: &str, args: &Value) -> Option<(String, Vec<String>)> {
+    let action = action.trim().to_lowercase().replace([' ', '-'], "_");
+    (canonical_app(app) == Some("system_events") && MENU_ACTIONS.contains(&action.as_str())).then(|| menu_target(args).ok()).flatten()
+}
+
 fn system_events(action: &str, a: &Value) -> R<Draft> {
     match action {
-        "menu_click" | "click_menu" | "menu" => {
-            let app = req_str(a, "app")?;
-            let path: Vec<String> = match &a["path"] {
-                Value::Array(v) => v.iter().map(|x| x.as_str().map(str::to_string).ok_or_else(|| BridgeError::bad_args("path items must be text"))).collect::<R<_>>()?,
-                Value::String(s) => s.split('>').map(|x| x.trim().to_string()).collect(),
-                _ => return bad("`path` is required, like [\"File\", \"New Window\"] or \"File > New Window\""),
-            };
-            if path.len() < 2 || path.len() > 6 || path.iter().any(|p| p.trim().is_empty()) {
-                return bad("path needs 2 to 6 non-empty menu names");
-            }
+        a_ if MENU_ACTIONS.contains(&a_) => {
+            let (app, path) = menu_target(a)?;
             let mut expr = format!("menu bar item {} of menu bar 1", asq(&path[0])?);
             for i in 1..path.len() {
                 expr = format!("menu item {} of menu {} of {}", asq(&path[i])?, asq(&path[i - 1])?, expr);

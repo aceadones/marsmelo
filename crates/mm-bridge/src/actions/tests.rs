@@ -490,3 +490,16 @@ fn menu_click_uses_the_shared_risky_words() {
         assert_eq!(p("system_events", "menu_click", json!({"app": "X", "path": ["Menu", format!("Do {w} now")]})).risk, Risk::Confirm, "{w}");
     }
 }
+
+#[test]
+fn a_menu_call_is_recognised_in_every_spelling_and_nothing_else_is() {
+    let path = json!({"app": "Music", "path": "File > New > Playlist"});
+    let want = Some(("Music".to_string(), vec!["File".to_string(), "New".into(), "Playlist".into()]));
+    for (app, action) in [("system_events", "menu_click"), ("System Events", "Menu Click"), ("menu", "click-menu")] {
+        assert_eq!(menu_call(app, action, &path), want, "{app} {action}");
+        assert!(plan(app, action, &path, Opts::default()).is_ok(), "{app} {action}");
+    }
+    assert_eq!(menu_call("music", "menu_click", &path), None);
+    assert_eq!(menu_call("system_events", "keystroke", &path), None);
+    assert_eq!(menu_call("system_events", "menu_click", &json!({"app": "Music", "path": ["File"]})), None);
+}

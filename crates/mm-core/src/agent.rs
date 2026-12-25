@@ -194,6 +194,9 @@ pub struct Agent {
     glide_no: Arc<AtomicU64>,
     /// The name pressed last, and when.
     last_name: Mutex<Option<(String, Instant)>>,
+    /// The menus of the app on the last screen, and the apps whose menus the model has been shown.
+    menus: Mutex<Option<(String, String)>>,
+    menus_told: Mutex<HashSet<String>>,
     step_no: Mutex<u32>,
     recipe: Mutex<Vec<String>>,
     /// Risky actions already carried out in this run (by reason).
@@ -254,7 +257,7 @@ enum Hands {
 fn hands_needed(tool: &str, id: Option<u32>) -> Hands {
     match tool {
         "open_app" | "open_url" => Hands::Finds,
-        "press" if id.is_none() => Hands::Finds,
+        "press" | "set_text" if id.is_none() => Hands::Finds,
         "press" | "set_text" | "click" => Hands::Element,
         "click_at" | "type_text" | "key" | "scroll" => Hands::Focus,
         _ => Hands::None,
@@ -331,6 +334,8 @@ impl Agent {
             cursor: Arc::default(),
             glide_no: Arc::default(),
             last_name: Mutex::new(None),
+            menus: Mutex::new(None),
+            menus_told: Mutex::new(HashSet::new()),
             step_no: Mutex::new(0),
             recipe: Mutex::new(vec![]),
             risky_done: Mutex::new(vec![]),
@@ -404,8 +409,27 @@ impl Agent {
             v.text = format!("App: {} | Window: (hidden)\nThis screen is off limits: your rules or macOS protect it, so you cannot see or act here. Tell the person.\n", v.app);
             v.nodes.clear();
         }
+        // The menus are only worth reading for a model that can choose from them.
+        let menus = if hidden || !self.advertised.contains("bridge") {
+            None
+        } else {
+            let d = self.desktop.clone();
+            blocking(move || Ok(d.menus())).await?
+        };
+        *self.menus.lock().unwrap() = menus.map(|m| (v.app.clone(), m));
         self.emit(Event::Screen { app: v.app.clone(), window: v.window.clone(), elements: v.nodes.len(), ms: v.took_ms });
         Ok(v)
+    }
+
+    /// What the menus of the app in front hold, told once per app and task: most things an app can do
+    /// are one menu item, which is quicker than finding buttons for it.
+    fn menu_note(&self, v: &View) -> String {
+        match &*self.menus.lock().unwrap() {
+            Some((app, list)) if *app == v.app && self.menus_told.lock().unwrap().insert(app.clone()) => format!(
+                "Menus of {app} (choose one with bridge{{app: \"system_events\", action: \"menu_click\", args: {{app: \"{app}\", path: \"File > ...\"}}}}, no need to open the menu):\n{list}\n"
+            ),
+            _ => String::new(),
+        }
     }
 
     /// Where the overlay cursor is, how far (x, y) is from there, and how long a glide there takes.
@@ -584,7 +608,39 @@ impl Agent {
         }
     }
 
+    /// Choose a menu item straight away, without AppleScript and without opening the menu on screen.
+    /// None: not possible here, so the AppleScript way is used.
+    async fn choose_menu(&self, app: &str, path: &[String]) -> Option<StepResult> {
+        let started = Instant::now();
+        loop {
+            let (d, a, p, inbox) = (self.desktop.clone(), app.to_string(), path.to_vec(), self.inbox.clone());
+            let tried = blocking(move || {
+                anyhow::ensure!(!inbox.stopped(), "stopped");
+                Ok(d.choose_menu(&a, &p))
+            })
+            .await;
+            let why = match tried {
+                Ok(None) => return None,
+                Ok(Some(Ok(()))) => {
+                    self.reacted().await;
+                    return Some(StepResult { stop_batch: true, ..StepResult::ok(format!("chose {} in {app}", path.join(" > "))) });
+                }
+                Ok(Some(Err(e))) | Err(e) => e,
+            };
+            // Nothing was chosen. An app that is still starting, or an item that is about to be usable, gets a moment.
+            let wait = why.downcast_ref::<mm_ax::NotYet>().map_or(0, |n| n.ms);
+            if started.elapsed() >= Duration::from_millis(wait) || self.unless_stopped(tokio::time::sleep(Duration::from_millis(50))).await.is_none() {
+                return Some(StepResult::fail(format!("{why:#}")));
+            }
+        }
+    }
+
     async fn bridge(&self, args: &Value) -> StepResult {
+        if let Some((app, path)) = mm_bridge::actions::menu_call(args["app"].as_str().unwrap_or(""), args["action"].as_str().unwrap_or(""), &args["args"])
+            && let Some(r) = self.choose_menu(&app, &path).await
+        {
+            return r;
+        }
         let a = args.clone();
         let practice = self.settings.practice;
         if practice && a["app"].as_str() == Some("mail") {
@@ -644,7 +700,7 @@ impl Agent {
         let mut node = id.and_then(|i| view.node(i)).cloned();
         let mut label = node.as_ref().and_then(|n| n.label.clone());
         // press by name: the name is what the safety checks and the step list see.
-        if label.is_none() && call.name == "press" {
+        if label.is_none() && ["press", "set_text"].contains(&call.name.as_str()) {
             label = args["name"].as_str().map(str::to_string).filter(|n| !n.trim().is_empty());
         }
         if call.name == "click_at" {
@@ -738,6 +794,30 @@ impl Agent {
                 self.paused_round.store(true, Ordering::Relaxed);
                 self.emit(step(StepStatus::Skipped, Some("paused".into())));
                 return StepResult::fail("The person moved the mouse, so this step was skipped. Check the new screen before continuing.");
+            }
+        }
+        // A field by its name: found on a fresh screen, waiting a moment for a window that is still opening.
+        // From here on it is an ordinary element, so every check below sees the very field.
+        if call.name == "set_text" && id.is_none() {
+            let Some(name) = args["name"].as_str().map(str::trim).filter(|n| !n.is_empty()) else {
+                self.emit(step(StepStatus::Failed, Some("no field given".into())));
+                return StepResult::fail("set_text needs the [id] of a text field, or its visible name. Nothing was typed.");
+            };
+            let (d, wanted, inbox) = (self.desktop.clone(), name.to_string(), self.inbox.clone());
+            match tokio::task::spawn_blocking(move || crate::desktop::find_field_live(&*d, &wanted, 2500, &|| inbox.stopped())).await.ok().flatten() {
+                Some((now, i)) => {
+                    node = now.node(i).cloned();
+                    label = node.as_ref().and_then(|n| n.label.clone());
+                    fresh = Some(now);
+                }
+                None if self.inbox.stopped() => {
+                    self.emit(step(StepStatus::Cancelled, None));
+                    return StepResult::fail("stopped");
+                }
+                None => {
+                    self.emit(step(StepStatus::Failed, Some("not on screen".into())));
+                    return StepResult::fail(format!("There is no one text field called \"{name}\" on screen, so nothing was typed. Look at the new screen list and use an id."));
+                }
             }
         }
         let view = fresh.as_ref().unwrap_or(view);
@@ -1257,7 +1337,7 @@ impl Agent {
         // Earlier turns of this conversation, then the new request with the live screen.
         let mut messages = vec![Message::system(system)];
         messages.extend(history);
-        messages.push(Message::user(format!("Task: {task}\n\nScreen:\n{}", self.digest(&view))));
+        messages.push(Message::user(format!("Task: {task}\n\n{}Screen:\n{}", self.menu_note(&view), self.digest(&view))));
         let mut said = String::new();
 
         let mut round = 0u32;
@@ -1397,6 +1477,7 @@ impl Agent {
                     done_so_far.join("; ")
                 ));
             }
+            next.push_str(&self.menu_note(&view));
             match update {
                 ScreenUpdate::Full => {
                     // A new full list replaces the old ones: they cost tokens and confuse ids.
@@ -1558,7 +1639,8 @@ fn _value(_: Value) {}
 fn survives_screen_change(call: &ToolCall) -> bool {
     let a = &call.arguments;
     match call.name.as_str() {
-        "press" => a["id"].is_null() && a["name"].is_string(),
+        "press" | "set_text" => a["id"].is_null() && a["name"].is_string(),
+        "bridge" => mm_bridge::actions::menu_call(a["app"].as_str().unwrap_or(""), a["action"].as_str().unwrap_or(""), &a["args"]).is_some(),
         "key" | "type_text" | "open_app" | "open_url" | "wait" | "say" | "done" | "set_title" => true,
         _ => false,
     }
@@ -2024,6 +2106,106 @@ mod tests {
         let t = Instant::now();
         let evs = named_press_run(&["New Message", "new message"], false).await;
         assert!(t.elapsed() >= SAME_NAME, "{:?} {evs:?}", t.elapsed());
+    }
+
+    /// One reply that holds all of `calls`, then done.
+    struct OneReply(Mutex<Vec<ToolCall>>, Mutex<Vec<ChatRequest>>);
+
+    #[async_trait::async_trait]
+    impl Brain for OneReply {
+        fn name(&self) -> String {
+            "one reply".into()
+        }
+        async fn chat(&self, req: ChatRequest, on_event: &(dyn Fn(StreamEvent) + Send + Sync)) -> Result<mm_models::ChatResponse> {
+            self.1.lock().unwrap().push(req);
+            let mut calls = std::mem::take(&mut *self.0.lock().unwrap());
+            if calls.is_empty() {
+                calls.push(call("done", json!({"summary": "ok"})));
+            }
+            calls.iter().for_each(|c| on_event(StreamEvent::ToolCall(c.clone())));
+            Ok(ChatResponse { model: "r".into(), tool_calls: calls, ..Default::default() })
+        }
+    }
+
+    async fn one_reply(calls: Vec<ToolCall>, menus: bool) -> (Vec<Event>, Vec<ChatRequest>, Arc<PracticeDesktop>) {
+        let rt = Runtime::open_in_memory().unwrap();
+        let desktop = Arc::new(PracticeDesktop::default());
+        desktop.has_menus.store(menus, Ordering::Relaxed);
+        let brain = Arc::new(OneReply(Mutex::new(calls), Mutex::new(vec![])));
+        let events = Arc::new(Mutex::new(vec![]));
+        let ev = events.clone();
+        let settings = Settings { practice: true, mouse_speed: "instant".into(), ..rt.settings() };
+        let tools = ["press", "set_text", "bridge", "done"].map(String::from);
+        let agent = Agent::new(rt, desktop.clone(), brain.clone(), "r".into(), settings, Arc::new(Inbox::default()), Arc::new(move |e| ev.lock().unwrap().push(e)), 5, tools);
+        let _ = agent.run("t", vec![], "sys".into(), vec![]).await;
+        let (evs, asked) = (events.lock().unwrap().clone(), brain.1.lock().unwrap().clone());
+        (evs, asked, desktop)
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_whole_form_that_is_not_open_yet_fits_in_one_reply() {
+        let (evs, asked, desk) = one_reply(
+            vec![
+                call("press", json!({"name": "New Message"})),
+                call("set_text", json!({"name": "To", "text": "a@b.c"})),
+                call("set_text", json!({"name": "subject", "text": "Hello"})),
+                call("set_text", json!({"name": "Message body", "text": "line one\nline two"})),
+            ],
+            false,
+        )
+        .await;
+        let s = desk.snapshot().unwrap();
+        let value = |l: &str| s.nodes.iter().find(|n| n.label.as_deref() == Some(l)).and_then(|n| n.value.clone());
+        assert_eq!((value("To:"), value("Subject:"), value("Message body")), (Some("a@b.c".into()), Some("Hello".into()), Some("line one\nline two".into())), "{evs:?}");
+        assert_eq!(asked.len(), 2, "one reply for the form and one to finish");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_field_name_that_is_not_there_types_nothing_and_ends_the_reply() {
+        let (evs, _, desk) = one_reply(
+            vec![call("set_text", json!({"name": "Card number", "text": "x"})), call("press", json!({"name": "New Message"}))],
+            false,
+        )
+        .await;
+        assert!(failures(&evs).iter().any(|(t, _)| t == "set_text"), "{evs:?}");
+        assert!(desk.log.lock().unwrap().is_empty(), "{:?}", desk.log.lock().unwrap());
+        // Neither an id nor a name.
+        let (evs, _, _) = one_reply(vec![call("set_text", json!({"text": "x"}))], false).await;
+        assert_eq!(failures(&evs), vec![("set_text".to_string(), "no field given".to_string())]);
+    }
+
+    fn menu(path: &str) -> ToolCall {
+        call("bridge", json!({"app": "system_events", "action": "menu_click", "args": {"app": "Mail", "path": path}}))
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn menu_items_are_chosen_directly_and_several_fit_in_one_reply() {
+        let (evs, asked, desk) = one_reply(vec![menu("Edit > Select All"), menu("File > New > Playlist")], true).await;
+        assert_eq!(*desk.log.lock().unwrap(), ["menu Mail: Edit > Select All", "menu Mail: File > New > Playlist"], "{evs:?}");
+        assert_eq!(asked.len(), 2);
+        // The model is told what the menus hold, once.
+        let told = asked.last().unwrap().messages.iter().filter(|m| m.text().contains("Menus of Mail")).count();
+        assert_eq!(told, 1);
+        assert!(asked[0].messages.last().unwrap().text().contains("File: New Note, Export…"));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_menu_item_that_is_not_there_says_what_is_and_ends_the_reply() {
+        let (evs, asked, desk) = one_reply(vec![menu("File > Missing"), menu("File > New Note")], true).await;
+        assert!(failures(&evs).iter().any(|(t, why)| t == "bridge" && why.contains("It has: New Note")), "{evs:?}");
+        assert!(desk.log.lock().unwrap().is_empty());
+        assert!(asked[1].messages.iter().any(|m| m.text().contains("It has: New Note")));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_risky_menu_item_still_asks_first() {
+        let (evs, _, desk) = run_answering(vec![menu("Message > Send")], &["bridge", "done"], crate::RunOrigin::Local, |_| {}, |_, d| {
+            d.has_menus.store(true, Ordering::Relaxed);
+            Some(false)
+        })
+        .await;
+        assert!(evs.iter().any(|e| matches!(e, Event::Confirm { reason, .. } if reason.contains("Message > Send"))), "{evs:?}");
+        assert!(desk.log.lock().unwrap().is_empty());
     }
 
     #[tokio::test(flavor = "multi_thread")]

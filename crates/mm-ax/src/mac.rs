@@ -63,6 +63,11 @@ impl Element {
         e
     }
 
+    /// How long this element may take to answer.
+    pub(crate) fn set_timeout(&self, secs: f32) {
+        unsafe { AXUIElementSetMessagingTimeout(self.0, secs) };
+    }
+
     pub fn pid(&self) -> Option<i32> {
         let mut pid = 0;
         let err = unsafe { AXUIElementGetPid(self.0, &mut pid) };
