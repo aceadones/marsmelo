@@ -184,7 +184,7 @@ pub fn find_label_live(d: &dyn Desktop, label: &str, wait_ms: u64) -> Option<Lab
         if start.elapsed().as_millis() as u64 >= wait_ms {
             return None;
         }
-        std::thread::sleep(std::time::Duration::from_millis(150));
+        std::thread::sleep(std::time::Duration::from_millis(50));
     }
 }
 
@@ -418,6 +418,11 @@ pub trait Desktop: Send + Sync {
         let (data_url, rect, px) = self.screenshot()?;
         Ok(Capture { data_url, rect, px, overlay_excluded: true })
     }
+    /// Has the screen changed since it was last read (or last asked about)? Element ids stay as they
+    /// are. None: this desktop cannot tell, or not quickly enough to be worth asking.
+    fn changed(&self) -> Option<bool> {
+        None
+    }
     /// Tell the desktop how to act (Background or Visual). Practice ignores it.
     fn set_mode(&self, _mode: Mode) {}
     /// A new task starts: forget which app the last one worked in.
@@ -521,6 +526,37 @@ pub struct MacDesktop {
     target: Mutex<WorkTarget>,
     /// The browser window that stayed without a page however long we waited: not waited for again.
     pageless: Mutex<Option<(i32, Option<String>)>>,
+    /// [`look_of`] the screen when it was last read or asked about.
+    look: Mutex<u64>,
+}
+
+/// Reading a window slower than this is no way to find out quickly whether it changed.
+const QUICK_READ_MS: u64 = 100;
+
+/// Everything on a screen that a person would see change, as one number.
+fn look_of(app: &str, window: Option<&str>, nodes: &[ViewNode]) -> u64 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut h = DefaultHasher::new();
+    (app, window).hash(&mut h);
+    for n in nodes {
+        (&n.role, &n.label, &n.value, n.focused, n.disabled).hash(&mut h);
+        n.frame.map(|f| [f.x, f.y, f.w, f.h].map(|v| v.round() as i64)).hash(&mut h);
+    }
+    h.finish()
+}
+
+fn view_nodes(snap: &mm_ax::Snapshot) -> Vec<ViewNode> {
+    let node = |n: &mm_ax::Node| ViewNode {
+        id: n.id,
+        role: n.role.clone(),
+        label: n.label.clone(),
+        value: n.value.clone(),
+        frame: n.frame,
+        actionable: n.actionable,
+        focused: n.focused,
+        disabled: n.disabled,
+    };
+    snap.nodes.iter().map(node).collect()
 }
 
 /// How long to wait for a page a browser has not described yet.
@@ -831,20 +867,8 @@ impl Desktop for MacDesktop {
                 *self.pageless.lock().unwrap() = Some((target, snap.window.clone()));
             }
         }
-        let mut nodes: Vec<ViewNode> = snap
-            .nodes
-            .iter()
-            .map(|n| ViewNode {
-                id: n.id,
-                role: n.role.clone(),
-                label: n.label.clone(),
-                value: n.value.clone(),
-                frame: n.frame,
-                actionable: n.actionable,
-                focused: n.focused,
-                disabled: n.disabled,
-            })
-            .collect();
+        let mut nodes = view_nodes(&snap);
+        *self.look.lock().unwrap() = look_of(&snap.app, snap.window.as_deref(), &nodes);
         self.ids.lock().unwrap().assign(&snap.app, snap.window.as_deref(), &mut nodes);
         let ids = nodes.iter().map(|n| n.id).collect();
         let view = View {
@@ -856,6 +880,17 @@ impl Desktop for MacDesktop {
         };
         *self.last.lock().unwrap() = Some((snap, ids));
         Ok(view)
+    }
+
+    fn changed(&self) -> Option<bool> {
+        let pid = self.last.lock().unwrap().as_ref().filter(|(s, _)| s.took_ms <= QUICK_READ_MS).map(|(s, _)| s.pid)?;
+        // The press brought another app forward.
+        if !self.background() && front_pid().is_ok_and(|p| p != pid && p != own_pid()) {
+            return Some(true);
+        }
+        let now = mm_ax::snapshot(Some(pid), &Default::default()).ok()?;
+        let look = look_of(&now.app, now.window.as_deref(), &view_nodes(&now));
+        Some(std::mem::replace(&mut *self.look.lock().unwrap(), look) != look)
     }
 
     fn press(&self, id: u32) -> Result<bool> {
@@ -1152,6 +1187,7 @@ pub struct PracticeDesktop {
     state: Mutex<PracticeState>,
     ids: Mutex<IdMap>,
     last: Mutex<Option<View>>,
+    look: Mutex<u64>,
     pub log: Mutex<Vec<String>>,
     /// Every message that was sent: (to, subject, body).
     pub sent: Mutex<Vec<(String, String, String)>>,
@@ -1198,12 +1234,21 @@ struct PracticeState {
     mouse: (f64, f64),
 }
 
+impl PracticeState {
+    /// The app and window in front.
+    fn front(&self) -> (&str, &'static str) {
+        let window = if self.url.is_some() { "Safari" } else if self.compose_open { "New Message" } else { "Inbox" };
+        (if self.url.is_some() { "Safari" } else { self.app.as_str() }, window)
+    }
+}
+
 impl Default for PracticeDesktop {
     fn default() -> Self {
         PracticeDesktop {
             state: Mutex::new(PracticeState { app: "Mail".into(), mouse: (700.0, 500.0), ..Default::default() }),
             ids: Mutex::new(IdMap::default()),
             last: Mutex::new(None),
+            look: Mutex::new(0),
             log: Mutex::new(vec![]),
             sent: Mutex::new(vec![]),
             bridge_draft: Mutex::new(None),
@@ -1298,8 +1343,8 @@ impl Desktop for PracticeDesktop {
     fn snapshot(&self) -> Result<View> {
         let s = self.state.lock().unwrap();
         let mut nodes = self.nodes(&s);
-        let window = if s.url.is_some() { "Safari" } else if s.compose_open { "New Message" } else { "Inbox" };
-        let app = if s.url.is_some() { "Safari" } else { s.app.as_str() };
+        let (app, window) = s.front();
+        *self.look.lock().unwrap() = look_of(app, Some(window), &nodes);
         self.ids.lock().unwrap().assign(app, Some(window), &mut nodes);
         let view = View {
             app: app.into(),
@@ -1310,6 +1355,13 @@ impl Desktop for PracticeDesktop {
         };
         *self.last.lock().unwrap() = Some(view.clone());
         Ok(view)
+    }
+
+    fn changed(&self) -> Option<bool> {
+        let s = self.state.lock().unwrap();
+        let (app, window) = s.front();
+        let look = look_of(app, Some(window), &self.nodes(&s));
+        Some(std::mem::replace(&mut *self.look.lock().unwrap(), look) != look)
     }
 
     fn press(&self, id: u32) -> Result<bool> {

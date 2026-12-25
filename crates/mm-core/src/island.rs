@@ -70,7 +70,7 @@ impl Speed {
     pub fn step_pause_ms(self) -> u64 {
         match self {
             Speed::Deliberate => 400,
-            Speed::Balanced => 180,
+            Speed::Balanced => 60,
             Speed::Fast => 0,
         }
     }
@@ -417,7 +417,7 @@ mod tests {
     #[test]
     fn speed_maps_to_spec_numbers() {
         assert_eq!((Speed::Deliberate.glide_ms(), Speed::Balanced.glide_ms(), Speed::Fast.glide_ms()), (700, 450, 220));
-        assert_eq!((Speed::Deliberate.step_pause_ms(), Speed::Balanced.step_pause_ms(), Speed::Fast.step_pause_ms()), (400, 180, 0));
+        assert_eq!((Speed::Deliberate.step_pause_ms(), Speed::Balanced.step_pause_ms(), Speed::Fast.step_pause_ms()), (400, 60, 0));
         assert_eq!((Speed::Deliberate.countdown_secs(), Speed::Balanced.countdown_secs(), Speed::Fast.countdown_secs()), (5, 3, 2));
         assert_eq!(Speed::default(), Speed::Balanced);
     }

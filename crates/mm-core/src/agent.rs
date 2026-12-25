@@ -189,7 +189,11 @@ pub struct Agent {
     pub run_id: i64,
     /// Names of the tools advertised to the model for this run: nothing else may run.
     advertised: HashSet<String>,
-    cursor: Mutex<Option<(f64, f64)>>,
+    cursor: Arc<Mutex<Option<(f64, f64)>>>,
+    /// Counts pointer moves: a glide that is no longer the latest one stops where it is.
+    glide_no: Arc<AtomicU64>,
+    /// The name pressed last, and when.
+    last_name: Mutex<Option<(String, Instant)>>,
     step_no: Mutex<u32>,
     recipe: Mutex<Vec<String>>,
     /// Risky actions already carried out in this run (by reason).
@@ -259,6 +263,12 @@ fn hands_needed(tool: &str, id: Option<u32>) -> Hands {
 
 /// How long the mouse must rest before a paused run goes on.
 const STILL: Duration = Duration::from_millis(if cfg!(test) { 60 } else { 1500 });
+/// The longest a press waits for the app to show that it was pressed.
+const REACT: Duration = Duration::from_millis(120);
+/// The shortest time between two presses of the same name.
+const SAME_NAME: Duration = Duration::from_millis(400);
+/// The longest the model's next look waits for a screen that keeps changing.
+const REST: Duration = Duration::from_millis(300);
 /// Rounds lost to a pause that do not count against the round limit.
 const FREE_ROUNDS: u32 = 20;
 
@@ -318,7 +328,9 @@ impl Agent {
             emit,
             run_id,
             advertised: advertised.into_iter().collect(),
-            cursor: Mutex::new(None),
+            cursor: Arc::default(),
+            glide_no: Arc::default(),
+            last_name: Mutex::new(None),
             step_no: Mutex::new(0),
             recipe: Mutex::new(vec![]),
             risky_done: Mutex::new(vec![]),
@@ -396,16 +408,84 @@ impl Agent {
         Ok(v)
     }
 
-    /// Glide Marsmelo's own (overlay) cursor to a point. The person's pointer is untouched.
-    async fn glide_overlay(&self, x: f64, y: f64) {
-        let from = self.cursor.lock().unwrap().or_else(|| self.desktop.mouse()).unwrap_or((x, y));
+    /// Where the overlay cursor is, how far (x, y) is from there, and how long a glide there takes.
+    /// The speed dial sets the glide; "instant" mouse speed still means no glide at all.
+    fn glide_plan(&self, x: f64, y: f64) -> ((f64, f64), f64, f64) {
+        let from = self.pointer().unwrap_or((x, y));
         let dist = ((x - from.0).powi(2) + (y - from.1).powi(2)).sqrt();
-        // The speed dial sets the glide; "instant" mouse speed still means no glide at all.
         let base = match speed(&self.settings.mouse_speed) {
             MouseSpeed::Instant => 0.0,
             _ => self.settings.action_speed.glide_ms() as f64,
         };
-        let ms = base * (0.45 + (dist / 1400.0).min(1.0) * 0.55);
+        (from, dist, base * (0.45 + (dist / 1400.0).min(1.0) * 0.55))
+    }
+
+    /// Does the pointer get there first and the step happen after, so the person can follow each one?
+    /// Otherwise the two start together: a press goes straight to the control and never needed the pointer.
+    fn pointer_leads(&self) -> bool {
+        self.settings.action_speed == crate::island::Speed::Deliberate || self.settings.mouse_speed == "slow"
+    }
+
+    /// Send the overlay cursor to a point without anything waiting for it. The next move takes over
+    /// from wherever it has got to.
+    fn glide_along(&self, x: f64, y: f64, click: bool) {
+        let mine = self.glide_no.fetch_add(1, Ordering::Relaxed) + 1;
+        let (from, dist, ms) = self.glide_plan(x, y);
+        let frames = if dist < 1.0 { 0 } else { (ms / 2.0 / 16.0) as u32 };
+        if frames < 2 {
+            *self.cursor.lock().unwrap() = Some((x, y));
+            self.emit(Event::Cursor { x, y, phase: if click { CursorPhase::Click } else { CursorPhase::Move } });
+            return;
+        }
+        let (emit, cursor, latest) = (self.emit.clone(), self.cursor.clone(), self.glide_no.clone());
+        tokio::spawn(async move {
+            for i in 1..=frames {
+                if latest.load(Ordering::Relaxed) != mine {
+                    return;
+                }
+                // Quick away, gentle on arrival.
+                let e = 1.0 - (1.0 - i as f64 / frames as f64).powi(3);
+                let at = (from.0 + (x - from.0) * e, from.1 + (y - from.1) * e);
+                *cursor.lock().unwrap() = Some(at);
+                emit(Event::Cursor { x: at.0, y: at.1, phase: if click && i == frames { CursorPhase::Click } else { CursorPhase::Move } });
+                tokio::time::sleep(Duration::from_millis(16)).await;
+            }
+        });
+    }
+
+    /// After a press: go on as soon as the screen shows it, at the latest after REACT.
+    async fn reacted(&self) {
+        let end = Instant::now() + REACT;
+        loop {
+            let d = self.desktop.clone();
+            match blocking(move || Ok(d.changed())).await {
+                Ok(Some(true)) => return,
+                Ok(Some(false)) if Instant::now() < end => tokio::time::sleep(Duration::from_millis(12)).await,
+                Ok(Some(false)) => return,
+                _ => return tokio::time::sleep_until(end.into()).await,
+            }
+        }
+    }
+
+    /// Before the model looks at what its steps did: wait until the screen stops changing, so it does not
+    /// see a menu or a page half drawn.
+    async fn come_to_rest(&self) {
+        let end = Instant::now() + REST;
+        loop {
+            tokio::time::sleep(Duration::from_millis(40)).await;
+            let d = self.desktop.clone();
+            match blocking(move || Ok(d.changed())).await {
+                Ok(Some(true)) if Instant::now() < end => {}
+                Ok(Some(_)) => return,
+                _ => return tokio::time::sleep(REACT).await,
+            }
+        }
+    }
+
+    /// Glide Marsmelo's own (overlay) cursor to a point. The person's pointer is untouched.
+    async fn glide_overlay(&self, x: f64, y: f64) {
+        self.glide_no.fetch_add(1, Ordering::Relaxed);
+        let (from, dist, ms) = self.glide_plan(x, y);
         let frames = ((ms / 16.0) as u32).max(1);
         for i in 1..=frames {
             let t = i as f64 / frames as f64;
@@ -420,6 +500,7 @@ impl Agent {
     }
 
     async fn real_click(&self, x: f64, y: f64, button: Button, count: u32) -> Result<()> {
+        self.glide_no.fetch_add(1, Ordering::Relaxed);
         let d = self.desktop.clone();
         let emit = self.emit.clone();
         let sp = speed(&self.settings.mouse_speed);
@@ -680,6 +761,13 @@ impl Agent {
             && id.is_none()
             && let Some(name) = args["name"].as_str().map(str::trim).filter(|n| !n.is_empty())
         {
+            // "Next" twice: the first change on screen may only be the button lighting up. Give the next page
+            // time to replace this one, or the same button is pressed twice.
+            let before = self.last_name.lock().unwrap().take().filter(|(n, _)| *n == name.to_lowercase());
+            if let Some((_, at)) = before {
+                let _ = self.unless_stopped(tokio::time::sleep_until((at + SAME_NAME).into())).await;
+            }
+            *self.last_name.lock().unwrap() = Some((name.to_lowercase(), Instant::now()));
             let (d, wanted) = (self.desktop.clone(), name.to_string());
             match tokio::task::spawn_blocking(move || crate::desktop::find_label_live(&*d, &wanted, 2500)).await.ok().flatten() {
                 Some(hit) => {
@@ -759,7 +847,13 @@ impl Agent {
             let (cx, cy) = f.center();
             self.emit(Event::Highlight { rect: f, label: label.clone().unwrap_or_default() });
             if self.visible_cursor() && call.name != "click" {
-                self.glide_overlay(cx, cy).await;
+                let asks = risk_reason.is_some() || gate_ask.is_some();
+                match call.name.as_str() {
+                    // `act` sends the pointer along with the press itself.
+                    "press" if !asks && !self.pointer_leads() => {}
+                    "set_text" if !asks && !self.pointer_leads() => self.glide_along(cx, cy, false),
+                    _ => self.glide_overlay(cx, cy).await,
+                }
             }
         }
 
@@ -848,15 +942,18 @@ impl Agent {
         let shown = match hit {
             crate::desktop::LabelHit::Press { id, label, at } => {
                 let i = *id;
-                if let Some((x, y)) = at.filter(|_| self.visible_cursor()) {
-                    self.glide_overlay(x, y).await;
+                let along = self.visible_cursor() && !self.pointer_leads();
+                match at.filter(|_| self.visible_cursor()) {
+                    Some((x, y)) if along => self.glide_along(x, y, true),
+                    Some((x, y)) => self.glide_overlay(x, y).await,
+                    None => {}
                 }
                 // `false` means the element has no press action: nothing happened yet, so click it.
                 if !blocking(move || d.press(i)).await? {
                     let (x, y) = at.ok_or_else(|| anyhow::anyhow!("\"{label}\" cannot be pressed and has no position to click"))?;
                     self.real_click(x, y, Button::Left, 1).await?;
-                } else if let Some((x, y)) = at {
-                    self.emit(Event::Cursor { x: *x, y: *y, phase: CursorPhase::Click });
+                } else if let Some((x, y)) = at.filter(|_| !along) {
+                    self.emit(Event::Cursor { x, y, phase: CursorPhase::Click });
                 }
                 label.clone()
             }
@@ -865,7 +962,7 @@ impl Agent {
                 label.clone()
             }
         };
-        tokio::time::sleep(Duration::from_millis(120)).await;
+        self.reacted().await;
         Ok(StepResult { stop_batch: true, ..StepResult::ok(format!("pressed \"{shown}\"")) })
     }
 
@@ -879,19 +976,23 @@ impl Agent {
                 // Looked up on a fresh screen, waiting a moment for an app that is still opening.
                 let name = s("name");
                 let hit = blocking(move || crate::desktop::press_label(&*d, &name, 2500)).await?;
-                tokio::time::sleep(Duration::from_millis(120)).await;
+                self.reacted().await;
                 StepResult { stop_batch: true, ..StepResult::ok(format!("pressed \"{hit}\"")) }
             }
             "press" => {
                 let i = id.unwrap_or(0);
+                let along = center.filter(|_| self.visible_cursor() && !self.pointer_leads());
+                if let Some((x, y)) = along {
+                    self.glide_along(x, y, true);
+                }
                 let pressed = blocking(move || d.press(i)).await?;
                 if !pressed {
                     let (x, y) = center.ok_or_else(|| anyhow::anyhow!("element has no position to click"))?;
                     self.real_click(x, y, Button::Left, 1).await?;
-                } else {
+                } else if along.is_none() {
                     self.emit(Event::Cursor { x: center.map(|c| c.0).unwrap_or(0.0), y: center.map(|c| c.1).unwrap_or(0.0), phase: CursorPhase::Click });
                 }
-                tokio::time::sleep(Duration::from_millis(120)).await;
+                self.reacted().await;
                 StepResult { stop_batch: false, ..StepResult::ok("pressed") }
             }
             "set_text" => {
@@ -1129,6 +1230,13 @@ impl Agent {
 
     /// Run the task to the end.
     pub async fn run(&self, task: &str, tools: Vec<ToolSpec>, system: String, history: Vec<Message>) -> Outcome {
+        let out = self.rounds(task, tools, system, history).await;
+        // A pointer still on its way must not show up again after the run is over.
+        self.glide_no.fetch_add(1, Ordering::Relaxed);
+        out
+    }
+
+    async fn rounds(&self, task: &str, tools: Vec<ToolSpec>, system: String, history: Vec<Message>) -> Outcome {
         let started = Instant::now();
         let mut usage = Usage::default();
         let mut steps = 0u32;
@@ -1267,6 +1375,9 @@ impl Agent {
             for (c, r) in &results {
                 messages.push(Message::tool(&c.id, r.text.clone()));
             }
+            if results.iter().any(|(c, r)| r.ok && changes_screen(&c.name)) {
+                self.come_to_rest().await;
+            }
             let before = std::mem::replace(
                 &mut view,
                 match self.look().await {
@@ -1340,6 +1451,9 @@ impl Agent {
         let mut text = r.text;
         if self.inbox.stopped() || !changes_screen(name) {
             return (r.ok, text);
+        }
+        if r.ok {
+            self.come_to_rest().await;
         }
         match self.live_look().await {
             Ok(now) => {
@@ -1862,6 +1976,64 @@ mod tests {
         assert!(desktop.log.lock().unwrap().iter().any(|l| l == "press New Message"), "{:?}", desktop.log.lock().unwrap());
         // One press and one done. Every good step used to be counted twice.
         assert_eq!(out.steps, 2, "{}", out.summary);
+    }
+
+    /// Three presses by name at one setting of the dial: (time taken, events, presses made).
+    async fn three_presses(dial: crate::island::Speed) -> (Duration, Vec<Event>, usize) {
+        let rt = Runtime::open_in_memory().unwrap();
+        let desktop = Arc::new(PracticeDesktop::default());
+        let mut settings = rt.settings();
+        settings.practice = true;
+        settings.action_speed = dial;
+        let events = Arc::new(Mutex::new(vec![]));
+        let ev = events.clone();
+        let agent = Agent::new(
+            rt,
+            desktop.clone(),
+            Arc::new(Scripted(Mutex::new(["New Message", "Subject:", "To:"].map(|n| call("press", json!({"name": n}))).to_vec().into()))),
+            "scripted".into(),
+            settings,
+            Arc::new(Inbox::default()),
+            Arc::new(move |e| ev.lock().unwrap().push(e)),
+            4,
+            ["done", "press"].iter().map(|s| s.to_string()),
+        );
+        let t = Instant::now();
+        let _ = agent.run("t", vec![], "sys".into(), vec![]).await;
+        let took = t.elapsed();
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        let evs = events.lock().unwrap().clone();
+        (took, evs, desktop.log.lock().unwrap().iter().filter(|l| l.starts_with("press ")).count())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_press_does_not_wait_for_the_pointer_unless_the_dial_says_so() {
+        use crate::island::Speed;
+        let (slow, evs, n) = three_presses(Speed::Deliberate).await;
+        assert_eq!(n, 3, "{evs:?}");
+        let (quick, evs, n) = three_presses(Speed::Balanced).await;
+        assert_eq!(n, 3, "{evs:?}");
+        assert!(quick * 2 < slow, "balanced {quick:?}, deliberate {slow:?}");
+        // The pointer still travels, and the last press still shows where it landed.
+        let cursor: Vec<CursorPhase> = evs.iter().filter_map(|e| match e { Event::Cursor { phase, .. } => Some(*phase), _ => None }).collect();
+        assert!(cursor.iter().filter(|p| **p == CursorPhase::Move).count() > 3, "{cursor:?}");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_same_name_twice_in_a_row_gives_the_app_time_to_move_on() {
+        let t = Instant::now();
+        let evs = named_press_run(&["New Message", "new message"], false).await;
+        assert!(t.elapsed() >= SAME_NAME, "{:?} {evs:?}", t.elapsed());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_newer_pointer_move_takes_over_from_the_one_before() {
+        let (_, evs, _) = three_presses(crate::island::Speed::Balanced).await;
+        // Every move starts from where the last one got to, so the pointer never jumps back.
+        let at: Vec<(f64, f64)> = evs.iter().filter_map(|e| match e { Event::Cursor { x, y, .. } => Some((*x, *y)), _ => None }).collect();
+        let far = at.windows(2).map(|w| ((w[1].0 - w[0].0).powi(2) + (w[1].1 - w[0].1).powi(2)).sqrt()).fold(0.0, f64::max);
+        let span = at.iter().flat_map(|a| at.iter().map(move |b| ((a.0 - b.0).powi(2) + (a.1 - b.1).powi(2)).sqrt())).fold(0.0, f64::max);
+        assert!(far < span * 0.6, "a jump of {far:.0} in a path {span:.0} wide: {at:?}");
     }
 
     #[tokio::test(flavor = "multi_thread")]
