@@ -519,6 +519,26 @@ pub struct MacDesktop {
     mode: AtomicU8,
     /// The app Background mode works in: the front app at the start, or the app last opened.
     target: Mutex<WorkTarget>,
+    /// The browser window that stayed without a page however long we waited: not waited for again.
+    pageless: Mutex<Option<(i32, Option<String>)>>,
+}
+
+/// How long to wait for a page a browser has not described yet.
+const PAGE_WAIT: Duration = Duration::from_millis(1200);
+
+/// Browsers describe a page only after they were asked to, and a page that is still loading is empty.
+/// Reading at once gives a list with the tabs and buttons but no page, and the model then works
+/// blind. Read again until the page is there or the time is up.
+fn read_until_page<T>(first: T, has_page: impl Fn(&T) -> bool, mut read: impl FnMut() -> Result<T>, limit: Duration) -> T {
+    let end = Instant::now() + limit;
+    let mut now = first;
+    while !has_page(&now) && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(50));
+        if let Ok(next) = read() {
+            now = next;
+        }
+    }
+    now
 }
 
 /// The real Accessibility element behind a text field, and the app it is in.
@@ -621,6 +641,10 @@ fn proc_info(pid: i32) -> crate::rules::ProcInfo {
         .and_then(|w| w.attr_string("AXTitle"))
         .filter(|t| !t.is_empty());
     crate::rules::ProcInfo { name: mm_ax::app_name(pid).unwrap_or_default(), pid: Some(pid), bundle_id: bundle, window }
+}
+
+fn is_browser(pid: i32) -> bool {
+    proc_info(pid).bundle_id.is_some_and(|b| crate::webctx::is_browser(&b))
 }
 
 /// The program's file name ("spotify.exe") stands in for a bundle id on Windows.
@@ -799,7 +823,14 @@ impl Desktop for MacDesktop {
         if target != own_pid() {
             remember_other_app(target);
         }
-        let snap = mm_ax::snapshot(Some(target), &Default::default())?;
+        let mut snap = mm_ax::snapshot(Some(target), &Default::default())?;
+        if !snap.page && snap.window.is_some() && *self.pageless.lock().unwrap() != Some((target, snap.window.clone())) && (snap.web_app || is_browser(target)) {
+            let whole = |s: &mm_ax::Snapshot| s.page || s.window.is_none();
+            snap = read_until_page(snap, whole, || mm_ax::snapshot(Some(target), &Default::default()), PAGE_WAIT);
+            if !snap.page {
+                *self.pageless.lock().unwrap() = Some((target, snap.window.clone()));
+            }
+        }
         let mut nodes: Vec<ViewNode> = snap
             .nodes
             .iter()
@@ -1581,6 +1612,19 @@ mod tests {
 
     fn node(id: u32, role: &str, label: &str, actionable: bool) -> ViewNode {
         ViewNode { id, role: role.into(), label: Some(label.into()), value: None, frame: None, actionable, focused: false, disabled: false }
+    }
+
+    #[test]
+    fn a_browser_that_has_not_described_its_page_yet_is_read_again() {
+        let mut reads = 0;
+        // Tabs only, a failed read, tabs only, then the page.
+        let got = read_until_page("tabs", |s| *s == "page", || { reads += 1; match reads { 1 => bail!("busy"), 2 => Ok("tabs"), _ => Ok("page") } }, Duration::from_secs(5));
+        assert_eq!((got, reads), ("page", 3));
+        // A page that is there at once is not read twice, and one that never comes does not hold things up.
+        assert_eq!(read_until_page("page", |s| *s == "page", || panic!("read again"), Duration::from_secs(5)), "page");
+        let t = Instant::now();
+        assert_eq!(read_until_page("tabs", |s| *s == "page", || Ok("tabs"), Duration::from_millis(120)), "tabs");
+        assert!(t.elapsed() < Duration::from_secs(2));
     }
 
     #[test]

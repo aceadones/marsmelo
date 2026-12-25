@@ -81,6 +81,10 @@ pub struct Snapshot {
     pub nodes: Vec<Node>,
     pub took_ms: u64,
     pub visited: usize,
+    /// An app made of web pages (Electron), not counting real browsers.
+    pub web_app: bool,
+    /// A web page with something in it was read.
+    pub page: bool,
     #[serde(skip)]
     pub handles: Vec<Element>,
 }
@@ -175,7 +179,7 @@ pub fn snapshot(pid: Option<i32>, opts: &SnapshotOptions) -> Result<Snapshot> {
         Some(p) => (p, Element::application(p)),
         None => focused_app()?,
     };
-    wake_web_tree(&app);
+    let web_app = wake_web_tree(&app);
     let app_name = app.attr_string("AXTitle").unwrap_or_else(|| format!("pid {pid}"));
     let window = app
         .attr_element("AXFocusedWindow")
@@ -200,6 +204,7 @@ pub fn snapshot(pid: Option<i32>, opts: &SnapshotOptions) -> Result<Snapshot> {
     let mut nodes = Vec::new();
     let mut handles = Vec::new();
     let mut visited = 0usize;
+    let mut page = false;
     let mut seen_frames: Vec<(String, Rect, Option<String>)> = Vec::new();
     let mut queue: VecDeque<(Element, u16)> = roots.into_iter().map(|e| (e, 0)).collect();
 
@@ -209,6 +214,7 @@ pub fn snapshot(pid: Option<i32>, opts: &SnapshotOptions) -> Result<Snapshot> {
             break;
         }
         let Basics { role, frame, children } = if opts.one_by_one { basics_one_by_one(&el) } else { el.basics() };
+        page |= role == "AXWebArea" && !children.is_empty();
         let visible = match (frame, window_frame) {
             (Some(f), Some(wf)) => f.w > 1.0 && f.h > 1.0 && f.intersects(&wf),
             (Some(f), None) => f.w > 1.0 && f.h > 1.0,
@@ -263,6 +269,8 @@ pub fn snapshot(pid: Option<i32>, opts: &SnapshotOptions) -> Result<Snapshot> {
         nodes,
         took_ms: start.elapsed().as_millis() as u64,
         visited,
+        web_app,
+        page,
         handles,
     })
 }

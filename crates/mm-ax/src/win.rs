@@ -464,4 +464,6 @@ pub fn focused_app() -> Result<(i32, Element)> {
 }
 
 /// Nothing to do on Windows: UI Automation builds Chromium and Electron trees on demand.
-pub fn wake_web_tree(_app: &Element) {}
+pub fn wake_web_tree(_app: &Element) -> bool {
+    false
+}

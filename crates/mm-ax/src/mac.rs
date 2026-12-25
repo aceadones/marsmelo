@@ -322,10 +322,12 @@ fn topmost_window_pid() -> Option<i32> {
     None
 }
 
-/// Chromium and Electron apps only build their tree when asked.
-pub fn wake_web_tree(app: &Element) {
-    let _ = app.set_bool("AXManualAccessibility", true);
+/// Chromium and Electron apps only build their tree when asked, and it takes them a moment.
+/// True for an Electron app: only those know the first of the two.
+pub fn wake_web_tree(app: &Element) -> bool {
+    let electron = app.set_bool("AXManualAccessibility", true).is_ok();
     let _ = app.set_bool("AXEnhancedUserInterface", true);
+    electron
 }
 
 
