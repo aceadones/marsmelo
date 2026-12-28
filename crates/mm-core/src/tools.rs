@@ -63,6 +63,8 @@ fn mac_tools(can_delegate: bool) -> Vec<ToolSpec> {
              obj(json!({"kind": {"type": "string", "enum": ["user", "note"]}, "content": {"type": "string"}}), &["kind", "content"])),
         spec("ask_user", "Ask the person one short question, only when you cannot continue without something only they have (never to confirm a clear command, never to ask what they meant).",
              obj(json!({"question": {"type": "string"}, "options": {"type": "array", "items": {"type": "string"}, "description": "2 to 4 short answers to show as buttons, when the choice is between known things"}}), &["question"])),
+        spec("look_up", "Look up where something is or how to do it in macOS or in an app (menu paths, keys, settings pages, known traps). Instant and free: use it before you search around on screen.",
+             obj(json!({"question": {"type": "string"}, "app": {"type": "string"}}), &["question"])),
         spec("get_help", "Get a stronger model or a coding agent to work out the next steps. Only when you tried two different ways and are still stuck, or the task needs careful thinking you cannot do.",
              obj(json!({"why": {"type": "string"}}), &["why"])),
         spec("set_title", "Name this task in 2 to 4 words for the status capsule, e.g. \"Email to Sam\" or \"Play liked songs\". Call it once, first.",

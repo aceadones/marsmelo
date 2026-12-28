@@ -2838,6 +2838,7 @@ dependencies = [
  "mm-capture",
  "mm-input",
  "mm-instant",
+ "mm-know",
  "mm-live",
  "mm-mcp",
  "mm-models",
@@ -2874,6 +2875,13 @@ dependencies = [
  "plist",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "mm-know"
+version = "0.1.10"
+dependencies = [
+ "serde",
 ]
 
 [[package]]

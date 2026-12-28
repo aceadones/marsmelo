@@ -35,6 +35,7 @@ CREATE INDEX IF NOT EXISTS idx_model_requests_run ON model_requests(run_id, id);
 
 pub(crate) fn ensure(conn: &Connection) -> Result<()> {
     conn.execute_batch(SCHEMA)?;
+    conn.execute_batch(crate::appnotes::SCHEMA)?;
     Ok(())
 }
 

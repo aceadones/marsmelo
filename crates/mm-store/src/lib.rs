@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use std::str::FromStr;
 use std::sync::{Arc, Mutex, MutexGuard};
 
+mod appnotes;
 pub mod early;
 mod memory;
 pub mod schedule;
@@ -16,6 +17,7 @@ pub mod timeline;
 mod text;
 mod trust;
 
+pub use appnotes::{KnownApp, Trap};
 pub use schedule::Spec;
 pub use secrets::{SECRET_MARKER, SecretBackend};
 pub use trust::{AppRule, ModelRequest};

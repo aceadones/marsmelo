@@ -237,6 +237,10 @@ pub struct Agent {
     task: Mutex<String>,
     /// The model asked for help, and why.
     help_wanted: Mutex<Option<String>>,
+    /// Steps that worked, by app, to learn from when the task is done.
+    app_steps: Mutex<Vec<(String, String)>>,
+    /// The first circle of this run: the app, the steps that went round, and how many steps had worked by then.
+    trap: Mutex<Option<(String, String, usize)>>,
 }
 
 /// How many steps worked, as the person would count them.
@@ -371,6 +375,8 @@ impl Agent {
             trail: Mutex::default(),
             task: Mutex::default(),
             help_wanted: Mutex::default(),
+            app_steps: Mutex::default(),
+            trap: Mutex::default(),
         }
     }
 
@@ -455,6 +461,20 @@ impl Agent {
             blocking(move || Ok(d.menus())).await.unwrap_or(crate::desktop::Menus::None)
         } else {
             crate::desktop::Menus::None
+        };
+        // Read once, then known from the start the next time this app is used.
+        let known = match known {
+            crate::desktop::Menus::Known(m) => {
+                if !self.menus_told.lock().unwrap().contains(app) {
+                    let _ = self.rt.store.save_app_menus(app, &m);
+                }
+                crate::desktop::Menus::Known(m)
+            }
+            crate::desktop::Menus::Reading => match self.rt.store.app_menus(app) {
+                Ok(Some(m)) => crate::desktop::Menus::Known(m),
+                _ => crate::desktop::Menus::Reading,
+            },
+            crate::desktop::Menus::None => crate::desktop::Menus::None,
         };
         let reading = known == crate::desktop::Menus::Reading;
         *self.menus.lock().unwrap() = match known {
@@ -824,7 +844,13 @@ impl Agent {
         // The same step on the same screen once more: that is a circle, not progress.
         let done_before = crate::stuck::action_key(&call.name, args, label.as_deref()).filter(|_| !self.loop_active());
         let here = crate::stuck::print_of(view);
-        if let crate::stuck::Say::Refuse(why) = self.trail.lock().unwrap().check(done_before.as_deref(), &here) {
+        let (say, words) = {
+            let mut trail = self.trail.lock().unwrap();
+            (trail.check(done_before.as_deref(), &here), trail.round_words(done_before.as_deref().unwrap_or("")))
+        };
+        if let crate::stuck::Say::Refuse(why) = say {
+            let so_far = self.app_steps.lock().unwrap().len();
+            self.trap.lock().unwrap().get_or_insert((view.app.clone(), words, so_far));
             self.emit(step(StepStatus::Skipped, Some("already tried".into())));
             return StepResult::fail(why);
         }
@@ -1077,7 +1103,10 @@ impl Agent {
                 if r.ok {
                     self.trail.lock().unwrap().did(done_before, here);
                 }
-                if r.ok && !matches!(call.name.as_str(), "get_help" | "say" | "remember" | "done" | "ask_user" | "wait" | "repeat" | "watch" | "set_mode_intent") && !draw::is_draw_tool(&call.name) {
+                if r.ok && !matches!(call.name.as_str(), "get_help" | "look_up" | "say" | "remember" | "done" | "ask_user" | "wait" | "repeat" | "watch" | "set_mode_intent") && !draw::is_draw_tool(&call.name) {
+                    if let Some(h) = crate::learn::habit(&call.name, &text) {
+                        self.app_steps.lock().unwrap().push((view.app.clone(), h));
+                    }
                     self.recipe.lock().unwrap().push(r.recipe.clone().unwrap_or_else(|| text.clone()));
                     self.calls.lock().unwrap().push((call.name.clone(), call.arguments.clone()));
                 }
@@ -1294,6 +1323,10 @@ impl Agent {
             "bridge" => self.bridge(args).await,
             "repeat" => self.repeat(args),
             "watch" => self.watch(args).await,
+            "look_up" => {
+                let app = args["app"].as_str().filter(|a| !a.trim().is_empty()).unwrap_or(&view.app).to_string();
+                StepResult::ok(self.rt.look_up(&s("question"), Some(&app)))
+            }
             // The run loop does the asking once this reply is over.
             "get_help" => {
                 *self.help_wanted.lock().unwrap() = Some(tools::short(&s("why"), 200));
@@ -1732,6 +1765,24 @@ impl Agent {
     /// The tool calls that worked, in order, with their arguments.
     pub fn calls(&self) -> Vec<(String, Value)> {
         self.calls.lock().unwrap().clone()
+    }
+
+    /// The task worked: remember, per app, which buttons, keys and menus it took, and what got it out of a circle.
+    pub fn learn_apps(&self) {
+        let steps = self.app_steps.lock().unwrap().clone();
+        let mut apps: Vec<&String> = steps.iter().map(|(a, _)| a).collect();
+        apps.sort();
+        apps.dedup();
+        for app in apps {
+            let mut mine: Vec<String> = steps.iter().filter(|(a, _)| a == app).map(|(_, s)| s.clone()).collect();
+            mine.sort();
+            mine.dedup();
+            let _ = self.rt.store.add_app_steps(app, &mine);
+        }
+        if let Some((app, trap, at)) = self.trap.lock().unwrap().clone() {
+            let way: Vec<String> = steps[at.min(steps.len())..].iter().filter(|(a, _)| *a == app).map(|(_, s)| s.clone()).take(4).collect();
+            let _ = self.rt.store.add_app_trap(&app, &trap, &way.join(", then "));
+        }
     }
 
     pub fn recipe(&self) -> Vec<String> {
@@ -2783,4 +2834,102 @@ mod tests {
         assert!(confirms(&evs).is_empty() && evs.iter().any(|e| matches!(e, Event::Queued { .. })));
     }
 
+
+    /// An app like Figma on its free plan: "New design file" brings up a plan chooser, and closing that only
+    /// leads back. "Starter" is the way on.
+    #[derive(Default)]
+    struct PlanChooser {
+        /// 0: the files, 1: the plan chooser, 2: the new file.
+        at: Mutex<u8>,
+        log: Mutex<Vec<String>>,
+        typed: Mutex<Vec<String>>,
+    }
+
+    impl Desktop for PlanChooser {
+        fn kind(&self) -> &'static str { "mac" }
+        fn snapshot(&self) -> Result<View> {
+            let labels: &[&str] = match *self.at.lock().unwrap() { 0 => &["New design file", "Drafts"], 1 => &["Starter", "Professional", "Close"], _ => &["Canvas"] };
+            let nodes: Vec<_> = labels.iter().enumerate().map(|(i, l)| crate::desktop::ViewNode { id: i as u32 + 1, role: "AXButton".into(), label: Some(l.to_string()), value: None, frame: None, actionable: true, focused: false, disabled: false }).collect();
+            Ok(View { app: "Figma".into(), window: Some("Files".into()), text: labels.join("\n"), nodes, took_ms: 0 })
+        }
+        fn press(&self, id: u32) -> Result<bool> {
+            let v = self.snapshot()?;
+            let name = v.node(id).and_then(|n| n.label.clone()).unwrap_or_default();
+            *self.at.lock().unwrap() = match name.as_str() { "New design file" => 1, "Close" => 0, "Starter" => 2, _ => *self.at.lock().unwrap() };
+            self.log.lock().unwrap().push(name);
+            Ok(true)
+        }
+        fn set_text(&self, _: u32, _: &str) -> Result<bool> { Ok(true) }
+        fn focus(&self, _: u32) -> Result<()> { Ok(()) }
+        fn move_mouse(&self, _: f64, _: f64, _: MouseSpeed, _: &mut dyn FnMut(f64, f64)) -> Result<()> { Ok(()) }
+        fn click(&self, _: f64, _: f64, _: Button, _: u32) -> Result<()> { Ok(()) }
+        fn type_text(&self, t: &str) -> Result<()> { self.typed.lock().unwrap().push(t.into()); Ok(()) }
+        fn key(&self, _: &str) -> Result<()> { Ok(()) }
+        fn scroll(&self, _: i32, _: i32) -> Result<()> { Ok(()) }
+        fn open_app(&self, _: &str) -> Result<()> { Ok(()) }
+        fn open_url(&self, _: &str) -> Result<()> { Ok(()) }
+        fn mouse(&self) -> Option<(f64, f64)> { None }
+        fn user_moved(&self) -> bool { false }
+        fn reset_takeover(&self) {}
+        fn screenshot(&self) -> Result<(String, mm_ax::Rect, (u32, u32))> { anyhow::bail!("none") }
+    }
+
+    /// Run `calls`, one per reply, on the plan chooser.
+    async fn plan_run(task: &str, calls: Vec<ToolCall>) -> (Outcome, Vec<Event>, Arc<PlanChooser>, Arc<Runtime>, Agent) {
+        let rt = Runtime::open_in_memory().unwrap();
+        let d = Arc::new(PlanChooser::default());
+        let events = Arc::new(Mutex::new(vec![]));
+        let ev = events.clone();
+        let mut settings = rt.settings();
+        settings.stronger = AskFirst::Never;
+        settings.mode = Mode::Background;
+        let tools = ["press", "type_text", "done", "get_help"].map(String::from);
+        let agent = Agent::new(rt.clone(), d.clone(), Arc::new(Scripted(Mutex::new(calls.into()))), "scripted".into(), settings, Arc::new(Inbox::default()), Arc::new(move |e| ev.lock().unwrap().push(e)), 1, tools);
+        let out = agent.run(task, vec![], "sys".into(), vec![]).await;
+        let evs = events.lock().unwrap().clone();
+        (out, evs, d, rt, agent)
+    }
+
+    fn press_named(n: &str) -> ToolCall {
+        call("press", json!({"name": n}))
+    }
+
+    /// The run Amal watched on 28 December: New design file, Close, New design file, Close …
+    #[tokio::test(flavor = "multi_thread")]
+    async fn it_does_not_go_round_in_circles() {
+        let round = || [press_named("New design file"), press_named("Close")];
+        let (out, evs, d, _, _) = plan_run("create something in Figma", (0..6).flat_map(|_| round()).collect()).await;
+        assert_eq!(*d.log.lock().unwrap(), ["New design file", "Close"], "the second time round is stopped");
+        assert_eq!(out.status, RunStatus::GaveUp);
+        assert!(out.summary.contains("Figma keeps bringing me back to the same place"), "{}", out.summary);
+        assert!(count(&evs, "press", StepStatus::Skipped) >= 3);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_way_out_of_a_circle_is_remembered_for_that_app() {
+        let calls = vec![press_named("New design file"), press_named("Close"), press_named("New design file"), press_named("Drafts"), call("done", json!({"summary": "ok"}))];
+        let (out, _, _, rt, agent) = plan_run("create something in Figma", calls).await;
+        assert_eq!(out.status, RunStatus::Done);
+        agent.learn_apps();
+        let t = rt.store.app_traps("Figma").unwrap();
+        assert_eq!((t[0].trap.as_str(), t[0].way_out.as_str()), ("\"new design file\", then \"close\"", "Press \"Drafts\""));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_request_to_write_something_is_never_typed_as_it_is() {
+        let story = "The storm took the boat first. By morning Mara had a knife, a wet map and an island that did not want her there.";
+        let calls = vec![
+            call("type_text", json!({"text": "a paragraph about a survival game on an island"})),
+            call("type_text", json!({"text": story})),
+            call("done", json!({"summary": "ok"})),
+        ];
+        let (_, _, d, _, _) = plan_run("type a paragraph about a survival game on an island", calls).await;
+        assert_eq!(*d.typed.lock().unwrap(), [story]);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn asking_for_help_with_nobody_there_says_what_is_in_the_way() {
+        let (out, _, _, _, _) = plan_run("upgrade", vec![call("get_help", json!({"why": "The plan page wants a card."}))]).await;
+        assert_eq!((out.status, out.summary.as_str()), (RunStatus::GaveUp, "I stopped: The plan page wants a card."));
+    }
 }

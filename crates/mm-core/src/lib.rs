@@ -18,6 +18,7 @@ pub mod events;
 pub mod instant;
 pub mod island;
 pub mod keyguard;
+pub mod learn;
 pub mod live;
 pub mod locate;
 pub mod looping;
@@ -930,7 +931,9 @@ impl Runtime {
             mode: settings.mode,
             compact: profile.slim,
         });
-        let system = format!("{system_base}{}", draw::prompt_note(intent));
+        // Practice shows a pretend Mail window: guides to real apps would only confuse.
+        let brief = if settings.practice { String::new() } else { self.app_brief(task, front_app.as_deref(), profile.slim) };
+        let system = format!("{system_base}{brief}{}", draw::prompt_note(intent));
 
         let agent = Agent::new(self.clone(), desktop, brain.clone(), model.clone(), settings.clone(), inbox, emit.clone(), run_id, tool_specs.iter().map(|t| t.name.clone())).with_origin(origin);
         agent.set_intent(intent);
@@ -951,6 +954,9 @@ impl Runtime {
                 let _ = self.store.record_skill_use(r.id, true);
             }
             self.learn_instant(task, &agent.calls());
+            if settings.learn {
+                agent.learn_apps();
+            }
         }
 
         let ms = started.elapsed().as_millis() as u64;

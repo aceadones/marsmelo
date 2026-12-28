@@ -189,6 +189,16 @@ If nothing can get past it, call done and say in one sentence what is in the way
         self.warned.iter().map(|k| k.split_once(' ').map(|(_, w)| w).unwrap_or(k).to_string()).collect()
     }
 
+    /// The circle in words, for the app's notes: `"new design file", then "close"`.
+    pub fn round_words(&self, key: &str) -> String {
+        let name = |k: &str| format!("\"{}\"", k.split_once(' ').map(|(_, w)| w).unwrap_or(k));
+        let after: Vec<String> = match self.did.iter().rposition(|d| d.key == key) {
+            Some(at) => self.did[at + 1..].iter().map(|d| name(&d.key)).take(3).collect(),
+            None => vec![],
+        };
+        std::iter::once(name(key)).chain(after).collect::<Vec<_>>().join(", then ")
+    }
+
     /// A stronger model takes over: it may try things once more.
     pub fn fresh_start(&mut self) {
         self.refused = 0;

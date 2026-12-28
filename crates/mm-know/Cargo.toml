@@ -1,0 +1,11 @@
+[package]
+name = "mm-know"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Where things are in macOS and in common apps, for MarsMelo to look up"
+build = "build.rs"
+
+[dependencies]
+serde = { version = "1.0.230", features = ["derive"] }
