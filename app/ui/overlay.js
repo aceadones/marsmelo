@@ -68,10 +68,16 @@ function buildCircle(s,anim){
   const b=xButton('free',x+s.w-6,y-16,()=>remove(s.id));html.appendChild(b);
   return [g,b];
 }
+/* Goes away by itself in a few seconds: a close button would only be in the way. */
+const brief=s=>s.ttl_ms&&s.ttl_ms<=12000;
 function buildHighlight(s,anim){
   const [x,y]=local(s.x,s.y),c=colorOf(s),g=el('g',{class:'dgroup'+(anim?'':' still')},svg);
-  el('rect',{x:f(x-4),y:f(y-4),width:f(s.w+8),height:f(s.h+8),rx:10,class:'dsh halo hlt',style:'fill:none'},g);
-  el('rect',{x:f(x-4),y:f(y-4),width:f(s.w+8),height:f(s.h+8),rx:10,class:'dsh ink hlt',stroke:c,style:`fill:${c};stroke-width:calc(2px*var(--ds))`},g);
+  /* Whole on screen, also around something at the very edge, like the clock in the menu bar. */
+  const x0=Math.max(2,x-4),y0=Math.max(2,y-4),x1=Math.min(innerWidth-2,x+s.w+4),y1=Math.min(innerHeight-2,y+s.h+4);
+  const box={x:f(x0),y:f(y0),width:f(Math.max(8,x1-x0)),height:f(Math.max(8,y1-y0)),rx:9};
+  el('rect',{...box,class:'dsh halo hlt',style:'fill:none'},g);
+  el('rect',{...box,class:'dsh ink hlt',stroke:c,style:`fill:${c};stroke-width:calc(2.5px*var(--ds))`},g);
+  if(brief(s))return [g];
   const b=xButton('free',x+s.w+2,y-14,()=>remove(s.id));html.appendChild(b);
   return [g,b];
 }
@@ -90,10 +96,10 @@ function buildArrow(s,anim){
 }
 /* bubble (beside the cursor) and label (under a control) are glass cards with a small tail */
 function buildBox(s,anim){
-  const box=document.createElement('div');box.className='dbox'+(s.kind==='label'?' label':'')+(anim?'':' still');box.style.setProperty('--c',colorOf(s));
+  const box=document.createElement('div');box.className='dbox'+(s.kind==='label'?' label':'')+(s.kind==='label'&&brief(s)?' pill':'')+(anim?'':' still');box.style.setProperty('--c',colorOf(s));
   const tx=document.createElement('div');tx.className='dtx';tx.textContent=s.text||'';box.appendChild(tx);
   const tail=document.createElement('i');tail.className='dtail';box.appendChild(tail);
-  box.appendChild(xButton('',null,null,()=>remove(s.id)));
+  if(!(s.kind==='label'&&brief(s)))box.appendChild(xButton('',null,null,()=>remove(s.id)));
   html.appendChild(box);
   const w=box.offsetWidth,h=box.offsetHeight,iw=innerWidth,ih=innerHeight,m=8;
   let left,top,dir='up',tailX=18;
@@ -107,7 +113,7 @@ function buildBox(s,anim){
     }
   }else{
     const [rx,ry]=local(s.x,s.y);const ax=rx+s.w/2;
-    left=ax-w/2;top=ry+s.h+22;
+    left=ax-w/2;top=ry+s.h+(brief(s)?14:22);
     if(top+h>ih-m){top=ry-22-h;dir='down';}
     tailX=w/2-5.5;
   }

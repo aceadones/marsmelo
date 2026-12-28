@@ -27,6 +27,11 @@
   transform-origin:var(--ox,50%) var(--oy,0%);animation:dpop .3s cubic-bezier(.2,.9,.2,1.2) both;
   user-select:none;-webkit-user-select:none}
 .dbox.label{border-radius:999px;padding:calc(5px*var(--ds)) calc(14px*var(--ds)) calc(6px*var(--ds));font-size:calc(12.5px*var(--ds));white-space:nowrap}
+.dbox.label.pill{padding:calc(6px*var(--ds)) calc(14px*var(--ds));font-weight:600;color:#1d1d1f;border:0;background:rgba(250,250,252,.86);
+  box-shadow:inset 0 0 0 .5px rgba(255,255,255,.9),0 0 0 .5px rgba(0,0,0,.12),0 8px 24px -8px rgba(0,0,0,.35)}
+.dbox.label.pill .dtx{padding-right:0}
+.dbox.label.pill .dtail{display:none}
+@media (prefers-color-scheme:dark){.dbox.label.pill{color:#f5f5f7;background:rgba(38,38,42,.86);box-shadow:inset 0 0 0 .5px rgba(255,255,255,.16),0 0 0 .5px rgba(0,0,0,.5),0 8px 24px -8px rgba(0,0,0,.6)}}
 .dbox.still{animation:none}
 .dbox .dtx{padding-right:calc(10px*var(--ds));overflow-wrap:anywhere}
 .dbox.label .dtx{padding-right:calc(8px*var(--ds))}
