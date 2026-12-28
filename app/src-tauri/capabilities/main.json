@@ -17,6 +17,7 @@
     "allow-budget-continue",
     "allow-budget-status",
     "allow-call-minimize",
+    "allow-cancel-sign-in",
     "allow-call-mute",
     "allow-call-requeue",
     "allow-call-start",

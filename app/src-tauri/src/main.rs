@@ -1335,20 +1335,50 @@ async fn connectors(st: State<'_, AppState>) -> R<Value> {
     // The screen gets names and no token values.
     let stored = st.rt.store.list_connectors_redacted().map_err(aerr)?;
     let status = st.rt.connector_status().await;
-    Ok(json!({"stored": stored, "status": status, "presets": mm_mcp::presets()}))
+    Ok(json!({"stored": stored, "status": status, "catalogue": mm_mcp::catalogue()}))
+}
+
+/// Start a connector the person just asked for. A remote one that wants a sign-in opens their
+/// browser, and the tokens are saved with the connector's other secrets.
+async fn connect_connector(rt: &Runtime, c: &Connector) -> anyhow::Result<()> {
+    let open = |page: &str| mm_input::open_url(page);
+    rt.connectors
+        .connect(c, &open, |tokens| {
+            let mut signed_in = c.clone();
+            signed_in.env.insert("OAUTH".into(), tokens);
+            rt.store.upsert_connector(&signed_in)
+        })
+        .await
 }
 
 #[tauri::command]
-async fn save_connector(st: State<'_, AppState>, connector: Connector) -> R<Value> {
+async fn save_connector(st: State<'_, AppState>, mut connector: Connector) -> R<Value> {
     // What a connector may start is checked before anything is saved.
     guard::check_connector(&connector)?;
-    let message = mm_sys::redact::redact(&format!("Save connector {} and allow it to run this program?\n{}\nArguments: {:?}\nCredential names: {:?}", connector.name, connector.command, connector.args, connector.env.keys().collect::<Vec<_>>()));
+    let stored = st.rt.store.list_connectors_redacted().map_err(aerr)?;
+    let old = stored.iter().find(|c| if connector.id != 0 { c.id == connector.id } else { c.name == connector.name });
+    guard::forget_for_another_server(&mut connector, old);
+    let remote = connector.kind == "mcp-http";
+    let message = if remote {
+        let host = mm_mcp::check_url(&connector.command)?.host_str().unwrap_or_default().to_string();
+        format!("Connect {} to the server at {host}?\nMarsMelo will send it what a task needs and use the tools it offers.", connector.name)
+    } else {
+        format!("Save connector {} and allow it to run this program?\n{}\nArguments: {:?}\nCredential names: {:?}", connector.name, connector.command, connector.args, connector.env.keys().collect::<Vec<_>>())
+    };
+    let message = mm_sys::redact::redact(&message);
     if !tokio::task::spawn_blocking(move || mm_sys::native_confirm("Allow connector?", &message)).await.unwrap_or(false) {
         return Err("Connector change cancelled".into());
     }
     let c = st.rt.store.upsert_connector(&connector).map_err(aerr)?;
-    if c.enabled {
-        st.rt.connectors.restart(&c).await.map_err(aerr)?;
+    if c.enabled
+        && let Err(e) = connect_connector(&st.rt, &c).await
+    {
+        // A server that never connected is not left behind; the page says why.
+        if remote && old.is_none() {
+            st.rt.store.delete_connector(c.id).map_err(aerr)?;
+            st.rt.sync_connectors().await;
+        }
+        return Err(aerr(e));
     }
     st.rt.sync_connectors().await;
     Ok(json!(c.redacted()))
@@ -1357,7 +1387,13 @@ async fn save_connector(st: State<'_, AppState>, connector: Connector) -> R<Valu
 #[tauri::command]
 async fn restart_connector(st: State<'_, AppState>, id: i64) -> R<()> {
     let c = st.rt.store.list_connectors().map_err(aerr)?.into_iter().find(|c| c.id == id).ok_or("No such connector")?;
-    st.rt.connectors.restart(&c).await.map_err(aerr)
+    connect_connector(&st.rt, &c).await.map_err(aerr)
+}
+
+/// Stop waiting for a sign-in in the browser.
+#[tauri::command]
+fn cancel_sign_in() {
+    mm_mcp::cancel_sign_in();
 }
 
 #[tauri::command]
@@ -2287,6 +2323,7 @@ fn main() {
             save_connector,
             delete_connector,
             restart_connector,
+            cancel_sign_in,
             reveal_data_dir,
             usage,
             runs,
