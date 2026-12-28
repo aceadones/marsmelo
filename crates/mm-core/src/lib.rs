@@ -26,6 +26,7 @@ pub mod mcp_server;
 pub mod pill;
 pub mod platform;
 pub mod privacy;
+pub mod point;
 pub mod prompt;
 mod routine;
 pub mod rules;
@@ -874,6 +875,13 @@ impl Runtime {
         // "make the pill red", "be quiet", "talk slower": Marsmelo's own look and voice, no model.
         if let Some(change) = selfset::parse(task) {
             return self.run_self_change(origin, reservation, change, task, chat_id, emit).await;
+        }
+        // "where is the time on the screen?": a rectangle and a label, no model.
+        if settings.instant_commands
+            && matches!(origin, RunOrigin::Local | RunOrigin::Webview)
+            && let Some(found) = self.plan_point(task).await
+        {
+            return self.run_point(reservation, found, task, chat_id, emit).await;
         }
         // "tell me when Safari says Done", "stop watching": a watch starts, no model.
         if settings.instant_commands

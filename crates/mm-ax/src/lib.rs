@@ -13,6 +13,8 @@
 
 #[cfg(target_os = "macos")]
 mod ffi;
+#[cfg(target_os = "macos")]
+pub mod fixed;
 mod info;
 #[cfg(any(target_os = "macos", test))]
 mod menu;

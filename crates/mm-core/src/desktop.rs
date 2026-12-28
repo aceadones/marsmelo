@@ -504,6 +504,15 @@ impl IdMap {
 
 /// Everything the agent loop needs from a computer. All calls are blocking;
 /// the loop runs them on a blocking thread.
+/// Something with a fixed place on the screen, see [`Desktop::fixed_items`].
+#[derive(Clone, Debug)]
+pub struct FixedItem {
+    /// Lower case: "clock", "wifi", "file menu", "safari".
+    pub key: String,
+    pub name: String,
+    pub rect: Rect,
+}
+
 pub trait Desktop: Send + Sync {
     fn kind(&self) -> &'static str;
     fn snapshot(&self) -> Result<View>;
@@ -533,6 +542,10 @@ pub trait Desktop: Send + Sync {
     /// None: not possible here, use the other way.
     fn choose_menu(&self, _app: &str, _path: &[String]) -> Option<Result<()>> {
         None
+    }
+    /// The things that are always on screen: menu bar items (the clock, Wi-Fi), the front app's menus, the Dock.
+    fn fixed_items(&self) -> Vec<FixedItem> {
+        vec![]
     }
     /// The menus of the app on the last screen. The first time they are only looked up, in the
     /// background, so nothing has to wait for them.
@@ -1007,6 +1020,13 @@ impl Desktop for MacDesktop {
         };
         *self.last.lock().unwrap() = Some((snap, ids));
         Ok(view)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn fixed_items(&self) -> Vec<FixedItem> {
+        let front = mm_ax::focused_app().ok().map(|(pid, _)| pid).map(|pid| if pid == std::process::id() as i32 { last_other_app().unwrap_or(pid) } else { pid });
+        let screen = mm_capture::main_display_size().unwrap_or((1440.0, 900.0));
+        mm_ax::fixed::fixed(front, screen).into_iter().map(|f| FixedItem { key: f.key, name: f.name, rect: f.rect }).collect()
     }
 
     #[cfg(target_os = "macos")]
