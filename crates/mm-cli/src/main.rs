@@ -122,8 +122,8 @@ fn print_event(e: &Event) {
         }
         Event::Say { text } => println!("  💬 {text}"),
         Event::Text { text } => print!("{text}"),
-        Event::AskUser { question } if std::io::stdin().is_terminal() => println!("  ❓ {question} (type your answer, then Return)"),
-        Event::AskUser { question } => println!("  ❓ {question}"),
+        Event::AskUser { question, .. } if std::io::stdin().is_terminal() => println!("  ❓ {question} (type your answer, then Return)"),
+        Event::AskUser { question, .. } => println!("  ❓ {question}"),
         Event::Paused { reason } => println!("  ⏸ {reason}"),
         Event::Remembered { content, .. } => println!("  📝 remembered: {content}"),
         Event::Learned { skill } => println!("  🎓 learned routine: {skill}"),

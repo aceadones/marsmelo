@@ -269,7 +269,11 @@ fn run_action(d: &dyn Desktop, a: &Action) -> Result<()> {
     let mac = d.kind() == "mac";
     match a {
         Action::Key { combo } => d.key(combo),
-        Action::Type { text } => d.type_text(text),
+        Action::Type { text } => {
+            // "type hello" with the cursor nowhere: into the window's main text box.
+            crate::desktop::ready_to_type(d);
+            d.type_text(text)
+        }
         Action::Scroll { dx, dy } => d.scroll(*dx, *dy),
         Action::OpenApp { name, bundle } => d.system("open_app", if mac { bundle.as_deref().unwrap_or(name) } else { name }),
         Action::OpenUrl { url, app: None } => crate::rules::open_url_scheme_ok(url).map_err(|e| anyhow!(e)).and_then(|_| d.system("open_url", url)),

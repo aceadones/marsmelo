@@ -529,7 +529,7 @@ impl Bridge {
                 },
                 Event::Say { text } => pending.push(format!("💬 {text}")),
                 Event::Paused { reason } => pending.push(format!("⏸ {reason}")),
-                Event::AskUser { question } => {
+                Event::AskUser { question, .. } => {
                     self.flush(chat_id, &mut pending, &mut last_sent).await;
                     if let Some(r) = self.shared.lock().unwrap().run.as_mut().filter(|r| r.key == key) {
                         r.awaiting_answer = true;

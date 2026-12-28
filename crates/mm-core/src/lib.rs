@@ -30,6 +30,8 @@ mod routine;
 pub mod rules;
 pub mod selfset;
 pub mod speech;
+pub mod stronger;
+pub mod stuck;
 pub mod stt;
 mod target;
 pub mod skills;
@@ -37,6 +39,7 @@ pub mod timeline;
 pub mod tools;
 pub mod webctx;
 pub mod undo;
+pub mod unfinished;
 pub mod watch;
 
 use agent::{Agent, Emit, Inbox};
@@ -100,6 +103,10 @@ pub struct Settings {
     pub checker_model: String,
     pub grounder_model: String,
     pub locator_model: String,
+    /// The model that takes over when the quick one is stuck. Empty: the best one for this provider.
+    pub strong_model: String,
+    /// Ask before a stronger model or a coding agent helps out, always do it, or never.
+    pub stronger: stronger::AskFirst,
     pub fast_mode: bool,
     /// "slow" | "normal" | "fast" | "instant"
     pub mouse_speed: String,
@@ -269,6 +276,8 @@ impl Default for Settings {
             checker_model: mm_models::picks::CHECKER.into(),
             grounder_model: mm_models::picks::GROUNDER.into(),
             locator_model: mm_models::picks::LOCATOR.into(),
+            strong_model: String::new(),
+            stronger: Default::default(),
             fast_mode: true,
             mouse_speed: "normal".into(),
             // Background mode leans on macOS accessibility actions; Windows is more reliable with real input.
@@ -436,6 +445,8 @@ pub struct Runtime {
     pub drawings: std::sync::atomic::AtomicUsize,
     early: Mutex<early::EarlyState>,
     watches: Mutex<watch::WatchSet>,
+    /// A request that stopped in the middle, and when: what is said next completes it.
+    half: Mutex<Option<(String, std::time::Instant)>>,
 }
 
 /// `~/Library/Application Support/Marsmelo`, or `%APPDATA%\Marsmelo` on Windows.
@@ -529,6 +540,7 @@ impl Runtime {
             drawings: Default::default(),
             early: Default::default(),
             watches: Default::default(),
+            half: Mutex::default(),
         }))
     }
 
@@ -551,6 +563,7 @@ impl Runtime {
             drawings: Default::default(),
             early: Default::default(),
             watches: Default::default(),
+            half: Mutex::default(),
         }))
     }
 
@@ -645,6 +658,14 @@ impl Runtime {
             blocked if blocked.is_blocked() && compat => (Arc::new(OpenAiCompat::new(&s.base_url, "", s.endpoint_label())), s.brain_model.clone()),
             _ => (Arc::new(MockBrain), "offline-demo".into()),
         }
+    }
+
+    /// The same provider and key with another model, watched and limited like the everyday one.
+    pub(crate) fn brain_with(&self, s: &Settings, model: &str, run_id: i64) -> (Arc<dyn Brain>, String) {
+        let s = Settings { brain_model: model.to_string(), ..s.clone() };
+        let (brain, model) = self.brain(&s);
+        let brain = privacy::AuditedBrain::wrap(brain, self.store.clone(), Some(run_id), privacy::endpoint_of(&s, &model), s.local_only);
+        (brain, model)
     }
 
     pub fn desktop(&self, s: &Settings) -> Arc<dyn Desktop> {
@@ -803,6 +824,9 @@ impl Runtime {
         if task.is_empty() {
             bail!("empty task");
         }
+        // "Turn off" … "the wifi": the second half of a request that was cut short.
+        let whole = self.take_half(origin).map(|half| unfinished::joined(&half, task));
+        let task = whole.as_deref().unwrap_or(task);
         let settings = overrides.unwrap_or_else(|| self.settings());
         // "faster" / "slow down" / "speed fast": the speed dial, no model.
         if let Some(cmd) = island::parse_speed_command(task) {
@@ -836,6 +860,13 @@ impl Runtime {
             && let Some(plan) = self.plan_instant(task).await
         {
             return self.run_instant(reservation, plan, task, chat_id, emit, (settings, origin)).await;
+        }
+        // Half a request ("Turn off", "I'm feeling very") is asked about, never guessed at.
+        if matches!(origin, RunOrigin::Local | RunOrigin::Webview)
+            && let Some(q) = unfinished::question(task)
+        {
+            *self.half.lock().unwrap() = Some((task.to_string(), std::time::Instant::now()));
+            return self.answer_here(reservation, q, task, chat_id, emit).await;
         }
         let (brain, model) = self.brain(&settings);
         let desktop = self.desktop(&settings);
@@ -954,6 +985,32 @@ impl Runtime {
             l.push(h);
         }
         Ok(out)
+    }
+
+    /// The beginning of a request the person has not finished yet, if it was said a moment ago.
+    fn take_half(&self, origin: RunOrigin) -> Option<String> {
+        if !matches!(origin, RunOrigin::Local | RunOrigin::Webview) {
+            return None;
+        }
+        let (half, at) = self.half.lock().unwrap().take()?;
+        (at.elapsed() < std::time::Duration::from_secs(20)).then_some(half)
+    }
+
+    /// Answer on the spot, with no model and no steps.
+    pub(crate) async fn answer_here(self: &Arc<Self>, reservation: Reservation, answer: String, task: &str, chat_id: Option<i64>, emit: Emit) -> Result<agent::Outcome> {
+        let run_id = self.store.start_run(chat_id, task, "instant", "instant")?;
+        let _slot = reservation;
+        if let Some(c) = chat_id {
+            let _ = self.store.add_message(c, "user", task, None);
+        }
+        emit(Event::RunStarted { run_id, chat_id, task: task.into(), brain: "Instant (no AI)".into(), desktop: "mac".into() });
+        if let Some(c) = chat_id {
+            let meta = serde_json::json!({"run_id": run_id, "status": "answered", "steps": 0, "cost_usd": 0.0, "ms": 0});
+            let _ = self.store.add_message(c, "assistant", &answer, Some(&meta));
+        }
+        let _ = self.store.finish_run(run_id, "answered", &answer, 0, 0.0, 0, 0);
+        emit(Event::Finished { run_id, status: RunStatus::Answered, summary: answer.clone(), steps: 0, cost_usd: 0.0, ms: 0 });
+        Ok(agent::Outcome { status: RunStatus::Answered, summary: answer, steps: 0, usage: Default::default() })
     }
 
     /// Wait for what finished tasks are still being learned from. For a program that ends right after its

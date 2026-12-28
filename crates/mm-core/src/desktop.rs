@@ -112,6 +112,35 @@ impl View {
         }
     }
 
+    /// Where typing should go when nothing was named: the field that already has the cursor, else the one
+    /// box this window is for (a chat's prompt, a note's page, a search page's box). None when it is not clear.
+    pub fn main_field(&self) -> Option<u32> {
+        let usable = |n: &&ViewNode| is_field(n) && !n.disabled && n.role != "AXSecureTextField";
+        if let Some(n) = self.nodes.iter().filter(usable).find(|n| n.focused) {
+            return Some(n.id);
+        }
+        const WRITING: &[&str] = &["prompt", "message", "ask", "reply", "write", "compose", "type", "body", "note", "chat", "comment", "post", "caption", "editor", "document", "text", "describe"];
+        const ELSEWHERE: &[&str] = &["search", "find", "filter", "address", "url", "location", "zoom", "page"];
+        let score = |n: &ViewNode| -> f64 {
+            let words = words_of(n.label.as_deref().unwrap_or(""));
+            let has = |list: &[&str]| words.iter().any(|w| list.contains(&w.as_str()));
+            let area = n.frame.map(|f| f.w.max(0.0) * f.h.max(0.0)).unwrap_or(0.0);
+            let mut s = (area / 40_000.0).min(4.0);
+            if n.role == "AXTextArea" { s += 3.0; }
+            if has(WRITING) { s += 4.0; }
+            if n.role == "AXSearchField" || has(ELSEWHERE) { s -= 5.0; }
+            s
+        };
+        let mut all: Vec<(f64, u32)> = self.nodes.iter().filter(usable).map(|n| (score(n), n.id)).collect();
+        all.sort_by(|a, b| b.0.total_cmp(&a.0));
+        match all[..] {
+            [] => None,
+            [(_, id)] => Some(id),
+            // Two boxes that fit about as well: not guessed between.
+            [(a, id), (b, _), ..] => (a >= b + 1.0).then_some(id),
+        }
+    }
+
     /// Where text meant for `id` belongs. Models often pick the words next to a box instead of the
     /// box: use the one field with that name, or the field those words sit in. Words that belong to
     /// no field cannot be typed into, and saying so beats typing into nothing.
@@ -173,6 +202,41 @@ pub enum Menus {
 
 fn is_field(n: &ViewNode) -> bool {
     ["AXTextField", "AXTextArea", "AXComboBox", "AXSearchField", "AXSecureTextField"].contains(&n.role.as_str())
+}
+
+/// Can the element with the keyboard cursor take text? `None`: it could not be told.
+pub fn takes_text(i: &mm_ax::ElementInfo) -> bool {
+    ["AXTextField", "AXTextArea", "AXComboBox", "AXSearchField", "AXSecureTextField", "AXWebArea"].contains(&i.role.as_str())
+        || i.role_description.as_deref().is_some_and(|d| d.contains("text"))
+}
+
+/// Make sure typing lands somewhere: when nothing that takes text has the cursor, put it in the window's
+/// main text box. True: the cursor is in a text box now (or already was). Never moves it out of one.
+pub fn ready_to_type(d: &dyn Desktop) -> bool {
+    if !d.can_inspect() {
+        return true;
+    }
+    if d.focused_info().is_some_and(|i| takes_text(&i)) {
+        return true;
+    }
+    let Ok(view) = d.snapshot() else { return false };
+    let Some(n) = view.main_field().and_then(|id| view.node(id)) else { return false };
+    if n.focused {
+        return true;
+    }
+    if d.focus(n.id).is_ok() {
+        std::thread::sleep(Duration::from_millis(40));
+        if d.focused_info().is_some_and(|i| takes_text(&i)) {
+            return true;
+        }
+    }
+    // Many web boxes only take the cursor from a click.
+    let Some((x, y)) = n.frame.map(|f| f.center()) else { return false };
+    if d.click(x, y, Button::Left, 1).is_err() {
+        return false;
+    }
+    std::thread::sleep(Duration::from_millis(80));
+    d.focused_info().is_some_and(|i| takes_text(&i))
 }
 
 /// Look for the field called `name` on a fresh screen, waiting up to `wait_ms` for it to appear.

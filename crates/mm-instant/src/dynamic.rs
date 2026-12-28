@@ -32,12 +32,14 @@ fn has_next_step(l: &[&str]) -> bool {
 /// "hello in the search box".
 fn describes_text(l: &[&str]) -> bool {
     const MINE: &[&str] = &["name", "email", "address", "phone", "number", "password", "passcode", "pin", "birthday", "username"];
-    const PIECE: &[&str] = &["message", "reply", "response", "email", "mail", "note", "summary", "list", "answer", "comment", "paragraph", "essay", "poem", "letter", "caption"];
     const PLACE: &[&str] = &["box", "field", "bar", "document", "doc", "chat", "note", "window", "editor", "cell", "form", "terminal", "page", "app", "message", "input", "file"];
     match l {
         ["my", rest @ ..] if rest.len() <= 3 && rest.iter().any(|w| MINE.contains(w)) => return true,
-        ["a" | "an" | "the", rest @ ..] if rest.iter().take(3).any(|w| PIECE.contains(w)) => return true,
         _ => {}
+    }
+    // "a paragraph about Harry Potter": the model writes it. Typed as it is, the request would land on the page.
+    if crate::writing::describes(l) {
+        return true;
     }
     let place = l.iter().rposition(|w| matches!(*w, "in" | "into" | "inside"));
     place.is_some_and(|p| p > 0 && matches!(l.get(p + 1), Some(&"the" | &"this" | &"that" | &"my")) && l.last().is_some_and(|w| PLACE.contains(w)))

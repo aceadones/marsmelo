@@ -1055,7 +1055,7 @@ fn talk_and_pill(app: &AppHandle, e: &Event) {
             speak(&confirm_phrase(action, *seconds, *needs_click));
         }
         Event::ConfirmResolved { .. } => hide_pill_ctl(app),
-        Event::AskUser { question } => speak(question),
+        Event::AskUser { question, .. } => speak(question),
         // The model's say is reserved for answers and things the person must know (see the prompt).
         Event::Say { text } if question() => speak(&mm_core::speech::answer_text(text)),
         Event::WatchFired { app: name, line, .. } => {

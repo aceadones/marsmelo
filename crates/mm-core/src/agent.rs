@@ -3,6 +3,7 @@
 //! short countdown the person can cancel; real mouse movement pauses the run.
 
 use crate::desktop::{Desktop, ScreenUpdate, View, screen_update};
+use crate::stronger::{self, AskFirst, Helper};
 use crate::draw::{self, ModeIntent};
 use crate::events::{Control, CursorPhase, Event, RunStatus, StepStatus};
 use crate::tools::{self, describe, risk};
@@ -153,6 +154,16 @@ impl Inbox {
     }
 }
 
+/// What came of asking for help.
+enum Help {
+    /// A stronger model carries on with this task.
+    Model(Arc<dyn Brain>, String),
+    /// A coding agent looked at it: (who, what to do).
+    Advice(String, String),
+    /// Nobody can help, or the person said no.
+    Nobody,
+}
+
 pub struct Outcome {
     pub status: RunStatus,
     pub summary: String,
@@ -220,6 +231,12 @@ pub struct Agent {
     live_view: Mutex<Option<View>>,
     /// A step of this round was skipped because the person was using the mouse.
     paused_round: AtomicBool,
+    /// What was done on which screen, to notice going round in circles.
+    trail: Mutex<crate::stuck::Trail>,
+    /// The person's own words for this task.
+    task: Mutex<String>,
+    /// The model asked for help, and why.
+    help_wanted: Mutex<Option<String>>,
 }
 
 /// How many steps worked, as the person would count them.
@@ -351,6 +368,9 @@ impl Agent {
             profile,
             live_view: Mutex::new(None),
             paused_round: AtomicBool::new(false),
+            trail: Mutex::default(),
+            task: Mutex::default(),
+            help_wanted: Mutex::default(),
         }
     }
 
@@ -794,6 +814,20 @@ impl Agent {
             self.emit(step(StepStatus::Failed, Some("not a text field".into())));
             return StepResult::fail(why);
         }
+        // "Write a paragraph about X" must never put those words on the page.
+        if ["type_text", "set_text"].contains(&call.name.as_str())
+            && mm_instant::writing::is_the_request(&self.task.lock().unwrap(), args["text"].as_str().unwrap_or(""))
+        {
+            self.emit(step(StepStatus::Skipped, Some("writing it first".into())));
+            return StepResult::fail("Nothing was typed: that is the person's request, not the text they want. Write the text itself (the whole paragraph, message or list they described) and type that.");
+        }
+        // The same step on the same screen once more: that is a circle, not progress.
+        let done_before = crate::stuck::action_key(&call.name, args, label.as_deref()).filter(|_| !self.loop_active());
+        let here = crate::stuck::print_of(view);
+        if let crate::stuck::Say::Refuse(why) = self.trail.lock().unwrap().check(done_before.as_deref(), &here) {
+            self.emit(step(StepStatus::Skipped, Some("already tried".into())));
+            return StepResult::fail(why);
+        }
         // The person is using the mouse: wait until they stop. What happens then depends on the step.
         let mut fresh: Option<View> = None;
         let hands = hands_needed(&call.name, id);
@@ -845,6 +879,17 @@ impl Agent {
             }
         }
         let view = fresh.as_ref().unwrap_or(view);
+
+        // Typing goes where the cursor is. When it is in no text box, it is put in the window's main one first,
+        // so the gate below judges the box the text will really land in.
+        let mut no_box = false;
+        if call.name == "type_text" {
+            let may = crate::rules::gate_seen(&self.desktop, self.rt.app_rules(), "type_text", args, None).await;
+            if !matches!(may.verdict, crate::rules::Verdict::Block { .. }) {
+                let d = self.desktop.clone();
+                no_box = !tokio::task::spawn_blocking(move || crate::desktop::ready_to_type(&*d)).await.unwrap_or(true);
+            }
+        }
 
         // The one gate: app and website rules, password fields, permission dialogs, Local only.
         let mut gate_ask: Option<(String, String, bool)> = None;
@@ -1029,14 +1074,22 @@ impl Agent {
             Ok(r) => {
                 let st = if r.ok { StepStatus::Ok } else { StepStatus::Failed };
                 self.emit(step(st, if r.ok { None } else { Some(r.text.clone()) }));
-                if r.ok && !matches!(call.name.as_str(), "say" | "remember" | "done" | "ask_user" | "wait" | "repeat" | "watch" | "set_mode_intent") && !draw::is_draw_tool(&call.name) {
+                if r.ok {
+                    self.trail.lock().unwrap().did(done_before, here);
+                }
+                if r.ok && !matches!(call.name.as_str(), "get_help" | "say" | "remember" | "done" | "ask_user" | "wait" | "repeat" | "watch" | "set_mode_intent") && !draw::is_draw_tool(&call.name) {
                     self.recipe.lock().unwrap().push(r.recipe.clone().unwrap_or_else(|| text.clone()));
                     self.calls.lock().unwrap().push((call.name.clone(), call.arguments.clone()));
                 }
             }
             Err(e) => self.emit(step(StepStatus::Failed, Some(format!("{e:#}")))),
         }
-        result.unwrap_or_else(|e| StepResult::fail(format!("Failed: {e:#}")))
+        let mut r = result.unwrap_or_else(|e| StepResult::fail(format!("Failed: {e:#}")));
+        if no_box && r.ok {
+            r.text = "typed, but no text box had the cursor: check on the new screen that it arrived".into();
+            r.stop_batch = true;
+        }
+        r
     }
 
     /// Press exactly the element the safety gate looked at (a "press by name" step), not whatever happens to
@@ -1228,7 +1281,8 @@ impl Agent {
             }
             "ask_user" => {
                 self.inbox.expect_answer();
-                self.emit(Event::AskUser { question: s("question") });
+                let options = args["options"].as_array().map(|a| a.iter().filter_map(|x| x.as_str()).map(|x| tools::short(x, 40)).take(4).collect()).unwrap_or_default();
+                self.emit(Event::AskUser { question: s("question"), options });
                 match self.inbox.answer(Duration::from_secs(600)).await {
                     Some(a) => StepResult { stop_batch: true, ..StepResult::ok(format!("The person answered: {a}")) },
                     None => {
@@ -1240,6 +1294,11 @@ impl Agent {
             "bridge" => self.bridge(args).await,
             "repeat" => self.repeat(args),
             "watch" => self.watch(args).await,
+            // The run loop does the asking once this reply is over.
+            "get_help" => {
+                *self.help_wanted.lock().unwrap() = Some(tools::short(&s("why"), 200));
+                StepResult { stop_batch: true, ..StepResult::ok("asking") }
+            }
             "done" => StepResult { finished: Some((RunStatus::Done, s("summary"))), ..StepResult::ok("done") },
             _ if self.settings.practice && (call.name == "delegate" || call.name.starts_with("mcp_")) => {
                 StepResult::fail("tool not available in practice mode")
@@ -1266,7 +1325,51 @@ impl Agent {
         }
     }
 
+    /// The quick model is stuck. Ask the person who should help (or go by their setting), then either hand
+    /// the rest of the run to a stronger model or come back with advice.
+    async fn get_help(&self, why: &str, view: &View) -> Help {
+        let helpers = self.rt.helpers(&self.settings).await;
+        // Somebody has to be there to choose, and text from outside never starts a coding agent.
+        let helpers: Vec<Helper> = helpers.into_iter().filter(|h| !self.origin.from_outside() || matches!(h, Helper::Model(_))).collect();
+        let Some(first) = helpers.first().cloned() else { return Help::Nobody };
+        let pick = match self.settings.stronger {
+            AskFirst::Never => return Help::Nobody,
+            AskFirst::Always => first,
+            AskFirst::Ask if self.settings.away || self.origin == crate::RunOrigin::Scheduled => return Help::Nobody,
+            AskFirst::Ask => {
+                let mut options: Vec<String> = helpers.iter().map(Helper::label).collect();
+                options.push("Stop here".into());
+                self.inbox.expect_answer();
+                self.emit(Event::AskUser { question: format!("I'm stuck: {} Who should help?", crate::speech::one_sentence(why)), options });
+                let Some(answer) = self.inbox.answer(Duration::from_secs(120)).await else { return Help::Nobody };
+                match stronger::chosen(&answer, &helpers) {
+                    Some(h) => h,
+                    None => return Help::Nobody,
+                }
+            }
+        };
+        self.emit(Event::Status { text: match &pick { Helper::Model(m) => format!("{} takes over", stronger::short_model(m)), h => format!("{}…", h.label()) } });
+        match pick {
+            Helper::Model(id) => {
+                let (brain, model) = self.rt.brain_with(&self.settings, &id, self.run_id);
+                Help::Model(brain, model)
+            }
+            Helper::Agent(kind) => {
+                let agent = if kind == mm_agents::AgentKind::ClaudeCode { "claude" } else { "codex" };
+                let prompt = stronger::advice_prompt(&self.task.lock().unwrap().clone(), why, &self.recipe(), &self.digest(view));
+                match self.delegate_as(agent, &prompt, "", false, 180).await {
+                    Ok(r) if r.ok => Help::Advice(kind.label().to_string(), r.text),
+                    _ => Help::Nobody,
+                }
+            }
+        }
+    }
+
     async fn delegate(&self, agent: &str, task: &str, folder: &str) -> Result<StepResult> {
+        self.delegate_as(agent, task, folder, self.settings.delegate_writes, 1800).await
+    }
+
+    async fn delegate_as(&self, agent: &str, task: &str, folder: &str, writes: bool, limit: u64) -> Result<StepResult> {
         let kind = if agent == "claude" { mm_agents::AgentKind::ClaudeCode } else { mm_agents::AgentKind::Codex };
         let agents = self.rt.agents().await;
         let Some(info) = agents.iter().find(|a| a.kind == kind) else {
@@ -1276,9 +1379,9 @@ impl Agent {
         let label = kind.label().to_string();
         let opts = mm_agents::RunOpts {
             cwd: (!folder.is_empty()).then(|| std::path::PathBuf::from(shellexpand(folder))),
-            allow_writes: self.settings.delegate_writes,
+            allow_writes: writes,
             model: None,
-            timeout_secs: Some(1800),
+            timeout_secs: Some(limit),
         };
         let handle = mm_agents::run(info, task, opts, move |ev| {
             let text = match &ev {
@@ -1344,6 +1447,8 @@ impl Agent {
         let started = Instant::now();
         let mut usage = Usage::default();
         let mut steps = 0u32;
+        *self.trail.lock().unwrap() = crate::stuck::Trail::for_task(task);
+        *self.task.lock().unwrap() = task.to_string();
         let finish = |status: RunStatus, summary: String, steps: u32, usage: Usage| Outcome { status, summary, steps, usage };
         self.desktop.reset_takeover();
 
@@ -1371,13 +1476,40 @@ impl Agent {
         messages.push(Message::user(format!("Task: {task}\n\n{}Screen:\n{}", self.menu_note(&view), self.digest(&view))));
         let mut said = String::new();
 
+        // Who is thinking: the quick model, until a stronger one takes over.
+        let (mut brain, mut model) = (self.brain.clone(), self.model.clone());
+        let mut helped = false;
+        let mut limit = self.settings.max_rounds;
         let mut round = 0u32;
         let mut free = FREE_ROUNDS;
         loop {
             round += 1;
             // A running `repeat` loop may use more rounds than the usual limit (it has its own caps).
-            if round > self.settings.max_rounds && (!self.loop_active() || round > self.settings.max_rounds.saturating_add(1000)) {
-                break;
+            if round > limit && (!self.loop_active() || round > limit.saturating_add(1000)) {
+                if helped {
+                    break;
+                }
+                *self.help_wanted.lock().unwrap() = Some(format!("after {} rounds it is still not finished.", self.settings.max_rounds));
+            }
+            let stuck = self.trail.lock().unwrap().is_stuck();
+            let why = self.help_wanted.lock().unwrap().take().or_else(|| stuck.then(|| self.circle_words(&view)));
+            if let Some(why) = why.filter(|_| !self.inbox.stopped()) {
+                let help = if helped { Help::Nobody } else { self.get_help(&why, &view).await };
+                helped = true;
+                self.trail.lock().unwrap().fresh_start();
+                match help {
+                    Help::Model(b, m) => {
+                        (brain, model) = (b, m);
+                        limit = round + self.settings.max_rounds;
+                        messages.push(Message::user(format!("You are taking over from a smaller model that got stuck: {why} Read the screen carefully and take a different way.")));
+                    }
+                    Help::Advice(who, text) => {
+                        limit = round + self.settings.max_rounds;
+                        messages.push(Message::user(format!("{who} looked at this and suggests:\n{}\nFollow it where it fits the screen. The person's task and your rules still decide.", tools::short(&text, 3000))));
+                    }
+                    Help::Nobody if self.inbox.stopped() => return finish(RunStatus::Stopped, "Stopped.".into(), steps, usage),
+                    Help::Nobody => return finish(RunStatus::GaveUp, format!("I stopped: {why}"), steps, usage),
+                }
             }
             if self.inbox.stopped() {
                 return finish(RunStatus::Stopped, "Stopped.".into(), steps, usage);
@@ -1390,7 +1522,7 @@ impl Agent {
             }
             self.emit(Event::Thinking { round });
             let req = ChatRequest {
-                model: self.model.clone(),
+                model: model.clone(),
                 messages: messages.clone(),
                 tools: tools.clone(),
                 max_tokens: self.profile.max_tokens,
@@ -1413,7 +1545,7 @@ impl Agent {
             // Only the waiting is cut short. A step that is being done is finished properly by `exec`.
             let chat = async {
                 let r = tokio::select! {
-                    r = self.brain.chat(req, &on_event) => Some(r),
+                    r = brain.chat(req, &on_event) => Some(r),
                     _ = self.inbox.until_stopped() => None,
                 };
                 tx.lock().unwrap().take();
@@ -1496,6 +1628,7 @@ impl Agent {
                     Err(e) => return finish(RunStatus::Failed, format!("{e:#}"), steps, usage),
                 },
             );
+            self.trail.lock().unwrap().now_on(crate::stuck::print_of(&view));
             let update = if self.settings.screen_diff { screen_update(Some(&before), &view) } else { ScreenUpdate::Full };
             let mut next = String::new();
             for s in self.inbox.take_steers() {
@@ -1523,6 +1656,13 @@ impl Agent {
         }
         let _ = started;
         finish(RunStatus::GaveUp, format!("I stopped after {} rounds without finishing.", self.settings.max_rounds), steps, usage)
+    }
+
+    /// What to tell the person when the run went round in circles.
+    fn circle_words(&self, view: &View) -> String {
+        let steps = self.trail.lock().unwrap().circle();
+        let names: Vec<String> = steps.iter().take(3).map(|s| format!("\"{}\"", tools::short(s, 30))).collect();
+        format!("{} keeps bringing me back to the same place{}.", view.app, if names.is_empty() { String::new() } else { format!(" after {}", names.join(" and ")) })
     }
 
     // ------------------------------------------------------------ live voice

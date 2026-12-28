@@ -13,6 +13,7 @@
 //! The crate never touches the Mac: carrying the actions out (through the
 //! normal safety checks) is up to mm-core.
 
+pub mod writing;
 pub mod apps;
 mod dynamic;
 pub mod sites;

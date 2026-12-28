@@ -21,7 +21,12 @@ pub enum Event {
     Confirm { id: u32, reason: String, seconds: u32, needs_click: bool, action: String },
     ConfirmResolved { id: u32, approved: bool },
     Say { text: String },
-    AskUser { question: String },
+    /// `options` are ready-made answers shown as buttons; any other answer is fine too.
+    AskUser {
+        question: String,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        options: Vec<String>,
+    },
     Paused { reason: String },
     Resumed,
     Remembered { kind: String, content: String, id: Option<i64> },
