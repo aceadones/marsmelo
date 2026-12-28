@@ -137,7 +137,8 @@ pub struct SpendSummary {
 pub struct Connector {
     pub id: i64,
     pub name: String,
-    /// "mcp-stdio" | "agent"
+    /// "mcp-stdio" | "mcp-http" | "agent". For "mcp-http", `command` is the server's address, `args`
+    /// says where its key goes and `env` holds `API_KEY` or `OAUTH`.
     pub kind: String,
     pub command: String,
     pub args: Vec<String>,

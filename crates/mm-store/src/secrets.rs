@@ -66,6 +66,23 @@ impl Store {
         out
     }
 
+    /// Replace one saved value of a connector (a refreshed sign-in token). Nothing happens when the
+    /// connector is gone or never had that name, so a late refresh cannot bring a removed one back.
+    pub fn set_connector_secret(&self, id: i64, key: &str, value: &str) -> Result<()> {
+        let Some(mut env) = self.stored_env(id) else { return Ok(()) };
+        if !env.contains_key(key) {
+            return Ok(());
+        }
+        match &self.secrets {
+            Some(b) => b.set(&account(id, key), value),
+            None => {
+                env.insert(key.to_string(), value.to_string());
+                self.lock().execute("UPDATE connectors SET env=?2 WHERE id=?1", params![id, serde_json::to_string(&env)?])?;
+                Ok(())
+            }
+        }
+    }
+
     pub(crate) fn forget_connector_secrets<'a>(&self, id: i64, keys: impl Iterator<Item = &'a str>) {
         if let Some(b) = &self.secrets {
             for k in keys {
@@ -350,6 +367,20 @@ pub(crate) mod tests {
         let s = Store::open_in_memory_with_secrets(kc.clone()).unwrap();
         let c = s.upsert_connector(&conn(&[("T", "x1234567")])).unwrap();
         s.delete_connector(c.id).unwrap();
+        assert!(kc.map.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_refreshed_token_replaces_the_old_one_only_for_a_connector_that_is_still_there() {
+        let kc = Arc::new(MapSecrets::default());
+        let s = Store::open_in_memory_with_secrets(kc.clone()).unwrap();
+        let c = s.upsert_connector(&conn(&[("OAUTH", "old-token-123")])).unwrap();
+        s.set_connector_secret(c.id, "OAUTH", "new-token-456").unwrap();
+        assert_eq!(s.list_connectors().unwrap()[0].env["OAUTH"], "new-token-456");
+        assert!(!raw_env(&s, c.id).contains("new-token"));
+        s.set_connector_secret(c.id, "OTHER", "x").unwrap();
+        s.delete_connector(c.id).unwrap();
+        s.set_connector_secret(c.id, "OAUTH", "late-token-789").unwrap();
         assert!(kc.map.lock().unwrap().is_empty());
     }
 
