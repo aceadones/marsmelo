@@ -6,6 +6,7 @@ pub mod applink;
 pub mod away;
 pub mod background;
 pub mod bridge_tool;
+pub mod bots;
 pub mod budget;
 pub mod call;
 pub mod connectors;
@@ -392,6 +393,8 @@ pub enum RunOrigin {
     Telegram,
     /// Started by another coding agent through `marsmelo mcp`.
     Mcp,
+    /// One of the tasks that run beside the person's own (see [`bots`]).
+    Bot,
 }
 
 impl RunOrigin {
@@ -403,6 +406,7 @@ impl RunOrigin {
             RunOrigin::Phone => "phone",
             RunOrigin::Telegram => "telegram",
             RunOrigin::Mcp => "mcp",
+            RunOrigin::Bot => "bot",
         }
     }
     /// Started by a message from outside this Mac.
@@ -412,7 +416,7 @@ impl RunOrigin {
     /// Asked for by something other than the person at this Mac (a phone, a chat, or another
     /// agent): every risky step waits for a real click, never a countdown that runs out.
     pub fn needs_click(self) -> bool {
-        self.from_outside() || self == RunOrigin::Webview
+        self.from_outside() || matches!(self, RunOrigin::Webview | RunOrigin::Bot)
     }
     /// Asked for by someone or something other than the person at this Mac: no coding agents,
     /// and connectors or follow-up tasks only if Settings allow it. The app's own window
@@ -434,10 +438,15 @@ struct ActiveRun {
 pub struct Reservation {
     rt: Arc<Runtime>,
     inbox: Arc<Inbox>,
+    /// Set for a bot, which has its own place and leaves the run slot alone.
+    bot: Option<u32>,
 }
 
 impl Drop for Reservation {
     fn drop(&mut self) {
+        if self.bot.is_some() {
+            return;
+        }
         // Stamp the idle clock first, so no tidy can qualify between the two.
         *self.rt.last_activity.lock().unwrap() = std::time::Instant::now();
         *self.rt.active.lock().unwrap() = None;
@@ -471,6 +480,7 @@ pub struct Runtime {
     watches: Mutex<watch::WatchSet>,
     /// A request that stopped in the middle, and when: what is said next completes it.
     half: Mutex<Option<(String, std::time::Instant)>>,
+    bots: Mutex<bots::Bots>,
 }
 
 /// `~/Library/Application Support/Marsmelo`, or `%APPDATA%\Marsmelo` on Windows.
@@ -565,6 +575,7 @@ impl Runtime {
             early: Default::default(),
             watches: Default::default(),
             half: Mutex::default(),
+            bots: Mutex::default(),
         })))
     }
 
@@ -588,6 +599,7 @@ impl Runtime {
             early: Default::default(),
             watches: Default::default(),
             half: Mutex::default(),
+            bots: Mutex::default(),
         })))
     }
 
@@ -798,7 +810,7 @@ impl Runtime {
         }
         let inbox = Arc::new(Inbox::default());
         *a = Some(ActiveRun { inbox: inbox.clone(), run_id: 0, chat_id: None });
-        Ok(Reservation { rt: self.clone(), inbox })
+        Ok(Reservation { rt: self.clone(), inbox, bot: None })
     }
 
     /// Run a task to the end (the caller decides whether to spawn it).
@@ -908,6 +920,16 @@ impl Runtime {
         {
             return self.run_instant(reservation, plan, task, chat_id, emit, (settings, origin)).await;
         }
+        // "in the background, sort my downloads": a bot does it, and the person can go on.
+        if matches!(origin, RunOrigin::Local | RunOrigin::Webview)
+            && let Some(job) = bots::asked(task)
+        {
+            let said = match self.start_bot(&job, bots::Worker::Apps, "") {
+                Ok(_) => "A bot is on it. I'll tell you when it is done.".to_string(),
+                Err(e) => format!("{e:#}."),
+            };
+            return self.answer_here(reservation, said, task, chat_id, emit).await;
+        }
         // Half a request ("Turn off", "I'm feeling very") is asked about, never guessed at.
         if matches!(origin, RunOrigin::Local | RunOrigin::Webview)
             && let Some(q) = unfinished::question(task)
@@ -915,14 +937,31 @@ impl Runtime {
             *self.half.lock().unwrap() = Some((task.to_string(), std::time::Instant::now()));
             return self.answer_here(reservation, q, task, chat_id, emit).await;
         }
-        let (brain, model) = self.brain(&settings);
         let desktop = self.desktop(&settings);
+        self.run_with_model(reservation, desktop, settings, origin, task, chat_id, emit).await
+    }
+
+    /// The part of a run that thinks: the model, its tools, and what is learned afterwards. The person's own
+    /// task and every bot go through here, each with its own desktop.
+    #[allow(clippy::too_many_arguments)]
+    async fn run_with_model(
+        self: &Arc<Self>,
+        reservation: Reservation,
+        desktop: Arc<dyn Desktop>,
+        settings: Settings,
+        origin: RunOrigin,
+        task: &str,
+        chat_id: Option<i64>,
+        emit: Emit,
+    ) -> Result<agent::Outcome> {
+        let is_bot = reservation.bot.is_some();
+        let (brain, model) = self.brain(&settings);
         let inbox = reservation.inbox.clone();
         let run_id = self.store.start_run(chat_id, task, &brain.name(), &model)?;
         let _ = self.store.set_run_origin(run_id, origin.as_str());
         // Every request is logged by kind, and Local only is enforced here, for every path that talks to the model.
         let brain = privacy::AuditedBrain::wrap(brain, self.store.clone(), Some(run_id), privacy::endpoint_of(&settings, &model), settings.local_only);
-        if let Some(a) = self.active.lock().unwrap().as_mut() {
+        if !is_bot && let Some(a) = self.active.lock().unwrap().as_mut() {
             a.run_id = run_id;
             a.chat_id = chat_id;
         }
@@ -961,7 +1000,14 @@ impl Runtime {
         if profile.slim {
             tool_specs = tools::slim_tools(tool_specs);
         }
-        let front_app = if settings.practice { Some("Mail".to_string()) } else { desktop::front_app_name() };
+        if is_bot {
+            tool_specs.retain(|t| bots::fits_a_bot(&t.name));
+        } else if origin.from_outside() {
+            tool_specs.retain(|t| t.name != "start_bot");
+        }
+        let front_app = if is_bot {
+            None
+        } else if settings.practice { Some("Mail".to_string()) } else { desktop::front_app_name() };
         let skill_files = skills::list(&skills::skills_dir(&self.data_dir));
         let picked: Vec<skills::SkillFile> = skills::pick(&skill_files, task, front_app.as_deref(), 2).into_iter().cloned().collect();
         let intent = draw::detect_intent(task);
@@ -979,13 +1025,13 @@ impl Runtime {
         });
         // Practice shows a pretend Mail window: guides to real apps would only confuse.
         let brief = if settings.practice { String::new() } else { self.app_brief(task, front_app.as_deref(), profile.slim) };
-        let system = format!("{system_base}{brief}{}", draw::prompt_note(intent));
+        let system = format!("{system_base}{brief}{}{}", draw::prompt_note(intent), if is_bot { bots::PROMPT } else { "" });
 
         let agent = Agent::new(self.clone(), desktop, brain.clone(), model.clone(), settings.clone(), inbox, emit.clone(), run_id, tool_specs.iter().map(|t| t.name.clone())).with_origin(origin);
         agent.set_intent(intent);
         emit(Event::ModeIntent { intent: intent.unwrap_or(draw::ModeIntent::Do).as_str().into(), source: if intent.is_some() { "rule" } else { "default" }.into() });
         // A screen read while the person was still talking, if what it was built on still holds.
-        if settings.early_start {
+        if settings.early_start && !is_bot {
             agent.set_first_view(self.take_warm(&early::prefix_key(&settings, &model, &history)));
         }
         let out = agent.run(task, tool_specs, system, history).await;

@@ -7,6 +7,7 @@
 //! * [`MockBrain`]: an offline planner for demos and tests (no key needed).
 
 pub mod connect;
+pub mod fit;
 pub mod local;
 pub mod mock;
 pub mod recommend;

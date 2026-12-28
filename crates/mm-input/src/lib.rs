@@ -22,7 +22,7 @@ use win as platform;
 compile_error!("mm-input supports macOS and Windows only");
 
 pub use platform::{
-    click, click_to_pid, key_combo, key_combo_to_pid, mouse_location, open_app, open_app_quietly, scroll, scroll_to_pid, type_text,
+    click, click_to_pid, default_browser, idle_seconds, key_combo, key_combo_to_pid, mouse_location, open_app, open_app_quietly, scroll, scroll_to_pid, type_text,
     type_text_to_pid,
 };
 #[cfg(target_os = "macos")]
@@ -245,11 +245,21 @@ pub fn open_system_page(uri: &str) -> Result<()> {
 }
 
 pub fn open_url(url: &str) -> Result<()> {
-    let ok = url.starts_with("http://") || url.starts_with("https://") || url.starts_with("mailto:");
-    if !ok {
-        return Err(anyhow::anyhow!("only http(s) and mailto links can be opened"));
-    }
+    openable(url)?;
     platform::open_target(url)
+}
+
+/// [`open_url`] without bringing the browser to the front.
+pub fn open_url_quietly(url: &str) -> Result<()> {
+    openable(url)?;
+    platform::open_target_quietly(url)
+}
+
+fn openable(url: &str) -> Result<()> {
+    if ["http://", "https://", "mailto:"].iter().any(|s| url.starts_with(s)) {
+        return Ok(());
+    }
+    Err(anyhow::anyhow!("only http(s) and mailto links can be opened"))
 }
 
 #[cfg(test)]

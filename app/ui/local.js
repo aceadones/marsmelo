@@ -10,7 +10,36 @@ const nf=n=>{n=Number(n)||0;return n>=1e6?(n/1e6).toFixed(1).replace(/\.0$/,'')+
 const st={busy:true,scan:null,error:'',url:'',using:''};
 let ctx=null,root=null;
 
-function mount(el,c){ctx=c;root=el;render();scan();}
+function mount(el,c){ctx=c;root=el;render();scan();if(!st.fit)ctx.raw('local_fit').then(f=>{st.fit=f;render();}).catch(()=>{});}
+
+/* The short version, on top: which model suits this Mac, what it needs, how fast, and the one next step. */
+function fitCard(){
+  const f=st.fit;if(!f)return '';
+  const srv=st.scan&&st.scan.servers.find(s=>s.kind==='ollama'),have=srv&&srv.models.find(m=>m.id===f.model),cur=have&&isCurrent(srv.api_url,f.model);
+  const no=f.verdict==='not_for_this';
+  const facts=[['What it is',f.what],['Needs',`${f.disk_gb} GB of space and ${f.needs_ram_gb} GB of memory. This Mac has ${Math.round(f.ram_gb)} GB.`],['Speed on this '+esc(f.chip),f.speed+'. A cloud model takes about 1 to 2 seconds.']];
+  const p=st.pull;
+  const step=p?`<div class="lm-bar" role="progressbar" aria-valuenow="${p.pct}" aria-valuemin="0" aria-valuemax="100"><i style="width:${p.pct}%"></i></div><span class="dim">${esc(p.text)}</span>`
+    :cur?'<span class="badge ok">In use</span>'
+    :have?`<button class="btn primary" data-lm="use" data-label="${esc(srv.label)}" data-api="${esc(srv.api_url)}" data-model="${esc(f.model)}">Use this</button>`
+    :srv?`<button class="btn primary" data-lm="pull">Download ${esc(f.name)} (${f.disk_gb} GB)</button>`
+    :`<button class="btn primary" data-lm="ollama">Get Ollama</button><span class="dim">Free app that runs the model. Open it, then come back here.</span>`;
+  return `<div class="lm-fit"><div class="lm-fit-h"><b>${esc(f.headline)}</b><span class="badge">${esc(f.name)}</span></div>
+    <dl>${facts.map(([k,v])=>`<div><dt>${k}</dt><dd>${esc(v)}</dd></div>`).join('')}</dl>
+    <p class="dim">Free and private: nothing you do leaves this Mac. The speed is an estimate from the chip.${no?' A cloud model will feel much quicker here.':''}</p>
+    <div class="lm-fit-b">${step}</div>${st.pullErr?`<div class="cm-err">${esc(st.pullErr)}</div>`:''}</div>`;
+}
+async function pull(){
+  st.pullErr='';st.pull={pct:0,text:'Starting'};render();
+  try{await ctx.raw('local_pull');st.pull=null;await scan();ctx.toast('Downloaded. Press Use this to switch to it.');}
+  catch(e){st.pull=null;st.pullErr=errText(e);render();}
+}
+window.__TAURI__.event.listen('local-pull',e=>{
+  const p=e.payload||{};if(!st.pull)return;
+  st.pull=p.total?{pct:Math.floor(p.done/p.total*100),text:`${gb(p.done)||'0 GB'} of ${gb(p.total)}`}:{pct:st.pull.pct,text:p.status==='success'?'Done':'Checking the download'};
+  const b=root&&root.querySelector('.lm-bar');
+  if(b){b.firstElementChild.style.width=st.pull.pct+'%';b.setAttribute('aria-valuenow',st.pull.pct);b.nextElementSibling.textContent=st.pull.text;}
+});
 
 async function scan(){
   st.busy=true;st.error='';render();
@@ -45,12 +74,13 @@ function modelRow(srv,m,best){
 function render(){
   if(!root||!root.isConnected)return;
   const sc=st.scan,s=ctx.settings();
-  let h=`<div class="cm-head"><b>Run on this Mac</b><small>Ollama and LM Studio models answer here: your screen text and screenshots never leave this Mac, and no key is needed.</small></div>`;
+  let h=`<div class="cm-head"><b>Run on this Mac</b><small>Ollama and LM Studio models answer here: your screen text and screenshots never leave this Mac, and no key is needed.</small></div>${fitCard()}`;
   if(st.error)h+=`<div class="cm-err">${esc(st.error)}</div>`;
   if(sc){
     h+=`<div class="lm-srvs">${sc.probes.map(p=>serverRow(p,sc.servers.find(x=>x.root_url===p.root_url))).join('')}</div>`;
     const rec=sc.recommendation,best=rec.best;
-    if(best){
+    /* The card on top already says so when it is the same model. */
+    if(best&&!(st.fit&&best.model===st.fit.model&&!best.warnings.length)){
       const cur=isCurrent(best.api_url,best.model);
       h+=`<div class="cm-rec"><div class="cm-rec-h"><span class="badge inv">Recommended</span><b>${esc(best.model)}</b><span class="sp"></span><span class="dim">${esc(best.server_label)}</span></div>
         <div class="cm-why">${esc(best.why)}.</div>
@@ -93,6 +123,8 @@ document.addEventListener('click',e=>{
   const el=e.target.closest('[data-lm]');if(!el||!root||!root.contains(el))return;
   const a=el.dataset.lm;
   if(a==='scan')scan();
+  else if(a==='pull')pull();
+  else if(a==='ollama')ctx.raw('open_ollama_page').catch(e=>ctx.toast(errText(e),'err'));
   else if(a==='use')use(el);
   else if(a==='copy'){navigator.clipboard&&navigator.clipboard.writeText(el.dataset.text).then(()=>ctx.toast('Copied'),()=>{});}
 });

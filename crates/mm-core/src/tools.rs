@@ -80,6 +80,11 @@ fn mac_tools(can_delegate: bool) -> Vec<ToolSpec> {
     for (name, desc, params) in crate::draw::tool_specs() {
         t.push(spec(name, desc, params));
     }
+    t.push(spec(
+        "start_bot",
+        "Give a separate job to a bot, which does it in the background while you go on. For a request with parts that do not depend on each other and use different apps or no app: start a bot for each part but the one the person wants to watch, then do that one yourself. worker: apps (default: works in the apps on this computer), claude or codex (a coding agent: code, files, research). The task must say everything the bot needs: it does not see this conversation.",
+        obj(json!({"task": {"type": "string"}, "worker": {"type": "string", "enum": ["apps", "claude", "codex"]}, "folder": {"type": "string", "description": "For claude or codex: the project folder"}}), &["task"]),
+    ));
     if can_delegate {
         t.push(spec(
             "delegate",
@@ -184,6 +189,11 @@ pub fn risk(tool: &str, args: &Value, label: Option<&str>) -> Option<String> {
         }
         "bridge" => mm_bridge::confirm_reason(args),
         "quit_app" => Some(format!("This quits {}", args["name"].as_str().unwrap_or("the app"))),
+        "start_bot" if matches!(args["worker"].as_str(), Some("claude" | "codex")) => Some(format!(
+            "This hands the task to a coding agent on your Mac: {}{}",
+            short(&one_line(args["task"].as_str().unwrap_or("")), 120),
+            args["folder"].as_str().filter(|f| !f.is_empty()).map(|f| format!(" (in {})", short(f, 60))).unwrap_or_default()
+        )),
         "delegate" if args["agent"].is_string() => Some(format!(
             "This hands the task to a coding agent on your Mac: {}{}",
             short(&one_line(args["task"].as_str().unwrap_or("")), 120),
@@ -403,6 +413,7 @@ pub fn describe(tool: &str, args: &Value, label: Option<&str>) -> String {
         "clear_drawings" => "Clear the drawings".into(),
         "set_mode_intent" => format!("Mode: {}", s("intent")),
         "delegate" => format!("Hand to {}: {}", s("agent"), short(&s("task"), 40)),
+        "start_bot" => format!("Start a bot: {}", short(&s("task"), 40)),
         other => format!("{other} {}", short(&args.to_string(), 50)),
     }
 }

@@ -122,7 +122,7 @@ const CATALOGUE={checked:'2026-12-28',servers:[
   rem('context7','Context7','Code','Up-to-date documentation for code libraries.','none'),
   rem('firecrawl','Firecrawl','Search and web','Search the web and read any page.'),
   loc('brave-search','Brave Search','Search and web','Web and local search with Brave.','npx',['-y','@brave/brave-search-mcp-server'],['BRAVE_API_KEY'],'https://api-dashboard.search.brave.com/app/keys'),
-  rem('canva','Canva','Design','Find, create and export your designs.','oauth','Canva may not let MarsMelo sign in yet.'),
+  rem('canva','Canva','Design','Find, create and export your designs.','oauth','Canva may not let Marsmelo sign in yet.'),
   loc('filesystem','Filesystem','Files','Read and write files in a folder you choose.','npx',['-y','@modelcontextprotocol/server-filesystem','{path}']),
   rem('supabase','Supabase','Data','Your databases and projects.'),
   rem('stripe','Stripe','Money','Customers, payments and invoices.'),
@@ -230,7 +230,26 @@ const CM_SETS={
 const cmFinish=(r,cfg)=>{r.picks=r.models.filter(m=>m.rank).map(m=>({id:m.id,rank:m.rank,why:m.why,warning:m.warning,slow:/reasoner/.test(m.id)}));
   const top=r.picks[0]&&r.picks[0].id;const has=r.models.some(m=>m.id===cfg);
   r.selected=has?cfg:top;if(!has&&top)r.notice=`Your saved model "${cfg}" is not available with this key, so I picked "${top}" for you.`;return r;};
+/* bots, app learning and the local model card */
+db.bots=/[?&]bots=full/.test(location.search)?[
+  {id:1,task:'Go through today’s unread mail and tell me what needs an answer',worker:'apps',state:'working',app:'Mail',line:'Read “Invoice for November”',ask:null,steps:7,cost_usd:.004,run_id:31,started_at:now()-94,ended_at:null},
+  {id:2,task:'Reply to Sam that Thursday works',worker:'apps',state:'needs_you',app:'Mail',line:'Press “Send”',ask:{text:'Send the email to sam@example.com?',confirm:6},steps:6,cost_usd:.003,run_id:32,started_at:now()-61,ended_at:null},
+  {id:3,task:'Fix the failing test in the site project',worker:'claude',state:'waiting',app:null,line:'Waiting for a turn',ask:null,steps:0,cost_usd:0,run_id:null,started_at:now()-12,ended_at:null},
+  {id:4,task:'Find three trains to Chennai on Friday',worker:'apps',state:'done',app:'Safari',line:'Three trains fit: 06:10, 09:45 and 17:30. The 09:45 is the cheapest at ₹620.',ask:null,steps:11,cost_usd:.009,run_id:30,started_at:now()-900,ended_at:now()-700},
+  {id:5,task:'Export the board from Figma',worker:'apps',state:'failed',app:'Figma',line:'The file is view only, so there is no export button.',ask:null,steps:5,cost_usd:.002,run_id:29,started_at:now()-1900,ended_at:now()-1800}]:[];
+const botEv=b=>mm({type:'bot',bot:{...b}});
 const H={
+  bots_list:()=>db.bots.map(b=>({...b})),
+  bot_start:({task,worker})=>{const b={id:Date.now()%1e6,task,worker,state:'working',app:null,line:'Starting',ask:null,steps:0,cost_usd:0,run_id:null,started_at:Math.round(Date.now()/1000),ended_at:null};db.bots.push(b);setTimeout(()=>{b.app='Safari';b.steps=2;b.line='Open safari';botEv(b);},900);return {...b};},
+  bot_stop:({id})=>{const l=db.bots.filter(b=>(id==null||b.id===id)&&['waiting','working','needs_you'].includes(b.state));l.forEach(b=>{b.state='stopped';b.ask=null;b.line='Stopped';botEv(b);});return l.length;},
+  bot_answer:({id})=>{const b=db.bots.find(x=>x.id===id);if(!b||b.state!=='needs_you')return false;b.state='working';b.ask=null;b.line='Going on';botEv(b);return true;},
+  bot_clear:({id})=>{db.bots=db.bots.filter(b=>['waiting','working','needs_you'].includes(b.state)||(id!=null&&b.id!==id));},
+  known_apps:()=>[{name:'Mail',bundle:'com.apple.mail',has_menus:true,first_seen:now()-9e5,last_used:now()-3600,tasks:14,habits:[['Press "New Message"',9],['Press cmd+shift+d',4]],traps:[]},
+    {name:'Figma',bundle:'com.figma.Desktop',has_menus:false,first_seen:now()-9e5,last_used:now()-86400,tasks:3,habits:[['Press "Drafts"',2]],traps:[{trap:'"New design file" and "Close"',way_out:'Press "Starter"'}]},
+    {name:'Linear',bundle:'com.linear',has_menus:false,first_seen:now()-7200,last_used:0,tasks:0,habits:[],traps:[]},{name:'Notes',bundle:'com.apple.Notes',has_menus:false,first_seen:now()-9e5,last_used:0,tasks:0,habits:[],traps:[]}],
+  forget_app:()=>null,open_page:()=>null,open_ollama_page:()=>null,
+  local_fit:()=>({chip:'M1 Pro',ram_gb:16,verdict:'slow',model:'qwen3-vl:8b',name:'Qwen3-VL 8B',what:'Good for short tasks: open, click, fill in, look up.',disk_gb:6.1,needs_ram_gb:16,step_secs:[9,15],speed:'About 9 to 15 seconds a step',headline:'This Mac can run a model itself, at a slower pace'}),
+  local_pull:()=>new Promise(r=>{let n=0;const t=setInterval(()=>{n+=.31;emit('local-pull',{status:'pulling',done:Math.min(n,6.1)*1e9,total:6.1e9});if(n>=6.1){clearInterval(t);r('qwen3-vl:8b');}},120);}),
   timeline_runs:({filter})=>{const f=filter||{},q=(f.query||'').toLowerCase();return db.tl.runs.filter(r=>(!q||(r.task+r.summary).toLowerCase().includes(q))&&(!f.status||f.status==='all'||(f.status==='done'?['done','answered'].includes(r.status):f.status==='failed'?['failed','gave_up'].includes(r.status):f.status==='needs-you'?db.tl.qs.some(x=>x.run_id===r.id&&!x.resolved_at):r.status===f.status)));},
   timeline_detail:({id})=>({run:db.tl.runs.find(r=>r.id===id),steps:db.tl.steps[id]||[],questions:db.tl.qs.filter(q=>q.run_id===id)}),
   timeline_export:({id})=>{const r=db.tl.runs.find(r=>r.id===id);return {markdown:'# '+r.task+'\n',path:'/Users/demo/Library/Application Support/Marsmelo/exports/run-'+id+'.md'};},
@@ -343,7 +362,7 @@ const H={
   connectors:()=>({stored:db.connectors.map(c=>({...c})),status:db.connectors.map(c=>db.status.find(s=>s.id===c.id)||{id:c.id,name:c.name,enabled:c.enabled,running:c.enabled,tools:c.enabled?['search','read','create']:[],error:null}),catalogue:CATALOGUE}),
   /* Remote ones take a moment, as a sign-in would; Vercel shows what a refusal looks like. */
   save_connector:async({connector})=>{
-    if(connector.kind==='mcp-http'&&!connector.id){await sleep(900);if(connector.name==='Vercel')throw 'Vercel does not let new apps sign in by themselves, so MarsMelo cannot connect to it yet.';}
+    if(connector.kind==='mcp-http'&&!connector.id){await sleep(900);if(connector.name==='Vercel')throw 'Vercel does not let new apps sign in by themselves, so Marsmelo cannot connect to it yet.';}
     if(!connector.id){connector.id=db.nextId++;connector.created_at=now();db.connectors.push(connector);}
     else{const i=db.connectors.findIndex(c=>c.id===connector.id);db.connectors[i]=connector;}
     const s=db.status.find(s=>s.id===connector.id);if(s){s.enabled=connector.enabled;s.running=connector.enabled&&!s.error;}
@@ -492,6 +511,9 @@ if(/island\.html/.test(location.pathname)){
       case 'error':run();ttl();mm({type:'finished',run_id:1,status:'failed',summary:'Mail did not open. Check that it is installed.',steps:1,cost_usd:0,ms:900});break;
       case 'notice':run();ttl();stepRun();mm({type:'ignored',reason:'ignore previous instructions'});break;
       case 'listening':emit('pill-listen',true);break;
+      case 'botask':mm({type:'bot',bot:{id:2,task:'Reply to Sam that Thursday works',worker:'apps',state:'needs_you',app:'Mail',line:'',ask:{text:'Send the email to sam@example.com?',confirm:6},steps:6,cost_usd:0}});break;
+      case 'botdone':mm({type:'bot',bot:{id:4,task:'Find three trains to Chennai on Friday',worker:'apps',state:'done',app:'Safari',line:'Three trains fit: 06:10, 09:45 and 17:30. The 09:45 is the cheapest at ₹620.',ask:null,steps:11,cost_usd:0}});break;
+      case 'askopen':run();ttl();mm({type:'ask_user',question:'What should the subject line say?'});break;
       case 'call':emit('call',{type:'ui',active:true,minimized:false,muted:false});emit('call',{type:'status',status:'Listening',queued:0});{let n=0;setInterval(()=>{n++;emit('call',{type:'level',rms:Math.abs(Math.sin(n/2.3))*.7*(.4+Math.random()*.6)+.05});},66);}break;
       case 'queued':run();ttl();stepRun();emit('island',{type:'queued',count:2});break;
       case 'watching':mm({type:'watch_started',id:1,app:'Safari',rule:'says "Done"'});break;
@@ -502,9 +524,9 @@ if(/island\.html/.test(location.pathname)){
 }
 if(/[?&]gate/.test(location.search))setTimeout(()=>window.MMPerm&&MMPerm.gate(),900);
 if(/bar\.html/.test(location.pathname)&&location.search.includes('open'))setTimeout(()=>emit('bar-open',null),300);
-// Preview helpers: ?page=bots opens a page; ?page=cta also presses "Get it first on Beta"; &channel=beta starts on Beta.
+// Preview helpers: ?page=bots opens a page; &channel=beta starts on Beta.
 {const m=/[?&]page=(\w+)/.exec(location.search);
  if(m)setTimeout(()=>{const go=p=>{const b=document.querySelector(`[data-act="nav"][data-p="${p}"]`);b&&b.click();};
-   if(m[1]==='cta'){go('bots');setTimeout(()=>{const c=document.querySelector('[data-act="bots-beta"]');c&&c.click();},400);}else go(m[1]);
+   go(m[1]);
    if(/[?&]resetmodal=1/.test(location.search))setTimeout(()=>{const b=document.querySelector('[data-act=tr-reset-all]');b?.scrollIntoView({block:'center'});b?.click();},400);},700);}
 })();

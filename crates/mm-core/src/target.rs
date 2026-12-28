@@ -90,6 +90,15 @@ impl WorkTarget {
         }
     }
 
+    /// [`current`](Self::current) for a bot, which never falls back to the app the person is in.
+    pub fn chosen(&mut self, now: Instant, p: &dyn Probe) -> Result<Option<i32>> {
+        if self.picked.as_ref().is_some_and(|t| p.alive(t.pid)) || self.opening.as_ref().is_some_and(|(_, at)| now.duration_since(*at) < OPEN_WAIT) {
+            return self.current(now, p);
+        }
+        self.clear();
+        anyhow::bail!("no app is open for this task yet: open the one you need with open_app")
+    }
+
     /// The app to act in. `Ok(None)`: the app that was just opened is still starting, ask again shortly.
     pub fn current(&mut self, now: Instant, p: &dyn Probe) -> Result<Option<i32>> {
         if let Some(t) = &self.picked

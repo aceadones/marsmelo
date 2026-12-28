@@ -563,6 +563,10 @@ fn handle_utterance(app: &AppHandle, live: &Arc<Live>, text: &str) {
         let really_running = st.rt.is_running();
         (really_running || now < c.last_send + 1500, c.awaiting, really_running && now < c.last_send + CONTINUE_MS)
     };
+    if running && !awaiting && crate::bots::take(app, text) {
+        emit(app, json!({"type": "utterance", "text": text, "action": "bot"}));
+        return;
+    }
     let intent = classify_follow(text, running, awaiting, joins);
     let (action, shown) = match &intent {
         Intent::Ignore => ("ignored", text.to_string()),

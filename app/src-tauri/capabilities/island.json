@@ -11,6 +11,8 @@
     "core:window:allow-start-dragging",
     "allow-app-state",
     "allow-bar-glass",
+    "allow-bot-answer",
+    "allow-bots-list",
     "allow-call-mute",
     "allow-call-start",
     "allow-call-stop",
@@ -21,6 +23,7 @@
     "allow-island-reset",
     "allow-island-saved",
     "allow-island-shape",
+    "allow-open-page",
     "allow-set-action-speed",
     "allow-watch-list"
   ]

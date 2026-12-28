@@ -53,7 +53,7 @@ const provName=p=>({claude:'Claude',codex:'Codex',openrouter:'OpenRouter'}[p]||c
 
 /* ---------- state ---------- */
 const S={drafts:{},st:null,settings:{},chats:[],page:'home',chatId:null,msgs:[],R:null,pending:false,collapsed:false,tok:0};
-const PAGES=[['home','Chats','chat'],['timeline','Timeline','list'],['routines','Routines','clock'],['memory','Memory','layers'],['connectors','Plugins','plug'],['bots','Bots','cloud','Soon'],['usage','Usage','chart'],['settings','Settings','sliders']];
+const PAGES=[['home','Chats','chat'],['timeline','Timeline','list'],['routines','Routines','clock'],['memory','Memory','layers'],['connectors','Plugins','plug'],['bots','Bots','cloud'],['usage','Usage','chart'],['settings','Settings','sliders']];
 const TITLES={timeline:'Timeline',routines:'Routines',memory:'Memory',connectors:'Plugins',bots:'Bots',usage:'Usage',settings:'Settings'};
 const view=$('#view');
 
@@ -92,6 +92,7 @@ async function refreshState(){
 /* ---------- sidebar ---------- */
 function renderNav(){
   $('#nav').innerHTML=PAGES.map(([p,l,i,tag])=>`<button data-act="nav" data-p="${p}" class="${S.page===p&&(p!=='home'||S.chatId==null)?'on':''}">${ic(i)}${l}${tag?`<span class="soon-tag">${tag}</span>`:''}</button>`).join('');
+  window.MMBots&&MMBots.count();
 }
 function renderChats(){
   const el=$('#chats');
@@ -116,7 +117,7 @@ async function renderMain(){
   const tok=++S.tok;setTitle();clearInterval(pollT);if(S.page!=='settings'&&window.MMConnect&&!$('.ob-m'))MMConnect.reset();
   view.style.overflow=(S.page==='home'&&hasThread())?'hidden':'';
   view.scrollTop=0;
-  const fn={home:pHome,timeline:()=>MMTimeline.page(),routines:pRoutines,memory:pMemory,connectors:pConnectors,bots:pBots,usage:pUsage,settings:pSettings}[S.page]||MMX.pages[S.page];
+  const fn={home:pHome,timeline:()=>MMTimeline.page(),routines:pRoutines,memory:pMemory,connectors:pConnectors,usage:pUsage,settings:pSettings}[S.page]||MMX.pages[S.page];
   /* A page that takes a moment to collect its numbers says so, instead of leaving the old page there. */
   const slow=S.drawn===S.page?0:setTimeout(()=>{if(tok===S.tok)view.innerHTML='<div class="empty">Loading…</div>';},250);
   let html;try{html=await fn(tok);}finally{clearTimeout(slow);}
@@ -314,7 +315,7 @@ function showConfirm(p){
 }
 function showAsk(p){
   const R=S.R;const d=document.createElement('div');d.className='ask';
-  d.innerHTML=`<div class="q">${esc(p.question)}</div><div class="row2"><input class="input" id="ask-in" placeholder="Your answer…" autocomplete="off"><button class="btn sm primary" data-act="answer">Send</button></div>`;
+  d.innerHTML=`<div class="q">${esc(p.question)}</div>${(p.options||[]).length?`<div class="row2 opts">${p.options.map(o=>`<button class="btn sm" data-act="answer-opt" data-t="${esc(o)}">${esc(o)}</button>`).join('')}</div>`:''}<div class="row2"><input class="input" id="ask-in" placeholder="Your answer…" autocomplete="off"><button class="btn sm primary" data-act="answer">Send</button></div>`;
   R.askEl=d;blockAdd(d);updateSend();setTimeout(()=>{const i=$('#ask-in');i&&i.focus();},50);
 }
 const tclip=t=>String(t).length>70?String(t).slice(0,70)+'…':t;
@@ -437,13 +438,24 @@ function previewSpec(){
 }
 
 /* ---------- memory ---------- */
+/* Apps: what Marsmelo has learned by working in them. Apps it has only noticed are counted, not listed. */
+function appsKnown(l){
+  const used=l.filter(a=>a.habits.length||a.traps.length||a.has_menus),fresh=Date.now()/1000-7*86400,first=Math.min(...l.map(a=>a.first_seen)),
+    added=l.filter(a=>a.first_seen>fresh&&a.first_seen>first+3600&&!used.includes(a));
+  const one=a=>`<div class="item"><div class="body"><div class="tt">${esc(a.name)}</div><div class="ss">${a.tasks?`Worked in it ${a.tasks===1?'once':a.tasks+' times'}`:'Knows its menus'}${a.last_used?', last '+esc(ago(a.last_used)):''}</div>
+    ${a.habits.length?`<div class="chips">${a.habits.map(([h,n])=>`<span class="chip" title="Used ${n}×">${esc(h)}</span>`).join('')}</div>`:''}${a.traps.map(t=>`<div class="ss">Avoids: ${esc(t.trap)}${t.way_out?`. Does this instead: ${esc(t.way_out)}`:''}</div>`).join('')}</div>
+    <div class="acts"><button class="icon-btn" data-act="app-forget" data-n="${esc(a.name)}" title="Forget what was learned here">${ic('trash')}</button></div></div>`;
+  return `<h2>Apps</h2><p class="sub" style="margin:-2px 2px 10px">Marsmelo gets better at an app each time it works in it. It learns from its own work only, never by watching you, and it stays on this Mac.</p>
+  <div class="card">${used.length?used.slice(0,30).map(one).join(''):`<div class="empty" style="padding:22px"><b>Nothing learned yet</b>${l.length?`It has noticed ${l.length} apps on this Mac.`:''}</div>`}${added.length?`<div class="item"><div class="body"><div class="ss">New this week: ${esc(added.slice(0,8).map(a=>a.name).join(', '))}</div></div></div>`:''}</div>`;
+}
 async function pMemory(){
-  const [mem,sk,sf,dr]=await Promise.all([inv('memories'),inv('skills'),inv('list_skill_files'),inv('dream_status')]);if(mem===ERR||sk===ERR||sf===ERR||dr===ERR)return '';
+  const [mem,sk,sf,dr,ka]=await Promise.all([inv('memories'),inv('skills'),inv('list_skill_files'),inv('dream_status'),inv('known_apps')]);if([mem,sk,sf,dr,ka].includes(ERR))return '';
   const sect=(kind,title,ph)=>{const l=mem.filter(m=>m.kind===kind);return `<h2>${title}</h2><div class="card">${l.length?l.map(m=>`<div class="item" data-mid="${m.id}"><div class="body"><div class="tt mc">${esc(m.content)}</div><div class="ss">${m.uses?`Used ${m.uses}×`:'Not used yet'}${m.source?` · from ${esc(m.source)}`:''}</div></div><div class="acts"><button class="icon-btn" data-act="mem-edit" data-id="${m.id}" title="Edit">${ic('edit')}</button><button class="icon-btn" data-act="mem-del" data-id="${m.id}" title="Delete">${ic('trash')}</button></div></div>`).join(''):`<div class="empty" style="padding:22px"><b>Nothing here yet</b></div>`}
     <div class="addrow"><input class="input" data-addk="${kind}" placeholder="${ph}"><button class="btn" data-act="mem-add" data-k="${kind}">${ic('plus')}Add</button></div></div>`;};
   return `<div class="page"><h1>Memory</h1><p class="sub">What Marsmelo knows about you. It also learns by itself from finished tasks: facts you mention and routines that worked are saved here, and you can edit or delete anything.</p>
   <div class="card pad" style="display:flex;align-items:center;gap:12px;margin-bottom:6px"><div style="flex:1"><b style="font-weight:500">${dr.last?'Last tidied: '+esc(ago(dr.last.at))+', '+dr.last.merged+' merged'+(dr.last.deleted?', '+dr.last.deleted+' forgotten':''):'Not tidied yet'}</b><div class="ss">${dr.enabled?'When Marsmelo has been idle for a while it merges repeats and drops stale notes it wrote itself. Anything you wrote is left alone.':'Automatic tidying is off (Settings).'}</div>${dr.last&&dr.last.changes.length?`<div class="chips">${dr.last.changes.slice(0,4).map(c=>`<span class="chip">${esc(c)}</span>`).join('')}</div>`:''}</div><button class="btn" data-act="dream-now">${ic('spark')}Tidy now</button></div>
   ${sect('user','About you','e.g. I prefer short replies')}${sect('note','Notes','e.g. Sam’s email is sam@example.com')}
+  ${appsKnown(ka)}
   <h2>Skills</h2><p class="sub" style="margin:-2px 2px 10px">Instruction files (SKILL.md) Marsmelo reads when a task fits. The two most relevant are used for each task. Imported skills stay off until you open them, read them and press Save.</p><div class="card">${sf.length?sf.map(k=>`<div class="item"><div class="body"><div class="tt">${esc(k.name)}${k.trusted?'':' <span class="chip" title="Imported or changed outside Marsmelo. Open it, read it, and press Save to let Marsmelo use it.">Not approved</span>'}</div><div class="ss">${esc(k.description)}</div>${(k.apps.length||k.triggers.length)?`<div class="chips">${k.apps.map(a=>`<span class="chip">${esc(a)}</span>`).join('')}${k.triggers.map(a=>`<span class="chip">${esc(a)}</span>`).join('')}</div>`:''}</div><div class="acts"><button class="icon-btn" data-act="skf-edit" data-n="${esc(k.name)}" title="Edit">${ic('edit')}</button><button class="icon-btn" data-act="skf-del" data-n="${esc(k.name)}" title="Delete">${ic('trash')}</button></div></div>`).join(''):`<div class="empty">${ic('layers')}<b>No skill files</b>Create one or import a folder with a SKILL.md.</div>`}
     <div class="addrow"><button class="btn" data-act="skf-new">${ic('plus')}New</button><button class="btn" data-act="skf-import">Import…</button><button class="btn ghost" data-act="skf-reveal">Show folder</button></div></div>
   <h2>Learned routines</h2><div class="card">${sk.length?sk.map(s=>{let steps=[];try{steps=JSON.parse(s.steps_json)||[];}catch{}return `<div class="item"><div class="body"><div class="tt">${esc(s.name)}</div><div class="ss">When: ${esc(s.trigger)} · used ${s.uses}×${s.uses?`, ${s.successes} worked`:''}</div><div class="chips">${steps.map((t,i)=>`<span class="chip">${i+1}. ${esc(t)}</span>`).join('')}</div></div> <div class="acts"><button class="btn sm" data-act="skill-export" data-id="${s.id}" title="Save as a skill file you can edit and share">Export as skill file</button><button class="icon-btn" data-act="skill-del" data-id="${s.id}" title="Forget">${ic('trash')}</button></div></div>`;}).join(''):`<div class="empty">${ic('spark')}<b>No routines learned yet</b>After a task goes well, Marsmelo can remember how it did it and reuse it next time.</div>`}</div></div>`;
@@ -477,7 +489,7 @@ const plWaiting=(label='Connecting…')=>`<div class="pl-wait"><button class="bt
 async function pConnectors(){
   const r=await inv('connectors');if(r===ERR)return '';
   S.conn=r;
-  return `<div class="page"><h1>Plugins</h1><p class="sub">Connect the apps and services you use, so MarsMelo can work with them directly.</p>
+  return `<div class="page"><h1>Plugins</h1><p class="sub">Connect the apps and services you use, so Marsmelo can work with them directly.</p>
   <input class="input" id="pl-q" type="search" placeholder="Search plugins" aria-label="Search plugins" autocomplete="off" spellcheck="false" value="${esc(PL.q)}">
   <div class="pl-cats" id="pl-cats">${plCats()}</div>
   <div id="pl-on">${plOn()}</div>
@@ -568,24 +580,6 @@ async function pUsage(){
   <h2>Recent runs</h2><div class="card" style="overflow:hidden">${runs.length?`<table class="table"><tr><th>Task</th><th>Status</th><th>Model</th><th class="n">Steps</th><th class="n">Cost</th><th>When</th></tr>${runs.slice(0,25).map(r=>`<tr><td class="tx" title="${esc(r.task)}">${esc(r.task)}</td><td><span class="badge ${r.status==='done'||r.status==='answered'?'ok':r.status==='failed'||r.status==='gave_up'?'bad':r.status==='interrupted'?'warn':''}" ${r.status==='interrupted'?'title="Marsmelo closed or crashed while this was running"':''}>${esc(r.status==='interrupted'?'Interrupted':String(r.status).replace('_',' '))}</span></td><td class="tx" style="max-width:160px;color:var(--text-2)">${esc((r.model||'').replace(/^.*\//,''))}</td><td class="n">${r.steps}</td><td class="n">${money(r.cost_usd)}</td><td>${esc(ago(r.started_at))}</td></tr>`).join('')}</table>`:`<div class="empty"><b>No runs yet</b></div>`}</div></div>`;
 }
 
-/* ---------- bots (coming-soon teaser: nothing here works, on purpose) ---------- */
-const CLOUD='<rect x="14" y="60" width="152" height="38" rx="19"/><circle cx="58" cy="58" r="28"/><circle cx="98" cy="44" r="36"/><circle cx="134" cy="62" r="24"/>';
-async function pBots(){
-  const cards=[['Inbox bot','Triages your mail every morning.'],['Research bot','Watches topics and sends a daily brief.'],['Social bot','Drafts and queues your posts.']];
-  return `<div class="page bots">
-  <div class="bots-sky" aria-hidden="true">
-    <svg class="cl c1" viewBox="0 0 180 110">${CLOUD}</svg><svg class="cl c2" viewBox="0 0 180 110">${CLOUD}</svg>
-    <svg class="cl c3" viewBox="0 0 180 110">${CLOUD}</svg><svg class="cl c4" viewBox="0 0 180 110">${CLOUD}</svg>
-  </div>
-  <div class="bots-in">
-    <svg class="bots-mark" viewBox="0 0 180 110" aria-hidden="true">${CLOUD}</svg>
-    <h1>Bots <span class="soon-tag lg">Soon</span></h1>
-    <p class="sub">Always-on helpers that work in the background — coming soon.</p>
-    <div class="bots-grid">${cards.map(([t,d])=>`<div class="bot-card" aria-disabled="true" inert><span class="soon-tag">Soon</span><div class="bc-ic">${ic('cloud')}</div><b>${t}</b><p>${d}</p></div>`).join('')}</div>
-    <div class="bots-cta"><p>Bots will arrive first on the Beta channel.</p><button class="btn primary" data-act="bots-beta">Get it first on Beta</button></div>
-  </div></div>`;
-}
-
 /* ---------- settings ---------- */
 const sw=(k,on)=>`<label class="switch"><input type="checkbox" data-s="${k}" ${on?'checked':''}><i></i></label>`;
 const seg=(k,opts,cur)=>`<div class="seg" data-seg="${k}">${opts.map(([v,l])=>`<button data-v="${v}" class="${cur===v?'on':''}">${l}</button>`).join('')}</div>`;
@@ -672,7 +666,9 @@ async function pSettings(){
   </div>
   <h2>Telegram</h2><div class="card rows" id="tg">${tgHtml(S.tg)}</div>
   <div class="card rows" id="tg-conn">${row('Let remote tasks use plugins','Off by default. On lets text from your phone or Telegram reach your connected services. Coding agents stay off for remote tasks either way.',sw('remote_can_use_connectors',!!s.remote_can_use_connectors))}</div>
-  <h2>Agents</h2><div class="card rows">${agents}${row('Let delegated agents edit files','Off means they can only read and report back.',sw('delegate_writes',s.delegate_writes))}</div>
+  <h2>Agents</h2><div class="card rows">${agents}${row('Let delegated agents edit files','Off means they can only read and report back.',sw('delegate_writes',s.delegate_writes))}
+    ${row('When the quick model is stuck','A stronger model, or Claude Code or Codex if they are on this Mac, can take over the hard part.',seg('stronger',[['ask','Ask first'],['always','Take over'],['never','Never']],s.stronger||'ask'))}
+    ${row('Stronger model','Leave it empty to use the best one your provider has.',`<input class="input mono" data-s="strong_model" value="${esc(s.strong_model||'')}" placeholder="Best available" style="width:240px" spellcheck="false" autocomplete="off">`)}</div>
   <h2>Permissions</h2><div class="card rows" id="perms">
     ${perm(p.accessibility,'Accessibility','Lets Marsmelo click and type for you.','accessibility')}
     ${perm(p.screen_recording,'Screen Recording','Lets Marsmelo see what is on screen. After switching it on, quit and reopen Marsmelo.','screen')}
@@ -682,7 +678,7 @@ async function pSettings(){
   <h2>Shortcut</h2><div class="card rows">${row('Command bar','Open the command bar from anywhere.',`<input class="input mono" data-s="hotkey" value="${esc(s.hotkey)}" style="width:150px">`)}</div>
   <h2>Voice</h2><div class="card rows">
     ${MMPerm.dictationSupported?`${row('Call shortcut','Press to start or end a hands-free call. Leave empty to turn it off.',`<input class="input mono" data-s="call_hotkey" value="${esc(s.call_hotkey||'')}" placeholder="Alt+Shift+C" style="width:150px">`)}
-    ${row('Wake phrase','Say it and MarsMelo starts listening, no click needed. The words are checked on this Mac and thrown away; the orange microphone dot stays on in the menu bar while it waits. You can also just tell it: “wake up when I say hey Mars”.',`<div style="display:flex;gap:10px;align-items:center"><input class="input" data-s="wake_phrase" value="${esc(s.wake_phrase||'Hey Mellow')}" placeholder="Hey Mellow" maxlength="40" style="width:150px">${sw('wake',!!s.wake)}</div>`)}
+    ${row('Wake phrase','Say it and Marsmelo starts listening, no click needed. The words are checked on this Mac and thrown away; the orange microphone dot stays on in the menu bar while it waits. You can also just tell it: “wake up when I say hey Mars”.',`<div style="display:flex;gap:10px;align-items:center"><input class="input" data-s="wake_phrase" value="${esc(s.wake_phrase||'Hey Mellow')}" placeholder="Hey Mellow" maxlength="40" style="width:150px">${sw('wake',!!s.wake)}</div>`)}
     ${row('Talk back during calls','Speak replies while on a call, even if “Speak replies” below is off.',sw('call_speak_replies',!!s.call_speak_replies))}
     ${row('Live calls','The call button uses a realtime voice model that hears you and watches your screen (Gemini, OpenAI or OpenRouter). It costs more and talks in its own voice. Off uses this Mac’s speech recognition and your model.',sw('call_live',!!s.call_live))}
     ${row('Send when I stop talking','Start the task as soon as push-to-talk finishes. Off means the words wait in the box for you.',sw('voice_auto_send',s.voice_auto_send!==false))}
@@ -818,9 +814,9 @@ document.addEventListener('click',async e=>{
     case 'toggle-practice':{S.settings.practice=!S.settings.practice;queueSave(SETTING_MSG.practice(S.settings.practice));flushSave();renderMain();updateFoot();break;}
     case 'approve':inv('control',{c:{type:'approve',id}});break;
     case 'cancel':inv('control',{c:{type:'cancel',id}});break;
+    case 'answer-opt':{const i=$('#ask-in');if(i){i.value=el.dataset.t;$('[data-act=answer]').click();}break;}
     case 'answer':{const i=$('#ask-in');if(i&&i.value.trim()){const t=i.value.trim();const R=S.R;await inv('control',{c:{type:'answer',text:t}});/* the run may have ended meanwhile */if(R&&R===S.R){R.askEl&&R.askEl.remove();R.askEl=null;updateSend();R.lines.push({k:'steer',text:t});paintRun();}}break;}
     case 'close-modal':closeModal();break;
-    case 'bots-beta':S.hlChannel=true;navigate('settings',null);break;
     case 'upd-check':window.MMUpdate&&window.MMUpdate.openSheet(true);break;
     case 'perm-grant':{const r=await inv('open_privacy',{pane:el.dataset.pane});if(r!==ERR&&S.page==='settings'){const y=view.scrollTop;await renderMain();view.scrollTop=y;}break;}
     case 'perm-open':inv('open_privacy',{pane:el.dataset.pane});break;
@@ -834,6 +830,7 @@ document.addEventListener('click',async e=>{
     case 'mem-add':{const i=$(`[data-addk="${el.dataset.k}"]`);if(!i.value.trim())break;const r=await inv('add_memory',{kind:el.dataset.k,content:i.value.trim()});if(r!==ERR)renderMain();break;}
     case 'mem-edit':{const it=el.closest('.item');const tt=$('.mc',it);inlineEdit(tt,tt.textContent,async v=>{if(v){const r=await inv('update_memory',{id,content:v});if(r!==ERR)toast('Saved');}renderMain();});break;}
     case 'mem-undo':undoMemory(id);break;
+    case 'app-forget':{const r=await inv('forget_app',{name:el.dataset.n});if(r!==ERR){toast('Forgot what it learned about '+el.dataset.n);const y=view.scrollTop;await renderMain();view.scrollTop=y;}break;}
     case 'mem-del':{const r=await inv('delete_memory',{id});if(r!==ERR)renderMain();break;}
     case 'dream-now':{el.disabled=true;el.textContent='Tidying…';const r=await inv('dream_now');if(r!==ERR)toast(r.changes.length?'Tidied: '+r.merged+' merged, '+r.deleted+' forgotten':'Nothing to tidy');renderMain();break;}
     case 'skf-new':skillEditor('','---\nname: \ndescription: \napps: []\ntriggers: []\n---\n# Title\n\n1. First step\n2. Second step\n');break;

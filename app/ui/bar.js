@@ -42,7 +42,7 @@ function paint(){
       h+=`<div class="confirm"><div class="why">${esc(c.reason)}</div>${c.auto?`<div class="c-bar"><i style="animation-duration:${c.seconds}s"></i></div>`:''}<div class="c-actions"><button class="btn sm primary" data-a="approve">${c.auto?'Do it now':'Approve'}</button><button class="btn sm" data-a="cancel">Cancel</button></div></div>`;
     }
     if(st.ask){
-      h+=`<div class="ask"><div class="q">${esc(st.ask)}</div><div class="row2"><input class="input" id="ask-in" placeholder="Your answer…" autocomplete="off"><button class="btn sm primary" data-a="answer">Send</button></div></div>`;
+      h+=`<div class="ask"><div class="q">${esc(st.ask)}</div>${st.askO&&st.askO.length?`<div class="row2 opts">${st.askO.map(o=>`<button class="btn sm" data-a="opt" data-t="${esc(o)}">${esc(o)}</button>`).join('')}</div>`:''}<div class="row2"><input class="input" id="ask-in" placeholder="Your answer…" autocomplete="off"><button class="btn sm primary" data-a="answer">Send</button></div></div>`;
     }
   }
   // preserve ask input value/focus across repaints
@@ -104,7 +104,7 @@ document.addEventListener('keydown',e=>{if((e.metaKey||e.ctrlKey)&&!e.shiftKey&&
 function followUp(text){
   invoke('follow_up',{text}).then(r=>{
     if(!st||st.fin)return;
-    st.note={steer:'Sent to the task',answer:'Answered',queued:`Queued (${r.queued} waiting)`,stop:'Stopping…',ignored:''}[r.kind]||'';paint();
+    st.note={steer:'Sent to the task',answer:'Answered',queued:`Queued (${r.queued} waiting)`,stop:'Stopping…',bot:'A bot is on it',ignored:''}[r.kind]||'';paint();
     clearTimeout(st.noteT);st.noteT=setTimeout(()=>{if(st){st.note='';paint();}},2600);
   }).catch(()=>{});
 }
@@ -141,9 +141,11 @@ run.addEventListener('click',e=>{
   if(a==='approve'&&st.confirm)invoke('control',{c:{type:'approve',id:st.confirm.id}});
   if(a==='cancel'&&st.confirm)invoke('control',{c:{type:'cancel',id:st.confirm.id}});
   if(a==='answer')sendAnswer();
+  if(a==='opt')answerWith(b.dataset.t);
 });
 run.addEventListener('keydown',e=>{if(e.key==='Enter'&&e.target.id==='ask-in')sendAnswer();});
-function sendAnswer(){const i=$('#ask-in');if(!i||!i.value.trim())return;invoke('control',{c:{type:'answer',text:i.value.trim()}});st.ask=null;paint();}
+function answerWith(text){if(!text)return;invoke('control',{c:{type:'answer',text}});st.ask=null;paint();}
+function sendAnswer(){const i=$('#ask-in');answerWith(i?i.value.trim():'');}
 
 /* Opened by hovering the pill: the app folds it back when the pointer leaves (it watches the
    pointer natively, since a web view gets no hover events while Marsmelo is in the background).
@@ -178,7 +180,7 @@ listen('mm',e=>{
       break;}
     case 'confirm':st.confirm={id:p.id,reason:p.reason,seconds:p.seconds,auto:!(p.needs_click??alwaysAsk)};break;
     case 'confirm_resolved':st.confirm=null;break;
-    case 'ask_user':st.ask=p.question;break;
+    case 'ask_user':st.ask=p.question;st.askO=p.options||[];break;
     case 'paused':st.paused=p.reason||'paused';break;
     case 'resumed':st.paused=null;break;
     case 'usage':st.cost=p.cost_usd||0;break;

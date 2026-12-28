@@ -1,4 +1,4 @@
-/* The Island page: what MarsMelo is doing, and its answers. The app decides when the window is on screen;
+/* The Island page: what Marsmelo is doing, and its answers. The app decides when the window is on screen;
    this page decides what the capsule says and how big it is.
    Listens to "mm" (run events), "call", "pill-listen", "island" and "settings". */
 (()=>{
@@ -13,8 +13,9 @@ const SPEEDS={deliberate:'Careful',balanced:'Balanced',fast:'Fast'};
 const later=ms=>KEEP?1e8:ms;
 
 const S={run:false,live:false,instant:false,task:'',label:'',working:false,progress:null,paused:false,ask:null,confirm:null,left:0,fin:null,answer:null,question:false,
-  call:{active:false,status:'Listening',muted:false,queued:0},ptt:false,watches:[],fired:null,speed:'balanced',notice:false,queued:0,hover:false};
+  call:{active:false,status:'Listening',muted:false,queued:0},ptt:false,watches:[],fired:null,bots:[],botEnd:null,speed:'balanced',notice:false,queued:0,hover:false};
 
+const TYPE='Type an answer';
 const clip=(t,n)=>{t=String(t||'').replace(/\s+/g,' ').trim();return t.length>n?t.slice(0,n-1).trimEnd()+'…':t;};
 /* Models write Markdown; the card shows plain text. */
 const plain=t=>String(t||'').replace(/\r/g,'').replace(/^\s*#{1,6}\s+/gm,'').replace(/^(\s*)[-*]\s+/gm,'$1• ').replace(/\*\*(.+?)\*\*/g,'$1').replace(/`([^`\n]+)`/g,'$1').replace(/\n{3,}/g,'\n\n').trim();
@@ -27,8 +28,15 @@ function derive(){
   if(S.notice)return {s:'notice',w:'Ignored an instruction on screen',a:[]};
   if(c)return c.needs_click?{s:'confirm',hold:true,w:`${c.action||'Go ahead'}?`,a:['cancel','now'],ok:'OK'}
     :{s:'confirm',w:S.left>0?`${c.action||'Going ahead'} in ${S.left}`:(c.action||'Going ahead'),a:['cancel','now'],ok:'Now'};
-  if(S.ask)return {s:'ask',w:'Quick question',card:S.ask.q,options:S.ask.o,a:act()};
+  if(S.ask)return {s:'ask',w:'Quick question',card:S.ask.q,options:S.ask.o.length?S.ask.o:[TYPE],pick:t=>{if(t===TYPE)invoke('open_page',{page:'bar'}).catch(()=>{});else reply(t);},a:act()};
+  const b=S.bots[0];
+  if(b){
+    const yes=b.ask.confirm!=null,say=a=>{S.bots.shift();paint();invoke('bot_answer',{id:b.id,answer:a}).catch(()=>{});};
+    return {s:'ask',w:yes?'A bot needs a yes':'A bot has a question',t:clip(b.task,28),card:b.ask.text,options:yes?['Yes, do it','No']:[...(b.ask.options||[]),TYPE],
+      pick:t=>{if(t===TYPE)invoke('open_page',{page:'bots'}).catch(()=>{});else say(yes?{type:t==='No'?'cancel':'approve',id:b.ask.confirm}:{type:'answer',text:t});},a:act()};
+  }
   if(S.answer)return {s:'answer',w:S.answer.title||'Answer',card:S.answer.text,a:['copy',...(busy?act():[]),'close']};
+  if(S.botEnd)return {s:S.botEnd.ok?'done':'error',w:S.botEnd.ok?'Bot done':'A bot could not finish',t:clip(S.botEnd.task,32),card:S.botEnd.line,a:[...(busy?act():[]),'close']};
   if(S.paused)return {s:'paused',w:'Paused while you use the mouse',a:act()};
   if(S.run){
     const speed=S.hover&&!S.instant?['chip']:[],p=S.progress;
@@ -71,6 +79,7 @@ function fit(){
   place(w,h,MS);
 }
 
+let pick=()=>{};
 let shown=false,hideT=0,last='',lastCard='';
 function paint(){
   const d=derive();
@@ -86,11 +95,12 @@ function paint(){
   B.call.classList.toggle('end',S.call.active);B.call.title=S.call.active?'End the call':'Start a call';
   const n=Math.max(S.queued,S.call.queued||0);q.hidden=!n;q.textContent='+'+n;
   cap.classList.toggle('has-acts',d.a.length>0);
+  pick=d.pick||(()=>{});
   const text=plain(d.card),key=text+'|'+(d.options||[]).join('|');
   card.hidden=!text;cap.classList.toggle('card-on',!!text);
   if(key!==lastCard){
     lastCard=key;body.textContent=text;body.scrollTop=0;
-    opts.replaceChildren(...(d.options||[]).map(o=>{const b=document.createElement('button');b.className='o';b.textContent=o;b.onclick=()=>reply(o);return b;}));
+    opts.replaceChildren(...(d.options||[]).map(o=>{const b=document.createElement('button');b.className='o';b.textContent=o;b.onclick=()=>pick(o);return b;}));
   }
   if(!shown){
     shown=true;box=null;place(H,H,0);
@@ -159,6 +169,14 @@ listen('mm',e=>{
     case 'confirm':countdown(p);break;
     case 'confirm_resolved':endCountdown();break;
     case 'ignored':S.notice=true;fade('notice',3000,()=>{S.notice=false;});break;
+    case 'bot':{
+      const b=p.bot;S.bots=S.bots.filter(x=>x.id!==b.id);
+      if(b.state==='needs_you')S.bots.push(b);
+      if(b.state!=='done'&&b.state!=='failed'){if(!S.bots.length&&!shown)return;break;}
+      S.botEnd={ok:b.state==='done',task:b.task,line:b.line};
+      fade('bot',Math.max(7000,Math.min(30000,3000+String(b.line).length*70)),()=>{S.botEnd=null;});
+      break;
+    }
     case 'watch_started':S.watches=S.watches.filter(w=>w.id!==p.id).concat([{id:p.id,app:p.app,rule:p.rule}]);break;
     case 'watch_fired':S.watches=S.watches.filter(w=>w.id!==p.id);S.fired={app:p.app,line:p.line};fade('fired',6000,()=>{S.fired=null;});break;
     case 'watch_stopped':S.watches=S.watches.filter(w=>w.id!==p.id);break;
@@ -207,6 +225,7 @@ function settings(s){
 listen('settings',e=>settings(e.payload));
 invoke('bar_glass').then(on=>root.classList.toggle('nv',!!on)).catch(()=>{});
 invoke('app_state').then(s=>settings(s&&s.settings)).catch(()=>{});
+invoke('bots_list').then(l=>{if(Array.isArray(l)){S.bots=l.filter(b=>b.state==='needs_you');if(S.bots.length)paint();}}).catch(()=>{});
 invoke('watch_list').then(l=>{if(Array.isArray(l)&&l.length){S.watches=l.map(w=>({id:w.id,app:w.app,rule:w.rule}));paint();}}).catch(()=>{});
 
 /* ---- buttons ---- */
@@ -217,7 +236,7 @@ B.now.onclick=()=>{if(S.confirm)control({type:'approve',id:S.confirm.id});};
 B.chip.onclick=()=>invoke('set_action_speed',{}).then(r=>{if(r&&r.speed){S.speed=r.speed;paint();}}).catch(()=>{});
 B.mute.onclick=()=>invoke('call_mute').catch(()=>{});
 B.call.onclick=()=>(S.call.active?invoke('call_stop'):invoke('call_start')).catch(()=>{});
-B.close.onclick=()=>{S.answer=null;S.fin=null;paint();};
+B.close.onclick=()=>{S.botEnd=null;S.answer=null;S.fin=null;paint();};
 B.copy.onclick=()=>{if(S.answer)invoke('copy_text',{text:S.answer.text}).then(()=>{S.answer.title='Copied';paint();}).catch(()=>{});};
 
 /* ---- drag: the system runs it, so the page may never see mouseup: save on the first mouse event after it ---- */

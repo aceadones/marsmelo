@@ -37,7 +37,7 @@ pub fn describes(l: &[&str]) -> bool {
     let opens = OPENS.contains(&first) || first.chars().all(|c| c.is_ascii_digit());
     if opens {
         // "a paragraph", "one whole paragraph level of game prompt", "like two lines"
-        if l.iter().skip(1).take(7).any(|w| piece(w)) {
+        if l.iter().skip(1).take(7).any(&piece) {
             return true;
         }
         // "just something about games"

@@ -331,6 +331,27 @@ pub fn open_app_quietly(name: &str) -> Result<()> {
     shell_open(&mm_sys::launch::resolve(name), SW_SHOWMINNOACTIVE)
 }
 
+/// Not looked up here: the window that takes the link is found by what is in front.
+pub fn default_browser() -> Option<String> {
+    None
+}
+
+/// Seconds since the keyboard or the mouse was last used.
+pub fn idle_seconds() -> f64 {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
+    let mut info = LASTINPUTINFO { cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
+    if !unsafe { GetLastInputInfo(&mut info) }.as_bool() {
+        return 0.0;
+    }
+    let now = unsafe { windows::Win32::System::SystemInformation::GetTickCount() };
+    f64::from(now.wrapping_sub(info.dwTime)) / 1000.0
+}
+
+/// Hand a link (already checked) to the default handler, behind the window in front.
+pub(crate) fn open_target_quietly(url: &str) -> Result<()> {
+    shell_open(url, SW_SHOWMINNOACTIVE)
+}
+
 /// Hand a link (already checked) to the default handler.
 pub(crate) fn open_target(url: &str) -> Result<()> {
     shell_open(url, SW_SHOWNORMAL)

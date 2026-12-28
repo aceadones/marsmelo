@@ -536,6 +536,35 @@ pub async fn scan_targets(targets: Vec<(ServerKind, String)>, ram_gb: Option<f64
     Scan { probes, servers, recommendation, ram_gb }
 }
 
+/// Download a model into Ollama. `on` gets each line's status with the bytes done and in all.
+/// Only ever called from a click on the button that names the model and its size.
+pub async fn pull(root: &str, model: &str, on: impl Fn(&str, u64, u64)) -> Result<(), String> {
+    use futures_util::StreamExt;
+    if !is_local_url(root) {
+        return Err("That address is not on this Mac".into());
+    }
+    let http = reqwest::Client::builder().connect_timeout(Duration::from_millis(1500)).read_timeout(Duration::from_secs(120)).no_proxy().build().map_err(|e| e.to_string())?;
+    let res = http.post(format!("{}/api/pull", root.trim_end_matches('/'))).json(&json!({"model": model, "stream": true})).send().await.map_err(|_| "Ollama is not running. Open it, then try again.".to_string())?;
+    if !res.status().is_success() {
+        return Err(format!("Ollama refused the download ({})", res.status()));
+    }
+    let (mut body, mut buf, mut done) = (res.bytes_stream(), Vec::new(), false);
+    while let Some(part) = body.next().await {
+        buf.extend_from_slice(&part.map_err(|_| "The download was interrupted. Try again: it goes on where it stopped.".to_string())?);
+        while let Some(end) = buf.iter().position(|b| *b == b'\n') {
+            let line: Vec<u8> = buf.drain(..=end).collect();
+            let Ok(v) = serde_json::from_slice::<Value>(&line) else { continue };
+            if let Some(e) = v["error"].as_str() {
+                return Err(e.to_string());
+            }
+            let status = v["status"].as_str().unwrap_or("");
+            done |= status == "success";
+            on(status, v["completed"].as_u64().unwrap_or(0), v["total"].as_u64().unwrap_or(0));
+        }
+    }
+    if done { Ok(()) } else { Err("The download stopped before the end. Try again: it goes on where it stopped.".into()) }
+}
+
 // ------------------------------------------------------------------ recommendation
 
 /// A model Marsmelo could use, with where it lives.
@@ -583,7 +612,7 @@ pub struct Recommendation {
 /// (Ollama name, size, LM Studio name).
 const PULLS: &[(f64, &str, &str, &str)] = &[
     (32.0, "qwen3-vl:30b", "20 GB", "qwen/qwen3-vl-30b"),
-    (12.0, "qwen3-vl:8b", "6 GB", "qwen/qwen3-vl-8b"),
+    (15.5, "qwen3-vl:8b", "6 GB", "qwen/qwen3-vl-8b"),
     (0.0, "qwen3-vl:4b", "3 GB", "qwen/qwen3-vl-4b"),
 ];
 

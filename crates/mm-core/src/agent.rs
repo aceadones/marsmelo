@@ -1326,6 +1326,17 @@ impl Agent {
             "bridge" => self.bridge(args).await,
             "repeat" => self.repeat(args),
             "watch" => self.watch(args).await,
+            "start_bot" => {
+                let worker = match s("worker").as_str() {
+                    "claude" => crate::bots::Worker::Claude,
+                    "codex" => crate::bots::Worker::Codex,
+                    _ => crate::bots::Worker::Apps,
+                };
+                match self.rt.start_bot(&s("task"), worker, &s("folder")) {
+                    Ok(b) => StepResult::ok(format!("Bot {} has it now and works beside you. Its result goes to the person by itself: do not wait for it.", b.id)),
+                    Err(e) => StepResult::fail(format!("{e:#}")),
+                }
+            }
             "look_up" => {
                 let app = args["app"].as_str().filter(|a| !a.trim().is_empty()).unwrap_or(&view.app).to_string();
                 StepResult::ok(self.rt.look_up(&s("question"), Some(&app)))
@@ -1826,7 +1837,7 @@ fn copied_from_screen(screen: &str, note: &str) -> bool {
     words.windows(5).any(|w| screen.contains(&w.join(" ")))
 }
 
-fn shellexpand(p: &str) -> String {
+pub(crate) fn shellexpand(p: &str) -> String {
     let rest = if p == "~" { Some("") } else { p.strip_prefix("~/") };
     if let Some(rest) = rest
         && let Ok(h) = mm_sys::data_reset::home() {

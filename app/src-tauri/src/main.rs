@@ -18,6 +18,7 @@ use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 use tauri_plugin_notification::NotificationExt;
 use call::{call_expand, call_minimize, call_mute, call_pill_reset, call_pill_saved, call_requeue, call_start, call_state, call_stop, call_toggle, voice_permissions};
 
+mod bots;
 mod call;
 mod draw;
 mod guard;
@@ -147,6 +148,9 @@ const NEEDS_CONFIRM: &str = "confirm-needed";
 fn save_settings(st: State<'_, AppState>, app: AppHandle, mut settings: Settings) -> R<()> {
     check_settings_urls(&settings)?;
     let old = st.rt.settings();
+    if settings.wake_phrase != old.wake_phrase {
+        settings.wake_phrase = mm_core::wake::tidy(&settings.wake_phrase)?;
+    }
     settings.follow_speed_change(&old);
     if sensitive_change(&old, &settings) {
         return Err(NEEDS_CONFIRM.into());
@@ -365,6 +369,43 @@ async fn local_scan(st: State<'_, AppState>, url: Option<String>) -> R<Value> {
 }
 
 /// "Use this": save a local model (no key). `local_only` (when given) also sets the Local only switch.
+/// What a local model would be like on this Mac: which one, what it needs, about how fast. None on Windows.
+#[tauri::command]
+async fn local_fit() -> Option<mm_models::fit::Fit> {
+    if cfg!(windows) {
+        return None;
+    }
+    tauri::async_runtime::spawn_blocking(mm_models::fit::this_mac).await.ok().flatten()
+}
+
+/// Download the suggested model into Ollama. Progress arrives as "local-pull" events.
+#[tauri::command]
+async fn local_pull(app: AppHandle) -> R<String> {
+    let model = tauri::async_runtime::spawn_blocking(mm_models::fit::this_mac).await.ok().flatten().ok_or("No model is suggested for this computer")?.model;
+    let last = Mutex::new(std::time::Instant::now() - Duration::from_secs(1));
+    mm_models::local::pull(mm_models::local::OLLAMA_ROOT, &model, |status, done, total| {
+        let mut l = last.lock().unwrap();
+        if l.elapsed() > Duration::from_millis(250) || status == "success" {
+            *l = std::time::Instant::now();
+            let _ = app.emit("local-pull", json!({"status": status, "done": done, "total": total}));
+        }
+    })
+    .await?;
+    Ok(model)
+}
+
+/// The apps MarsMelo knows: when it met them, and what usually works there.
+#[tauri::command]
+fn known_apps(st: State<'_, AppState>) -> R<Value> {
+    Ok(json!(st.rt.store.known_apps().map_err(aerr)?))
+}
+
+/// Forget what was learned about one app, or about all of them.
+#[tauri::command]
+fn forget_app(st: State<'_, AppState>, name: Option<String>) -> R<()> {
+    st.rt.store.forget_app(name.as_deref()).map_err(aerr)
+}
+
 #[tauri::command]
 fn local_use(st: State<'_, AppState>, app: AppHandle, label: String, api_url: String, model: String, local_only: Option<bool>) -> R<Value> {
     if !mm_core::privacy::is_local_url(&api_url) {
@@ -427,6 +468,11 @@ async fn automation_permissions(request: bool) -> R<Value> {
 #[tauri::command]
 fn open_openrouter_keys() -> R<()> {
     mm_input::open_url("https://openrouter.ai/keys").map_err(err)
+}
+
+#[tauri::command]
+fn open_ollama_page() -> R<()> {
+    mm_input::open_url("https://ollama.com/download").map_err(err)
 }
 
 #[tauri::command]
@@ -953,7 +999,12 @@ fn run_task(st: State<'_, AppState>, app: AppHandle, task: String, chat_id: Opti
         return Err("Type what you want done".into());
     }
     // Take the run slot before saying yes: a double click or a ticker race is refused here.
-    let slot = rt.try_reserve().map_err(|_| "Marsmelo is already working on something. Stop it first.".to_string())?;
+    let slot = match rt.try_reserve() {
+        Ok(s) => s,
+        // Busy, but this one is for the background anyway.
+        Err(_) if bots::take(&app, &task) => return rt.resolve_chat(chat_id, &task).map_err(aerr),
+        Err(_) => return Err("Marsmelo is already working on something. Stop it first.".into()),
+    };
     // Bar, composer, voice and instant commands all continue the one active chat.
     let chat_id = rt.resolve_chat(chat_id, &task).map_err(aerr)?;
     st.speaker.stop();
@@ -2121,6 +2172,19 @@ fn main() {
                     }
                 });
             }
+            bots::listen(&handle);
+            // Notice new apps, now and every hour: nothing is opened, only the list of installed apps is read.
+            {
+                let app = handle.clone();
+                tauri::async_runtime::spawn(async move {
+                    tokio::time::sleep(Duration::from_secs(20)).await;
+                    loop {
+                        let new = app.state::<AppState>().rt.note_installed_apps().await;
+                        let _ = app.emit("apps-known", &new);
+                        tokio::time::sleep(Duration::from_secs(3600)).await;
+                    }
+                });
+            }
             watch_pill_hover(handle.clone());
             watch_esc_esc(handle.clone());
             reconcile_shortcuts(&handle, &rt.settings());
@@ -2278,6 +2342,12 @@ fn main() {
             connect_save,
             local_scan,
             local_use,
+            local_fit,
+            open_ollama_page,
+            local_pull,
+            known_apps,
+            forget_app,
+            island::open_page,
             stt_find,
             stt_test,
             request_permissions,
@@ -2383,6 +2453,11 @@ fn main() {
             watch::watch_start,
             watch::watch_stop,
             watch::watch_list,
+            bots::bots_list,
+            bots::bot_start,
+            bots::bot_stop,
+            bots::bot_answer,
+            bots::bot_clear,
             watch::watch_apps,
             updates::update_status,
             updates::update_skip,

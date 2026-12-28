@@ -90,6 +90,7 @@ function stepHtml(){
       </div>
       <p>We recommend OpenRouter. <a class="ob-link" href="https://openrouter.ai/keys" data-ob="key-link">Get a key</a> and paste it below, or try practice mode for free.</p>
       <div class="card pad cm cm-ob" id="ob-cm"></div>
+      <div class="ob-fit" id="ob-fit" hidden></div>
       <p class="ob-note" id="ob-connected" aria-live="polite">${OB.connected?'Model connected. You can continue.':'Connect, then select Save and use to finish setting up your key.'}</p></div>`;
     case 'try':{
       const practice=OB.choice==='practice'||S.settings.practice;
@@ -117,7 +118,7 @@ function render(){
   if(id==='connect'){
     const {S,cmCtx,updateFoot}=A(),root=document.getElementById('ob-cm');
     root.classList.toggle('ob-unconnected',!OB.connected);
-    MMConnect.mount(root,{...cmCtx(),saved:o=>{
+    OB.cm={...cmCtx(),saved:o=>{
       if(o&&o.settings)S.settings=o.settings;
       if(S.st&&o)S.st.has_key=!!o.has_key;
       OB.connected=true;updateFoot();
@@ -127,7 +128,14 @@ function render(){
         document.getElementById('ob-connected').textContent='Model connected. You can continue.';
         ex.querySelector('[data-ob="next"]').disabled=false;
       }
-    }});
+    }};
+    MMConnect.mount(root,OB.cm);
+    A().inv('local_fit').then(f=>{
+      const box=document.getElementById('ob-fit');if(!box||!f||f===A().ERR||f.verdict==='not_for_this')return;
+      const {esc}=A();
+      box.innerHTML=`<div><b>${esc(f.headline)}</b><small>${esc(f.name)}, ${f.disk_gb} GB. ${esc(f.speed)} on this ${esc(f.chip)}. Free, private, no key.</small></div><button class="btn sm" data-ob="local">Set it up</button>`;
+      box.hidden=false;
+    });
     (root.querySelector('#cm-key, #cm-url')||ex.querySelector('[data-ob="practice"]')).focus();
   }else{
     ex.querySelector('[data-ob="next"], [data-ob="finish"]').focus();
@@ -235,6 +243,7 @@ document.addEventListener('click',async e=>{
     case 'grant':await grant(el.dataset.k);break;
     case 'grant-all':await grantAll();break;
     case 'key-link':e.preventDefault();await A().inv('open_openrouter_keys');break;
+    case 'local':{const c=document.getElementById('ob-cm');c.classList.remove('ob-unconnected');c.classList.add('lm');document.getElementById('ob-fit').hidden=true;MMLocal.mount(c,OB.cm);break;}
     case 'practice':OB.choice='practice';OB.step++;render();break;
   }
 });

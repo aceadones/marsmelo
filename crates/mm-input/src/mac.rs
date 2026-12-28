@@ -94,6 +94,21 @@ pub fn type_text(text: &str, chars_per_sec: Option<u32>) -> Result<()> {
 #[link(name = "CoreGraphics", kind = "framework")]
 unsafe extern "C" {
     fn CGEventSourceKeyState(state: i32, key: u16) -> bool;
+    fn CGEventSourceSecondsSinceLastEventType(state: i32, kind: u32) -> f64;
+}
+
+/// The app that opens web links ("Safari"), when macOS says.
+pub fn default_browser() -> Option<String> {
+    use objc2_foundation::{NSString, NSURL};
+    let url = NSURL::URLWithString(&NSString::from_str("https://example.com"))?;
+    let app = objc2_app_kit::NSWorkspace::sharedWorkspace().URLForApplicationToOpenURL(&url)?.path()?.to_string();
+    std::path::Path::new(&app).file_stem()?.to_str().map(String::from)
+}
+
+/// Seconds since the keyboard, the mouse or the trackpad was last used by hand.
+pub fn idle_seconds() -> f64 {
+    // 1 = the hardware itself, so clicks and keys sent to one app do not count; !0 = any kind of event.
+    unsafe { CGEventSourceSecondsSinceLastEventType(1, !0) }
 }
 
 const ESC: u16 = 0x35;
@@ -250,6 +265,15 @@ pub fn open_app_quietly(name: &str) -> Result<()> {
     let out = std::process::Command::new("/usr/bin/open").args(["-g", arg]).arg(name).output()?;
     if !out.status.success() {
         return Err(anyhow!("could not open {name}: {}", String::from_utf8_lossy(&out.stderr).trim()));
+    }
+    Ok(())
+}
+
+/// Hand a link (already checked) to the default handler, without bringing it to the front.
+pub(crate) fn open_target_quietly(url: &str) -> Result<()> {
+    let out = std::process::Command::new("/usr/bin/open").args(["-g", url]).output()?;
+    if !out.status.success() {
+        return Err(anyhow!("could not open {url}"));
     }
     Ok(())
 }

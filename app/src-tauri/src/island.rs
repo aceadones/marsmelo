@@ -198,6 +198,17 @@ pub fn set_action_speed(st: State<'_, AppState>, app: AppHandle, speed: Option<S
     Ok(json!({"speed": next.as_str(), "label": next.label(), "confirm_seconds": s.confirm_seconds}))
 }
 
+/// "Type an answer" in the Island: the place where typing happens. The bar for the person's own task, the
+/// Bots page for a bot.
+#[tauri::command]
+pub fn open_page(app: AppHandle, page: String) {
+    if page == "bar" {
+        return crate::show_bar(&app);
+    }
+    crate::show_main(app.clone());
+    let _ = app.emit_to("main", "menu-nav", json!({"page": page}));
+}
+
 /// A line typed (or spoken) in the bar while a run is going. Returns what was done with it:
 /// `{kind: idle|steer|answer|queued|stop|ignored, queued}`. `idle` means nothing is running,
 /// so the caller starts a normal task instead.
@@ -211,6 +222,10 @@ pub fn follow_up(st: State<'_, AppState>, ist: State<'_, IslandState>, app: AppH
         return json!({"kind": "idle", "queued": ist.queue.lock().unwrap().len()});
     }
     let awaiting = ist.awaiting.load(Ordering::SeqCst);
+    // "in the background, check my mail": a bot starts now, and the task in progress goes on.
+    if !awaiting && crate::bots::take(&app, &text) {
+        return json!({"kind": "bot", "queued": ist.queue.lock().unwrap().len()});
+    }
     let decision = ist.queue.lock().unwrap().accept(&text, awaiting);
     let (kind, queued) = match decision {
         FollowUp::Steer(t) => {

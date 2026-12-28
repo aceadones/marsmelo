@@ -561,6 +561,8 @@ pub trait Desktop: Send + Sync {
     fn set_mode(&self, _mode: Mode) {}
     /// A new task starts: forget which app the last one worked in.
     fn begin_task(&self) {}
+    /// The task is over: other tasks may use its app again.
+    fn end_task(&self) {}
     /// On a long session (a live call, another agent) the person may move to another app between
     /// requests: work there from now on. Called before the screen is read, never in the middle of steps.
     fn follow_person(&self) {}
@@ -665,7 +667,36 @@ pub struct MacDesktop {
     /// Menus by app, None while they are being read.
     #[cfg(target_os = "macos")]
     menus: MenuLists,
+    /// Set when this is the desktop of a bot: a task that runs beside the person.
+    bot: Option<BotSeat>,
 }
+
+/// Who works on this desktop when it is not the person's own task.
+struct BotSeat {
+    id: u32,
+    inbox: std::sync::Arc<crate::agent::Inbox>,
+}
+
+/// Which task works in which app, by process id. 0 is the person's own task: it goes first.
+static AT_WORK: Mutex<Vec<(i32, u32)>> = Mutex::new(vec![]);
+
+/// Take an app for a task. False: another bot (or the person's own task) is working in it.
+fn take_app(at_work: &mut Vec<(i32, u32)>, pid: i32, who: u32) -> bool {
+    match at_work.iter().find(|(p, _)| *p == pid) {
+        Some((_, w)) if *w == who => true,
+        Some(_) if who != 0 => false,
+        _ => {
+            at_work.retain(|(p, _)| *p != pid);
+            at_work.push((pid, who));
+            true
+        }
+    }
+}
+
+/// A person who has not touched anything for this long is not in the middle of a word or a drag.
+const PERSON_QUIET: f64 = 2.0;
+/// The longest a bot waits for the person to be done in the app it needs.
+const PERSON_WAIT: Duration = Duration::from_secs(120);
 
 #[cfg(target_os = "macos")]
 type MenuLists = std::sync::Arc<Mutex<std::collections::HashMap<(i32, String), Menus>>>;
@@ -917,6 +948,38 @@ fn wait_until(limit: Duration, mut ready: impl FnMut() -> bool) -> bool {
 }
 
 impl MacDesktop {
+    /// A desktop for a bot: always Background, never the app in front unless the bot opened it itself.
+    pub(crate) fn for_bot(id: u32, inbox: std::sync::Arc<crate::agent::Inbox>) -> MacDesktop {
+        MacDesktop { bot: Some(BotSeat { id, inbox }), ..Default::default() }
+    }
+
+    fn who(&self) -> u32 {
+        self.bot.as_ref().map_or(0, |b| b.id)
+    }
+
+    /// The person comes first: while they are using this app, a bot holds its clicks and keys back.
+    fn after_the_person(&self, pid: i32) -> Result<()> {
+        let Some(bot) = &self.bot else { return Ok(()) };
+        let start = Instant::now();
+        while front_pid().is_ok_and(|f| f == pid) && mm_input::idle_seconds() < PERSON_QUIET {
+            if bot.inbox.stopped() {
+                bail!("stopped");
+            }
+            if start.elapsed() > PERSON_WAIT {
+                bail!("the person is using this app right now. Do another part first, or wait and try again");
+            }
+            std::thread::sleep(Duration::from_millis(250));
+        }
+        Ok(())
+    }
+
+    /// The app to click and type in: the target, once the person is not busy in it.
+    fn hands_pid(&self) -> Result<i32> {
+        let pid = self.target_pid()?;
+        self.after_the_person(pid)?;
+        Ok(pid)
+    }
+
     fn background(&self) -> bool {
         self.mode.load(Ordering::Relaxed) == 0
     }
@@ -925,7 +988,15 @@ impl MacDesktop {
     /// itself), or the one the task opened. Waits a moment for an app that is still starting.
     fn target_pid(&self) -> Result<i32> {
         loop {
-            if let Some(pid) = self.target.lock().unwrap().current(Instant::now(), &Running)? {
+            // A bot has no app until it opens one: the app in front belongs to the person.
+            let pid = match self.bot {
+                Some(_) => self.target.lock().unwrap().chosen(Instant::now(), &Running)?,
+                None => self.target.lock().unwrap().current(Instant::now(), &Running)?,
+            };
+            if let Some(pid) = pid {
+                if !take_app(&mut AT_WORK.lock().unwrap(), pid, self.who()) {
+                    bail!("another task is working in that app right now. Do another part first, or wait and try again");
+                }
                 return Ok(pid);
             }
             std::thread::sleep(Duration::from_millis(100));
@@ -996,8 +1067,10 @@ impl Desktop for MacDesktop {
                 return Ok(empty_desktop_view());
             }
         };
-        if target != own_pid() {
+        if target != own_pid() && self.bot.is_none() {
             remember_other_app(target);
+            // Bots keep out of the app the person's own task is in.
+            take_app(&mut AT_WORK.lock().unwrap(), target, 0);
         }
         let mut snap = mm_ax::snapshot(Some(target), &Default::default())?;
         if !snap.page && snap.window.is_some() && *self.pageless.lock().unwrap() != Some((target, snap.window.clone())) && (snap.web_app || is_browser(target)) {
@@ -1081,7 +1154,7 @@ impl Desktop for MacDesktop {
         if !self.background() {
             return self.with_el(id, |_, el| mm_ax::press(el));
         }
-        let pid = self.target_pid()?;
+        let pid = self.hands_pid()?;
         self.with_el_in(id, |window, node, el| {
             let click = Self::click_point(window, el, node).map(|(x, y)| move || mm_input::click_to_pid(pid, x, y, Button::Left, 1));
             background::dispatch(|| mm_ax::press(el), click).map(|_| true)
@@ -1089,6 +1162,9 @@ impl Desktop for MacDesktop {
     }
 
     fn set_text(&self, id: u32, text: &str) -> Result<bool> {
+        if self.bot.is_some() {
+            self.hands_pid()?;
+        }
         self.with_el(id, |_, el| {
             if !mm_ax::set_value(el, text)? {
                 return Ok(false);
@@ -1099,7 +1175,7 @@ impl Desktop for MacDesktop {
     }
 
     fn replace_text(&self, id: u32, text: &str) -> Result<()> {
-        let pid = self.background().then(|| self.target_pid()).transpose()?;
+        let pid = self.background().then(|| self.hands_pid()).transpose()?;
         let el = self.with_el(id, |_, el| Ok(el.clone()))?;
         let app = pid.or_else(|| self.last.lock().unwrap().as_ref().map(|(s, _)| s.pid)).unwrap_or_default();
         background::replace_text(&AxField(el, app), &Keys(pid), text).map(|_| ())
@@ -1110,6 +1186,8 @@ impl Desktop for MacDesktop {
     }
 
     fn set_mode(&self, mode: Mode) {
+        // A bot never takes the screen.
+        let mode = if self.bot.is_some() { Mode::Background } else { mode };
         self.mode.store(if mode == Mode::Background { 0 } else { 1 }, Ordering::Relaxed);
         if mode == Mode::Visual {
             self.target.lock().unwrap().clear();
@@ -1118,6 +1196,12 @@ impl Desktop for MacDesktop {
 
     fn begin_task(&self) {
         self.target.lock().unwrap().begin(Instant::now());
+        self.end_task();
+    }
+
+    fn end_task(&self) {
+        let who = self.who();
+        AT_WORK.lock().unwrap().retain(|(_, w)| *w != who);
     }
 
     fn follow_person(&self) {
@@ -1154,14 +1238,14 @@ impl Desktop for MacDesktop {
 
     fn click(&self, x: f64, y: f64, button: Button, count: u32) -> Result<()> {
         if self.background() {
-            return mm_input::click_to_pid(self.target_pid()?, x, y, button, count);
+            return mm_input::click_to_pid(self.hands_pid()?, x, y, button, count);
         }
         mm_input::click(x, y, button, count)
     }
 
     fn type_text(&self, text: &str) -> Result<()> {
         if self.background() {
-            let pid = self.target_pid()?;
+            let pid = self.hands_pid()?;
             return match mm_ax::focused_element(pid) {
                 Some(el) => background::insert_text(&AxField(el, pid), &Keys(Some(pid)), text).map(|_| ()),
                 None => mm_input::type_text_to_pid(pid, text),
@@ -1174,7 +1258,7 @@ impl Desktop for MacDesktop {
     fn key(&self, combo: &str) -> Result<()> {
         if self.background() {
             background::check_shortcut(combo)?;
-            return mm_input::key_combo_to_pid(self.target_pid()?, combo);
+            return mm_input::key_combo_to_pid(self.hands_pid()?, combo);
         }
         bring_target_front();
         mm_input::key_combo(combo)
@@ -1182,7 +1266,7 @@ impl Desktop for MacDesktop {
 
     fn scroll(&self, dx: i32, dy: i32) -> Result<()> {
         if self.background() {
-            let pid = self.target_pid()?;
+            let pid = self.hands_pid()?;
             let frame = self
                 .last
                 .lock()
@@ -1207,6 +1291,9 @@ impl Desktop for MacDesktop {
                 }
                 std::thread::sleep(std::time::Duration::from_millis(250));
             }
+            if self.bot.is_some() {
+                bail!("{name} did not open. Check the name, or do it another way");
+            }
             self.target.lock().unwrap().clear();
             mm_input::open_app(name)?;
             std::thread::sleep(std::time::Duration::from_millis(700));
@@ -1227,6 +1314,17 @@ impl Desktop for MacDesktop {
 
     fn open_url(&self, url: &str) -> Result<()> {
         crate::rules::open_url_scheme_ok(url).map_err(|e| anyhow!(e))?;
+        if self.bot.is_some() {
+            let browser = mm_input::default_browser().ok_or_else(|| anyhow!("open the browser first with open_app, then type the address"))?;
+            // Not into the window the person is reading.
+            if let Some(pid) = find_pid(&browser) {
+                self.after_the_person(pid)?;
+            }
+            mm_input::open_url_quietly(url)?;
+            self.target.lock().unwrap().opening(&browser, Instant::now());
+            std::thread::sleep(std::time::Duration::from_millis(900));
+            return Ok(());
+        }
         mm_input::open_url(url)?;
         // The default browser takes it: follow whichever app is in front next.
         self.target.lock().unwrap().clear();
@@ -1239,6 +1337,12 @@ impl Desktop for MacDesktop {
     }
 
     fn system(&self, op: &str, arg: &str) -> Result<()> {
+        // A bot opens things behind the window in front.
+        match op {
+            "open_app" if self.bot.is_some() => return self.open_app(arg),
+            "open_url" if self.bot.is_some() => return self.open_url(arg),
+            _ => {}
+        }
         crate::instant::mac_system(op, arg)?;
         // What was opened is what the next steps are about.
         match op {
