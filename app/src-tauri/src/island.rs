@@ -1,79 +1,71 @@
-//! The Island: a small always-on-top glass capsule under the menu bar that shows what
-//! Marsmelo is doing (orb, state word, task title, Stop, the countdown with Cancel / Now).
+//! The Island: a capsule of glass under the menu bar that shows what MarsMelo is doing, and opens into
+//! a card for answers and questions.
 //!
-//! Everything that decides things (speed dial, title, follow-up routing, where the capsule
-//! may sit) is pure and lives in `mm_core::island`; this file wires it to the window, the
-//! run and the settings. The page (island.html / island.js) listens to the same "mm", "call"
-//! and "settings" events as every other window and only calls back for: resize, save the
-//! dragged position, reset it, hide itself.
+//! Everything that decides things (speed dial, title, follow-up routing, where the capsule may sit) is
+//! pure and lives in `mm_core::island`; this file wires it to the window, the run and the settings. The
+//! page (island.html / island.js) says how big the capsule is; `glass.rs` moves the glass there.
 //!
-//! The window never takes focus: it is only ever `show()`n, never `set_focus()`ed.
+//! The window is a fixed, see-through stage. It lets the mouse through everywhere except over the capsule,
+//! and it never takes focus: it is only ever `show()`n, never `set_focus()`ed.
 
-use super::{AppState, R, aerr, monitor_rects, pointer_monitor, spawn_run};
+use super::{AppState, R, aerr, glass, monitor_rects, pointer_monitor, spawn_run};
 use mm_core::events::{Control, Event, RunStatus};
 use mm_core::island::{self, FollowUp, FollowUpQueue, Speed};
 use serde_json::{Value, json};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager, State};
 
-const KEY: &str = "island_pos";
-/// Starting size of the window (points): a capsule plus its padding. The page resizes it.
-pub const SIZE: (f64, f64) = (420.0 + 2.0 * island::ISLAND_PAD, island::ISLAND_CARD_H + 2.0 * island::ISLAND_PAD);
+/// The remembered centre of the capsule's stage.
+const KEY: &str = "island_centre";
 
 #[derive(Default)]
 pub struct IslandState {
     queue: Mutex<FollowUpQueue>,
     /// Marsmelo asked a question and waits for the answer.
     awaiting: AtomicBool,
-    /// Where the window's left edge was last put by code (a move that differs was the person dragging).
-    placed_x: Mutex<Option<f64>>,
+    /// The capsule inside the window, as the page last put it.
+    shape: Mutex<Option<glass::Shape>>,
+    /// Counts showings, so a late "hide" cannot put away a capsule that is back.
+    showing: AtomicU64,
+    /// The pointer is being watched.
+    watching: AtomicBool,
 }
 
 fn legacy(app: &AppHandle) -> bool {
     app.state::<AppState>().rt.settings().legacy_pills
 }
 
-fn window_size(w: &tauri::WebviewWindow) -> (f64, f64) {
-    let sf = w.scale_factor().unwrap_or(1.0);
-    w.outer_size().map(|s| s.to_logical::<f64>(sf)).map(|s| (s.width, s.height)).unwrap_or(SIZE)
-}
-
-fn window_x(w: &tauri::WebviewWindow) -> Option<f64> {
-    crate::logical_pos(w).map(|p| p.0)
-}
-
-fn saved_x(app: &AppHandle) -> Option<f64> {
+fn saved_centre(app: &AppHandle) -> Option<f64> {
     let v = app.state::<AppState>().rt.store.get_setting(KEY).ok()??;
     island::parse_island_pos(&v)
 }
 
-/// The monitor the capsule belongs on: the one under its centre, else the one with the pointer.
-fn monitor_for(app: &AppHandle, centre_x: f64) -> island::Rect {
+/// The monitor that holds `cx`, else the one with the pointer.
+fn monitor_for(app: &AppHandle, cx: Option<f64>) -> island::Rect {
     let mons = monitor_rects(app);
     let primary = mons.first().copied().unwrap_or((0.0, 0.0, 1512.0, 982.0));
-    mons.iter().find(|r| centre_x >= r.0 && centre_x < r.0 + r.2).copied().unwrap_or_else(|| pointer_monitor(app, &mons, primary))
+    cx.and_then(|cx| mons.iter().find(|r| cx >= r.0 && cx < r.0 + r.2).copied()).unwrap_or_else(|| pointer_monitor(app, &mons, primary))
 }
 
-/// Put the window at its spot: the remembered x (clamped on a monitor) or top-centre.
-fn place(app: &AppHandle, use_saved: bool) {
+/// Where the menu bar of that monitor ends.
+fn menu_bottom(app: &AppHandle, m: island::Rect) -> f64 {
+    app.available_monitors()
+        .unwrap_or_default()
+        .iter()
+        .find(|x| (x.position().to_logical::<f64>(x.scale_factor()).x - m.0).abs() < 1.0)
+        .map_or(m.1, |x| x.work_area().position.to_logical::<f64>(x.scale_factor()).y)
+}
+
+/// Put the stage at the remembered spot, or top centre.
+fn place(app: &AppHandle, centre: Option<f64>) {
     let Some(w) = app.get_webview_window("island") else { return };
-    let win = window_size(&w);
-    let mons = monitor_rects(app);
-    let primary = mons.first().copied().unwrap_or((0.0, 0.0, 1512.0, 982.0));
-    let (x, mon) = match use_saved.then(|| saved_x(app)).flatten() {
-        Some(x) => {
-            let mon = monitor_for(app, x + win.0 / 2.0);
-            (island::clamp_island_x(x, win.0, mon), mon)
-        }
-        None => {
-            let mon = pointer_monitor(app, &mons, primary);
-            (island::default_island_x(mon, win.0), mon)
-        }
-    };
-    let _ = w.set_position(tauri::LogicalPosition::new(x, island::island_y(mon)));
-    *app.state::<IslandState>().placed_x.lock().unwrap() = Some(x);
+    let mon = monitor_for(app, centre);
+    let cx = island::clamp_centre(centre.unwrap_or(mon.0 + mon.2 / 2.0), mon);
+    let _ = w.set_position(tauri::LogicalPosition::new(cx - island::STAGE.0 / 2.0, island::island_y(mon, menu_bottom(app, mon))));
+    let (min, max) = island::room(cx, mon);
+    let _ = app.emit_to("island", "island", json!({"type": "room", "min": min, "max": max}));
 }
 
 /// Show the capsule (never focuses). Does nothing while the old pills are switched on.
@@ -82,10 +74,15 @@ pub fn show(app: &AppHandle) {
         return;
     }
     let Some(w) = app.get_webview_window("island") else { return };
+    app.state::<IslandState>().showing.fetch_add(1, Ordering::SeqCst);
     if !w.is_visible().unwrap_or(false) {
-        place(app, true);
+        place(app, saved_centre(app));
+        glass::fade(app, "island", 0.0, 0);
+        let _ = w.set_ignore_cursor_events(true);
+        let _ = w.show();
     }
-    let _ = w.show();
+    glass::fade(app, "island", 1.0, 160);
+    watch_pointer(app);
 }
 
 fn busy(app: &AppHandle) -> bool {
@@ -93,50 +90,98 @@ fn busy(app: &AppHandle) -> bool {
     st.rt.is_running() || st.call.active()
 }
 
-/// The page is done fading out: put the window away (unless something started meanwhile).
+/// The page has nothing to show: fade out and put the window away (unless something started meanwhile).
 #[tauri::command]
 pub fn island_hide(app: AppHandle) {
     if busy(&app) {
         return;
     }
-    if let Some(w) = app.get_webview_window("island") {
-        let _ = w.hide();
-    }
+    let at = app.state::<IslandState>().showing.load(Ordering::SeqCst);
+    glass::fade(&app, "island", 0.0, 200);
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(230)).await;
+        if app.state::<IslandState>().showing.load(Ordering::SeqCst) == at
+            && let Some(w) = app.get_webview_window("island")
+        {
+            let _ = w.hide();
+        }
+    });
 }
 
-/// The page's size changed: keep the window the size of its content, growing around the centre.
+/// The page put the capsule here: move the glass with it, in the same time.
 #[tauri::command]
-pub fn island_resize(app: AppHandle, width: f64, height: f64) {
-    let Some(w) = app.get_webview_window("island") else { return };
-    let (ow, _) = window_size(&w);
-    let (width, height) = (crate::guard::finite(width, 320.0), crate::guard::finite(height, 120.0));
-    let (nw, nh) = (width.clamp(160.0, 900.0), height.clamp(island::ISLAND_CARD_H + 2.0 * island::ISLAND_PAD, 400.0));
-    let Some(x) = window_x(&w) else { return };
-    let mon = monitor_for(&app, x + ow / 2.0);
-    let nx = island::resize_island_x(x, ow, nw, mon);
-    let _ = w.set_size(tauri::LogicalSize::new(nw, nh));
-    let _ = w.set_position(tauri::LogicalPosition::new(nx, island::island_y(mon)));
-    *app.state::<IslandState>().placed_x.lock().unwrap() = Some(nx);
+pub fn island_shape(app: AppHandle, x: f64, y: f64, w: f64, h: f64, ms: u32) {
+    let fit = |v: f64, max: f64| crate::guard::finite(v, 0.0).clamp(0.0, max);
+    let to = glass::Shape { x: fit(x, island::STAGE.0), y: fit(y, island::STAGE.1), w: fit(w, island::STAGE.0), h: fit(h, island::STAGE.1) };
+    *app.state::<IslandState>().shape.lock().unwrap() = Some(to);
+    glass::shape(&app, "island", to, ms.min(1000));
 }
 
-/// After a drag: keep it along the top, snap into a corner when dropped near one, remember the x.
+fn over(app: &AppHandle) -> bool {
+    let Some(s) = *app.state::<IslandState>().shape.lock().unwrap() else { return false };
+    let (Some(w), Some(p)) = (app.get_webview_window("island"), crate::draw::pointer(app)) else { return false };
+    let Some((wx, wy)) = crate::logical_pos(&w) else { return false };
+    let (x, y) = (p.0 - wx, p.1 - wy);
+    x >= s.x - 3.0 && x <= s.x + s.w + 3.0 && y >= s.y - 3.0 && y <= s.y + s.h + 3.0
+}
+
+/// While the capsule is on screen, look where the pointer is 30 times a second: the window takes the mouse
+/// only over the capsule, and the page is told about hovering (it gets no hover events itself while another
+/// app is in front).
+fn watch_pointer(app: &AppHandle) {
+    if app.state::<IslandState>().watching.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let (mut on, mut left_at) = (false, None::<Instant>);
+        loop {
+            std::thread::sleep(Duration::from_millis(33));
+            let visible = app.get_webview_window("island").is_some_and(|w| w.is_visible().unwrap_or(false));
+            let now = visible && over(&app);
+            if now != on {
+                // Leaving counts after a moment, so brushing the edge does not make it flap.
+                if !now && visible && left_at.get_or_insert_with(Instant::now).elapsed() < Duration::from_millis(260) {
+                    continue;
+                }
+                on = now;
+                if let Some(w) = app.get_webview_window("island") {
+                    let _ = w.set_ignore_cursor_events(!on);
+                }
+                let _ = app.emit_to("island", "island", json!({"type": "hover", "on": on}));
+            }
+            left_at = None;
+            if !visible {
+                app.state::<IslandState>().watching.store(false, Ordering::SeqCst);
+                return;
+            }
+        }
+    });
+}
+
+/// After a drag: back up to the top edge, against a side when dropped near one, and remembered.
 #[tauri::command]
 pub fn island_saved(app: AppHandle) {
     let Some(w) = app.get_webview_window("island") else { return };
-    let win = window_size(&w);
-    let Some(x) = window_x(&w) else { return };
-    let mon = monitor_for(&app, x + win.0 / 2.0);
-    let nx = island::snap_island_x(x, win.0, mon);
-    let _ = w.set_position(tauri::LogicalPosition::new(nx, island::island_y(mon)));
-    *app.state::<IslandState>().placed_x.lock().unwrap() = Some(nx);
-    let _ = app.state::<AppState>().rt.store.set_setting(KEY, &format!("{nx:.0}"));
+    let (Some((x, _)), Some(s)) = (crate::logical_pos(&w), *app.state::<IslandState>().shape.lock().unwrap()) else { return };
+    let cx = x + s.x + s.w / 2.0;
+    let to = island::drop_centre(cx, s.w, monitor_for(&app, Some(cx)));
+    place(&app, Some(to));
+    let _ = app.state::<AppState>().rt.store.set_setting(KEY, &format!("{to:.0}"));
 }
 
-/// Double-click on the grip: forget the spot and go back to top-centre.
+/// Double-click on the logo: forget the spot and go back to top centre.
 #[tauri::command]
 pub fn island_reset(app: AppHandle) {
     let _ = app.state::<AppState>().rt.store.set_setting(KEY, "");
-    place(&app, false);
+    place(&app, None);
+}
+
+/// Copy an answer from the card.
+#[tauri::command]
+pub fn copy_text(text: String) -> R<()> {
+    let text: String = text.chars().take(20_000).collect();
+    mm_sys::clipboard::copy(&text).map_err(|e| e.to_string())
 }
 
 /// Cycle or set the speed dial (the chip on the Island, the bar, commands).
@@ -196,10 +241,13 @@ pub fn follow_up(st: State<'_, AppState>, ist: State<'_, IslandState>, app: AppH
 pub fn on_event(app: &AppHandle, e: &Event) {
     let Some(ist) = app.try_state::<IslandState>() else { return };
     match e {
-        Event::RunStarted { .. } | Event::Confirm { .. } => {
+        Event::RunStarted { task, .. } => {
             ist.awaiting.store(false, Ordering::SeqCst);
+            let _ = app.emit_to("island", "island", json!({"type": "question", "on": mm_core::speech::is_question(task)}));
             show(app);
         }
+        // Answers and failures are read here, so the capsule must be up for them.
+        Event::Confirm { .. } | Event::Say { .. } => show(app),
         Event::AskUser { .. } => {
             ist.awaiting.store(true, Ordering::SeqCst);
             show(app);
@@ -211,6 +259,7 @@ pub fn on_event(app: &AppHandle, e: &Event) {
             let _ = app.emit("settings", &s);
         }
         Event::Finished { status, .. } => {
+            show(app);
             ist.awaiting.store(false, Ordering::SeqCst);
             if *status == RunStatus::Stopped {
                 ist.queue.lock().unwrap().clear();

@@ -7,18 +7,36 @@
 <link rel="stylesheet" href="island.css">
 </head>
 <body>
-<div class="cap" id="cap" data-s="idle" role="status" aria-live="polite">
-  <span class="grip" id="grip" data-tauri-drag-region title="Drag to move along the top. Double-click to put it back."><i></i><i></i><i></i><i></i><i></i><i></i></span>
-  <span class="orb-wrap" data-tauri-drag-region>
-    <svg class="ring" viewBox="0 0 40 40" aria-hidden="true"><circle class="bg" cx="20" cy="20" r="19"/><circle class="fg" cx="20" cy="20" r="19"/></svg>
-    <span class="orb" id="orb"></span>
-    <svg class="tick" viewBox="0 0 40 40" aria-hidden="true"><circle cx="20" cy="20" r="15"/><path d="M13.5 20.5l4.8 4.8 8.4-9.6"/></svg>
-  </span>
-  <span class="txt" id="txt" data-tauri-drag-region><span class="w" id="word">Working</span><span class="t" id="title"></span></span>
-  <span class="q" id="q" hidden title="Requests waiting for their turn"></span>
-  <button class="chip" id="chip" title="Speed: how deliberately Marsmelo acts. Click to change." hidden>Balanced</button>
-  <span class="btns" id="btns" hidden><button class="b" id="cancel">Cancel</button><button class="b go" id="now">Now</button></span>
-  <button class="b" id="stop" title="Stop (or press Esc twice in the bar)" hidden><svg viewBox="0 0 12 12"><rect x="1.5" y="1.5" width="9" height="9" rx="2"/></svg>Stop</button>
+<div class="cap" id="cap" data-s="idle">
+  <div class="in" id="in">
+    <div class="row" id="row" data-tauri-drag-region>
+      <img class="logo" id="logo" src="logo.png" alt="" data-tauri-drag-region title="Drag to move along the top. Double-click to put it back.">
+      <span class="txt" id="txt" role="status" aria-live="polite" data-tauri-drag-region><span class="w" id="word"></span><span class="t" id="sub"></span></span>
+      <span class="glyph" id="glyph" data-tauri-drag-region aria-hidden="true">
+        <svg class="g spin" viewBox="0 0 20 20"><circle cx="10" cy="10" r="7.25"/></svg>
+        <svg class="g ring" viewBox="0 0 20 20"><circle class="bg" cx="10" cy="10" r="7.25"/><circle class="fg" cx="10" cy="10" r="7.25" pathLength="100"/></svg>
+        <svg class="g tick" viewBox="0 0 20 20"><path d="M4.8 10.6l3.4 3.4 7-7.6" pathLength="100"/></svg>
+        <svg class="g bang" viewBox="0 0 20 20"><path d="M10 5.2v5.6M10 14.4v.2"/></svg>
+        <svg class="g rest" viewBox="0 0 20 20"><path d="M7.4 6v8M12.6 6v8"/></svg>
+        <span class="g bars"><i></i><i></i><i></i><i></i></span>
+      </span>
+      <span class="q" id="q" hidden title="Requests waiting for their turn"></span>
+      <span class="acts" id="acts">
+        <button class="chip" id="chip" title="How carefully MarsMelo works. Click to change.">Balanced</button>
+        <button class="b wide" id="cancel">Cancel</button>
+        <button class="b wide go" id="now">Now</button>
+        <button class="b" id="copy" title="Copy the answer"><svg viewBox="0 0 20 20"><rect x="7" y="7" width="8.5" height="8.5" rx="2.2"/><path d="M12.7 4.5H6.8a2.3 2.3 0 0 0-2.3 2.3v5.9"/></svg></button>
+        <button class="b" id="mute" title="Mute the microphone"><svg viewBox="0 0 20 20"><rect x="7.6" y="3.2" width="4.8" height="8.4" rx="2.4"/><path d="M4.9 9.6a5.1 5.1 0 0 0 10.2 0M10 14.7v2.3"/><path class="off" d="M4 3.6l12 12.8"/></svg></button>
+        <button class="b" id="call" title="Start a call"><svg viewBox="0 0 20 20"><path d="M6.3 3.7l1.5 3-1.4 1.5a9.6 9.6 0 0 0 5.4 5.4l1.5-1.4 3 1.5c.3 1.7-.8 2.9-2.3 2.9C8.3 16.6 3.4 11.7 3.4 6c0-1.5 1.2-2.6 2.9-2.3z"/></svg></button>
+        <button class="b" id="stop" title="Stop"><svg viewBox="0 0 20 20"><rect class="fill" x="5.6" y="5.6" width="8.8" height="8.8" rx="2.2"/></svg></button>
+        <button class="b" id="close" title="Close"><svg viewBox="0 0 20 20"><path d="M5.8 5.8l8.4 8.4M14.2 5.8l-8.4 8.4"/></svg></button>
+      </span>
+    </div>
+    <div class="card" id="card" hidden>
+      <div class="body" id="body"></div>
+      <div class="opts" id="opts"></div>
+    </div>
+  </div>
 </div>
 <script src="platform.js"></script>
 <script src="dev-mock.js"></script>

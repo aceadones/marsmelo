@@ -1,129 +1,140 @@
-/* The Island page. It only draws: the Rust side decides when the window is shown and where it sits.
+/* The Island page: what MarsMelo is doing, and its answers. The app decides when the window is on screen;
+   this page decides what the capsule says and how big it is.
    Listens to "mm" (run events), "call", "pill-listen", "island" and "settings". */
 (()=>{
 const {invoke}=window.__TAURI__.core,{listen}=window.__TAURI__.event;
-const $=s=>document.querySelector(s);
-const cap=$('#cap'),word=$('#word'),title=$('#title'),txt=$('#txt'),chip=$('#chip'),btns=$('#btns'),stop=$('#stop'),q=$('#q'),now=$('#now'),cancel=$('#cancel');
-const KEEP=/[?&]keep/.test(location.search);/* dev preview: hold Done/notice on screen for a screenshot */
+const $=s=>document.querySelector(s),root=document.documentElement;
+const cap=$('#cap'),inner=$('#in'),word=$('#word'),sub=$('#sub'),txt=$('#txt'),q=$('#q'),card=$('#card'),body=$('#body'),opts=$('#opts');
+const B=Object.fromEntries(['chip','cancel','now','copy','mute','call','stop','close'].map(k=>[k,$('#'+k)]));
+const KEEP=/[?&]keep/.test(location.search);/* preview: nothing disappears by itself */
 const reduce=matchMedia('(prefers-reduced-motion: reduce)').matches;
-const SPEEDS={deliberate:'Deliberate',balanced:'Balanced',fast:'Fast'};
+const MS=reduce?0:360,TOP=24,H=44;
+const SPEEDS={deliberate:'Careful',balanced:'Balanced',fast:'Fast'};
+const later=ms=>KEEP?1e8:ms;
 
-const S={run:false,brain:'',task:'',title:'',working:false,progress:null,paused:false,ask:'',confirm:null,left:0,fin:null,
-  call:{active:false,status:'Listening',muted:false,queued:0},ptt:false,watches:[],watchFire:null,speed:'balanced',notice:null,queued:0,thinkAt:0};
-let watchT=0,finT=0,noticeT=0,cdT=0,hideT=0,shown=false,shownKey='',lvl=0,lvlRaf=0;
+const S={run:false,live:false,instant:false,task:'',label:'',working:false,progress:null,paused:false,ask:null,confirm:null,left:0,fin:null,answer:null,question:false,
+  call:{active:false,status:'Listening',muted:false,queued:0},ptt:false,watches:[],fired:null,speed:'balanced',notice:false,queued:0,hover:false};
 
-/* Same rule as the Rust fallback: the first three words of the request. */
-function fallback(task){
-  let t=String(task||'').trim().split(/\s+/).slice(0,3).join(' ').replace(/[,.:;!?]+$/,'');
-  return t.length>34?t.slice(0,33).trimEnd()+'…':t;
-}
 const clip=(t,n)=>{t=String(t||'').replace(/\s+/g,' ').trim();return t.length>n?t.slice(0,n-1).trimEnd()+'…':t;};
-const taskTitle=()=>S.title||fallback(S.task);
+/* Models write Markdown; the card shows plain text. */
+const plain=t=>String(t||'').replace(/\r/g,'').replace(/^\s*#{1,6}\s+/gm,'').replace(/^(\s*)[-*]\s+/gm,'$1• ').replace(/\*\*(.+?)\*\*/g,'$1').replace(/`([^`\n]+)`/g,'$1').replace(/\n{3,}/g,'\n\n').trim();
 
-/* What the capsule shows right now: one state, one word, one title. */
+/* What to show right now: a state, a line, a small note, which buttons, and maybe a card. */
 function derive(){
-  const c=S.confirm;
-  if(S.notice)return {s:'notice',w:'Ignored an instruction on screen',t:'Read it as content only',stop:false,chip:false};
-  if(c){
-    if(c.needs_click)return {s:'confirm',hold:true,w:'Waiting for you',t:`${c.action||'Going ahead'}?`,btns:true,ok:'OK'};
-    return {s:'confirm',w:S.left>0?`${c.action||'Going ahead'} in ${S.left}`:(c.action||'Going ahead'),t:taskTitle(),btns:true,ok:'Now'};
-  }
-  if(S.ask)return {s:'ask',w:'Waiting for you',t:clip(S.ask,60),stop:true,chip:true};
-  if(S.paused)return {s:'paused',w:'Paused',t:taskTitle(),stop:true,chip:true};
+  const c=S.confirm,on=S.call.active,busy=S.run||on;
+  /* Stop while a task runs. On a call: mute and hang up. Off a call: the call button shows on hover. */
+  const act=(...x)=>[...x,...(on?['mute','call']:S.hover?['call']:[]),...(S.run?['stop']:[])];
+  if(S.notice)return {s:'notice',w:'Ignored an instruction on screen',a:[]};
+  if(c)return c.needs_click?{s:'confirm',hold:true,w:`${c.action||'Go ahead'}?`,a:['cancel','now'],ok:'OK'}
+    :{s:'confirm',w:S.left>0?`${c.action||'Going ahead'} in ${S.left}`:(c.action||'Going ahead'),a:['cancel','now'],ok:'Now'};
+  if(S.ask)return {s:'ask',w:'Quick question',card:S.ask.q,options:S.ask.o,a:act()};
+  if(S.answer)return {s:'answer',w:S.answer.title||'Answer',card:S.answer.text,a:['copy',...(busy?act():[]),'close']};
+  if(S.paused)return {s:'paused',w:'Paused while you use the mouse',a:act()};
   if(S.run){
-    const instant=/^instant/i.test(S.brain);
-    const w=S.working||instant?'Working':'Thinking';
-    const pr=S.progress,t=taskTitle();
-    return {s:w==='Working'?'working':'thinking',w,t:pr?`${t} · Step ${pr[0]} of ${pr[1]}`:t,stop:true,chip:true};
+    const speed=S.hover&&!S.instant?['chip']:[],p=S.progress;
+    if(S.working||S.instant)return {s:'working',w:clip(S.label||S.task,44),t:p&&p[1]>1?`${p[0]} of ${p[1]}`:'',a:act(...speed)};
+    return {s:'thinking',w:'Thinking',a:act(...speed)};
   }
   if(S.fin){
-    const f=S.fin,bad=f.status==='failed'||f.status==='gave_up';
-    if(f.status==='stopped')return {s:'paused',w:'Stopped',t:taskTitle()};
-    if(bad)return {s:'error',w:'Could not finish',t:clip(f.summary,60)};
-    return {s:'done',w:'Done',t:taskTitle()};
+    const f=S.fin;
+    if(f.status==='stopped')return {s:'paused',w:'Stopped',a:act()};
+    if(f.status==='failed'||f.status==='gave_up')return {s:'error',w:'Could not finish',card:f.summary||'',a:[...(on?act():[]),'close']};
+    return {s:'done',w:'Done',a:act()};
   }
-  if(S.watchFire){const f=S.watchFire;return {s:'done',w:'Heads up',t:`${f.app}: ${clip(f.line,46)}`};}
-  if(S.call.active){
-    const st=S.call.status;
-    /* Stop here ends the call (the Rust side hangs up when no task is running, and always on Live). */
-    if(S.call.muted||st==='Muted')return {s:'paused',w:'Muted',t:'On a call',stop:true,call:true};
-    if(st==='Speaking')return {s:'working',w:'Speaking',t:'On a call',stop:true,call:true};
-    return {s:'listening',w:'Listening',t:st==='Hearing you'?'Hearing you':'On a call',stop:true,call:true};
+  if(S.fired)return {s:'done',w:`${S.fired.app}: ${clip(S.fired.line,60)}`,a:act()};
+  if(on){
+    if(S.call.muted||S.call.status==='Muted')return {s:'paused',w:'Muted',a:act()};
+    return {s:'listening',w:S.call.status==='Speaking'?'Speaking':'Listening',a:act()};
   }
-  if(S.ptt)return {s:'listening',w:'Listening',t:''};
-  /* Watch mode: a quiet reminder that Marsmelo is keeping an eye on something. */
-  if(S.watches.length){const w=S.watches[0],n=S.watches.length;return {s:'watching',w:n>1?`Watching ${n}`:'Watching',t:`${w.app}: ${clip(w.rule,40)}${n>1?` +${n-1}`:''}`};}
+  if(S.ptt)return {s:'listening',w:'Listening',a:[]};
+  if(S.watches.length){const w=S.watches[0],n=S.watches.length;return {s:'watching',w:n>1?`Watching ${n} things`:`Watching ${w.app}`,t:n>1?'':clip(w.rule,30),a:act()};}
   return null;
 }
 
-let last='';
+/* ---- size: the page moves its box, the app moves the glass, with the same time and curve ---- */
+let room={min:0,max:innerWidth},box=null,shrinkT=0;
+function place(w,h,ms){
+  const x=Math.round(Math.max(room.min,Math.min((innerWidth-w)/2,room.max-w)));
+  if(box&&box.x===x&&box.w===w&&box.h===h)return;
+  box={x,w,h};
+  cap.classList.toggle('now',!ms);
+  cap.style.setProperty('--ms',ms+'ms');
+  cap.style.width=w+'px';cap.style.height=h+'px';cap.style.transform=`translate(${x}px,${TOP}px)`;
+  invoke('island_shape',{x,y:TOP,w,h,ms}).catch(()=>{});
+}
+function fit(){
+  if(!shown)return;
+  clearTimeout(shrinkT);
+  const w=Math.ceil(inner.offsetWidth),h=Math.ceil(inner.offsetHeight);
+  /* Words change several times a second while it works: grow at once, shrink only when it has settled. */
+  if(box&&w<box.w&&h===box.h&&S.run){place(box.w,h,MS);shrinkT=setTimeout(()=>place(Math.ceil(inner.offsetWidth),Math.ceil(inner.offsetHeight),MS),700);return;}
+  place(w,h,MS);
+}
+
+let shown=false,hideT=0,last='',lastCard='';
 function paint(){
   const d=derive();
   if(!d){hideSoon();return;}
   clearTimeout(hideT);hideT=0;
-  const key=d.s+'|'+d.w+'|'+d.t;
-  if(key!==last){
-    const first=!last;last=key;
-    const apply=()=>{
-      const hold=!!d.hold;
-      if(cap.dataset.s!==d.s){cap.dataset.s=d.s;}
-      cap.classList.toggle('hold',hold);
-      word.textContent=d.w;title.textContent=d.t||'';
-      txt.classList.remove('swap');
-    };
-    if(first||reduce||!shown)apply();else{txt.classList.add('swap');setTimeout(apply,90);}
+  cap.dataset.s=d.s;cap.classList.toggle('hold',!!d.hold);
+  if(last!==d.w){last=d.w;word.textContent=d.w;if(shown&&!reduce&&d.s!=='confirm'){txt.classList.remove('in-new');void txt.offsetWidth;txt.classList.add('in-new');}}
+  sub.textContent=d.t||'';
+  for(const k in B)B[k].hidden=!d.a.includes(k);
+  if(d.ok)B.now.textContent=d.ok;
+  B.chip.textContent=SPEEDS[S.speed]||SPEEDS.balanced;
+  B.mute.classList.toggle('on',S.call.muted);B.mute.title=S.call.muted?'Unmute the microphone':'Mute the microphone';
+  B.call.classList.toggle('end',S.call.active);B.call.title=S.call.active?'End the call':'Start a call';
+  const n=Math.max(S.queued,S.call.queued||0);q.hidden=!n;q.textContent='+'+n;
+  cap.classList.toggle('has-acts',d.a.length>0);
+  const text=plain(d.card),key=text+'|'+(d.options||[]).join('|');
+  card.hidden=!text;cap.classList.toggle('card-on',!!text);
+  if(key!==lastCard){
+    lastCard=key;body.textContent=text;body.scrollTop=0;
+    opts.replaceChildren(...(d.options||[]).map(o=>{const b=document.createElement('button');b.className='o';b.textContent=o;b.onclick=()=>reply(o);return b;}));
   }
-  const q_=Math.max(S.queued,S.call.queued||0);
-  q.hidden=!q_;q.textContent='+'+q_;
-  chip.hidden=!d.chip;chip.textContent=SPEEDS[S.speed]||'Balanced';
-  stop.hidden=!d.stop;
-  btns.hidden=!d.btns;
-  cap.classList.toggle('has-b',!!(d.stop||d.btns||d.chip));
-  if(d.btns)now.textContent=d.ok||'Now';
-  appear();
+  if(!shown){
+    shown=true;box=null;place(H,H,0);
+    requestAnimationFrame(()=>requestAnimationFrame(fit));
+  }else fit();
 }
-function appear(){
-  if(shown&&!cap.classList.contains('out'))return;
-  shown=true;cap.classList.remove('out');
-  requestAnimationFrame(()=>requestAnimationFrame(()=>cap.classList.add('in')));
-}
-/* Nothing to show: fade out, then ask the window to hide itself. */
 function hideSoon(){
   if(!shown||hideT)return;
   hideT=setTimeout(()=>{
     hideT=0;if(derive())return;
-    cap.classList.remove('in');cap.classList.add('out');shown=false;last='';
-    setTimeout(()=>{if(!derive())invoke('island_hide').catch(()=>{});},reduce?140:300);
+    shown=false;last='';lastCard='';clearTimeout(shrinkT);
+    place(H,H,reduce?0:240);
+    invoke('island_hide').catch(()=>{});
   },60);
 }
+function reply(text){invoke('follow_up',{text}).catch(()=>{});S.ask=null;paint();}
 
-/* ---- countdown ---- */
-function startCountdown(p){
-  clearInterval(cdT);
-  S.confirm={id:p.id,needs_click:!!p.needs_click,action:p.action||'Going ahead',seconds:p.seconds};
-  cap.style.setProperty('--secs',p.seconds+'s');
-  /* restart the ring animation */
-  cap.dataset.s='';void cap.offsetWidth;
-  last='';
-  if(!p.needs_click){
-    S.left=p.seconds;
-    cdT=setInterval(()=>{S.left=Math.max(0,S.left-1);paint();if(S.left<=0)clearInterval(cdT);},1000);
-  }
-  paint();
+/* ---- things that go away by themselves, but never while the pointer is on them ---- */
+const timers={};
+function fade(name,ms,clear){
+  clearTimeout(timers[name]);
+  timers[name]=setTimeout(()=>{if(S.hover){fade(name,1200,clear);return;}clear();paint();},later(ms));
+}
+/* Time to read it: about 14 characters a second, from 6 to 40 seconds. */
+function answer(text,title){
+  text=plain(text);if(!text)return;
+  S.answer={text,title};fade('answer',Math.max(6000,Math.min(40000,3000+text.length*70)),()=>{S.answer=null;});
+}
+
+let cdT=0;
+function countdown(p){
+  clearInterval(cdT);S.confirm=p;S.left=p.seconds;
+  cap.style.setProperty('--secs',p.seconds+'s');cap.dataset.s='';void cap.offsetWidth;/* restart the ring */
+  if(!p.needs_click)cdT=setInterval(()=>{S.left=Math.max(0,S.left-1);paint();if(!S.left)clearInterval(cdT);},1000);
 }
 function endCountdown(){clearInterval(cdT);S.confirm=null;}
-
-/* ---- the notice ("Ignored an instruction on screen") ---- */
-function showNotice(){
-  clearTimeout(noticeT);S.notice=true;paint();
-  noticeT=setTimeout(()=>{S.notice=null;paint();},KEEP?1e7:3000);
-}
 function finish(p){
-  S.run=false;S.working=false;S.ask='';S.paused=false;endCountdown();
-  S.fin=p;clearTimeout(finT);
-  const bad=p.status==='failed'||p.status==='gave_up';
-  finT=setTimeout(()=>{S.fin=null;paint();},KEEP?1e7:p.status==='stopped'?700:bad?2400:1200);
-  paint();
+  const f=S.question&&p.status==='done'&&p.summary?{...p,status:'answered'}:p;
+  Object.assign(S,{run:false,working:false,ask:null,paused:false,label:'',progress:null});endCountdown();
+  /* The answer is the end of it: no "Done" on top. An answer already on the card stays as it is. */
+  if(f.status==='answered'){if(!S.answer)answer(f.summary);return;}
+  S.fin=f;
+  const bad=f.status==='failed'||f.status==='gave_up';
+  fade('fin',bad?Math.min(14000,4500+String(f.summary||'').length*60):f.status==='stopped'?700:1200,()=>{S.fin=null;});
 }
 
 listen('mm',e=>{
@@ -132,71 +143,88 @@ listen('mm',e=>{
     case 'run_started':
       /* A Live call is one long "run": show it as a call, not as a task that thinks forever. */
       if(p.task==='Live voice call'){S.live=true;break;}
-      clearTimeout(finT);S.fin=null;S.run=true;S.brain=p.brain||'';S.task=p.task||'';S.title='';S.progress=null;S.working=false;S.paused=false;S.ask='';endCountdown();
+      Object.assign(S,{run:true,instant:/^instant/i.test(p.brain||''),task:p.task||'',label:'',progress:null,working:false,paused:false,ask:null,fin:null,answer:null});endCountdown();
       break;
-    case 'title':S.title=p.text||'';break;
-    case 'thinking':S.working=false;S.ask='';break;
-    case 'step':if(Array.isArray(p.progress))S.progress=p.progress;if(p.status==='running')S.working=true;else if(p.status==='ok'||p.status==='failed'){S.working=false;S.ask='';}break;
+    case 'thinking':S.working=false;S.ask=null;break;
+    case 'status':if(S.run){S.label=p.text||'';S.working=true;}break;
+    case 'step':
+      if(Array.isArray(p.progress))S.progress=p.progress;
+      if(p.status==='running'){S.working=true;S.label=p.pill||p.label||'';S.ask=null;}
+      else if(p.status==='ok'||p.status==='failed')S.ask=null;
+      break;
+    case 'say':answer(p.text);break;
     case 'paused':S.paused=true;break;
     case 'resumed':S.paused=false;break;
-    case 'ask_user':S.ask=p.question||'Question';break;
-    case 'confirm':startCountdown(p);return;
+    case 'ask_user':S.ask={q:p.question||'',o:p.options||[]};S.answer=null;break;
+    case 'confirm':countdown(p);break;
     case 'confirm_resolved':endCountdown();break;
-    case 'ignored':showNotice();return;
+    case 'ignored':S.notice=true;fade('notice',3000,()=>{S.notice=false;});break;
     case 'watch_started':S.watches=S.watches.filter(w=>w.id!==p.id).concat([{id:p.id,app:p.app,rule:p.rule}]);break;
-    case 'watch_fired':
-      S.watches=S.watches.filter(w=>w.id!==p.id);
-      S.watchFire={app:p.app,line:p.line};clearTimeout(watchT);
-      watchT=setTimeout(()=>{S.watchFire=null;paint();},KEEP?1e7:6000);
-      break;
+    case 'watch_fired':S.watches=S.watches.filter(w=>w.id!==p.id);S.fired={app:p.app,line:p.line};fade('fired',6000,()=>{S.fired=null;});break;
     case 'watch_stopped':S.watches=S.watches.filter(w=>w.id!==p.id);break;
-    case 'finished':if(S.live){S.live=false;S.run=false;break;}finish(p);return;
+    case 'finished':if(S.live){S.live=false;S.run=false;break;}finish(p);break;
     default:return;
   }
   paint();
 });
-listen('mm-error',e=>finish({status:'failed',summary:String(e.payload||'Something went wrong')}));
+listen('mm-error',e=>{finish({status:'failed',summary:String(e.payload||'Something went wrong')});paint();});
+
+const bars=[...document.querySelectorAll('.bars i')];let lvlRaf=0,lvl=0;
 listen('call',e=>{
   const p=e.payload||{};
   switch(p.type){
     case 'ui':S.call.active=!!p.active;S.call.muted=!!p.muted;break;
     case 'status':S.call.status=p.status;S.call.queued=p.queued||0;break;
-    case 'level':{
-      lvl=Math.min(1,(Number(p.rms)||0)*1.6);
-      if(!lvlRaf&&!reduce)lvlRaf=requestAnimationFrame(()=>{lvlRaf=0;
-        const on=cap.dataset.s==='listening'&&!S.call.muted;
-        cap.style.setProperty('--lvl-scale',on?(1+lvl*.42).toFixed(3):'1');});
-      return;}
+    case 'level':
+      lvl=S.call.muted?0:Math.min(1,(Number(p.rms)||0)*2);
+      if(!lvlRaf)lvlRaf=requestAnimationFrame(()=>{lvlRaf=0;bars.forEach((b,i)=>{b.style.transform=cap.dataset.s==='listening'?`scaleY(${(.24+lvl*[.55,1,.8,.45][i]*.76).toFixed(3)})`:'';});});
+      return;
     case 'ended':S.call.active=false;S.call.queued=0;break;
     default:return;
   }
   paint();
 });
 listen('pill-listen',e=>{S.ptt=!!e.payload;paint();});
-listen('island',e=>{const p=e.payload||{};if(p.type==='queued'){S.queued=p.count||0;paint();}});
-listen('settings',e=>{const s=e.payload;if(s&&s.action_speed){S.speed=s.action_speed;paint();}});
-invoke('app_state').then(s=>{if(s&&s.settings&&s.settings.action_speed){S.speed=s.settings.action_speed;paint();}}).catch(()=>{});
+listen('island',e=>{
+  const p=e.payload||{};
+  switch(p.type){
+    case 'queued':S.queued=p.count||0;break;
+    /* The app watches the pointer: a page gets no hover events while another app is in front. */
+    case 'hover':S.hover=!!p.on;break;
+    case 'question':S.question=!!p.on;return;
+    /* Where the screen's edges are, counted from this window's left. */
+    case 'room':room={min:p.min,max:p.max};break;
+    default:return;
+  }
+  paint();
+});
+function settings(s){
+  if(!s)return;
+  if(s.theme==='light'||s.theme==='dark')root.dataset.theme=s.theme;else delete root.dataset.theme;
+  if(s.action_speed)S.speed=s.action_speed;
+  paint();
+}
+listen('settings',e=>settings(e.payload));
+invoke('bar_glass').then(on=>root.classList.toggle('nv',!!on)).catch(()=>{});
+invoke('app_state').then(s=>settings(s&&s.settings)).catch(()=>{});
 invoke('watch_list').then(l=>{if(Array.isArray(l)&&l.length){S.watches=l.map(w=>({id:w.id,app:w.app,rule:w.rule}));paint();}}).catch(()=>{});
-invoke('bar_glass').then(on=>document.documentElement.classList.toggle('nv',!!on)).catch(()=>{});
 
 /* ---- buttons ---- */
-stop.onclick=()=>invoke('control',{c:{type:'stop'}}).catch(()=>{});
-cancel.onclick=()=>{if(S.confirm)invoke('control',{c:{type:'cancel',id:S.confirm.id}}).catch(()=>{});};
-now.onclick=()=>{if(S.confirm)invoke('control',{c:{type:'approve',id:S.confirm.id}}).catch(()=>{});};
-chip.onclick=()=>invoke('set_action_speed',{}).then(r=>{if(r&&r.speed){S.speed=r.speed;paint();}}).catch(()=>{});
+const control=c=>invoke('control',{c}).catch(()=>{});
+B.stop.onclick=()=>control({type:'stop'});
+B.cancel.onclick=()=>{if(S.confirm)control({type:'cancel',id:S.confirm.id});};
+B.now.onclick=()=>{if(S.confirm)control({type:'approve',id:S.confirm.id});};
+B.chip.onclick=()=>invoke('set_action_speed',{}).then(r=>{if(r&&r.speed){S.speed=r.speed;paint();}}).catch(()=>{});
+B.mute.onclick=()=>invoke('call_mute').catch(()=>{});
+B.call.onclick=()=>(S.call.active?invoke('call_stop'):invoke('call_start')).catch(()=>{});
+B.close.onclick=()=>{S.answer=null;S.fin=null;paint();};
+B.copy.onclick=()=>{if(S.answer)invoke('copy_text',{text:S.answer.text}).then(()=>{S.answer.title='Copied';paint();}).catch(()=>{});};
 
-/* ---- drag: the OS runs it, so the page may never see mouseup: save on the first mouse event after it ---- */
+/* ---- drag: the system runs it, so the page may never see mouseup: save on the first mouse event after it ---- */
 let down=0;
 document.querySelectorAll('[data-tauri-drag-region]').forEach(el=>el.addEventListener('mousedown',()=>{down=Date.now();}));
 ['mouseup','mousemove','mouseenter'].forEach(t=>document.addEventListener(t,()=>{
   if(down&&Date.now()-down>250){down=0;invoke('island_saved').catch(()=>{});}else if(t==='mouseup')down=0;}));
-$('#grip').addEventListener('dblclick',()=>invoke('island_reset').catch(()=>{}));
-
-/* ---- keep the window the size of the capsule plus its padding ---- */
-let lw=0,lh=0;
-new ResizeObserver(()=>{
-  const r=document.body.getBoundingClientRect(),w=Math.ceil(r.width),h=Math.ceil(r.height);
-  if(w===lw&&h===lh)return;lw=w;lh=h;invoke('island_resize',{width:w,height:h}).catch(()=>{});
-}).observe(document.body);
-window.__island={S,paint};
+$('#logo').addEventListener('dblclick',()=>invoke('island_reset').catch(()=>{}));
+window.__island={S,paint,derive,plain};
 })();

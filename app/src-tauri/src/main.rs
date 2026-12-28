@@ -21,6 +21,7 @@ use call::{call_expand, call_minimize, call_mute, call_pill_reset, call_pill_sav
 mod call;
 mod draw;
 mod guard;
+mod glass;
 mod island;
 mod live;
 #[cfg(target_os = "macos")]
@@ -1573,6 +1574,35 @@ fn bar_above_pill(pill: (f64, f64), bar_h: f64, screen_x: f64) -> (f64, f64, f64
     (x, bottom - bar_h, bottom)
 }
 
+/// The collapsed pill's glass, inside its own window.
+fn pill_shape() -> glass::Shape {
+    glass::Shape { x: BAR_PILL_PAD, y: BAR_PILL_PAD, w: BAR_PILL.0 - 2.0 * BAR_PILL_PAD, h: PILL_H }
+}
+
+/// The bar's glass in a window `h` points tall.
+fn card_shape(h: f64) -> glass::Shape {
+    let pad = mm_core::pill::BAR_PAD;
+    glass::Shape { x: pad, y: pad, w: mm_core::pill::BAR_CARD_W, h: h - 2.0 * pad }
+}
+
+/// The same spot as the collapsed pill, seen from the bar's window: its bottom right corner.
+fn seed_shape(h: f64) -> glass::Shape {
+    let c = card_shape(h);
+    let w = pill_shape().w;
+    glass::Shape { x: c.x + c.w - w, y: c.y + c.h - PILL_H, w, h: PILL_H }
+}
+
+fn bar_height(w: &tauri::WebviewWindow) -> f64 {
+    w.outer_size().ok().and_then(|s| w.scale_factor().ok().map(|f| s.to_logical::<f64>(f).height)).unwrap_or(72.0)
+}
+
+const CARD_RADIUS: f64 = 20.0;
+/// Growing out of the pill, and folding back into it (the page uses the same times, see bar.html).
+const GROW_MS: u32 = 300;
+const FOLD_MS: u32 = 200;
+/// Counts openings, so a fold that is under way cannot put away a bar that is open again.
+static BAR_OPENS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 /// The bar shrinks to a small pill at the bottom right of the main screen, above the Dock.
 fn show_bar_pill(app: &AppHandle) {
     let Some(w) = app.get_webview_window("barpill") else { return };
@@ -1661,7 +1691,7 @@ fn bar_hover_used() {
 fn bar_expand(app: AppHandle, hover: Option<bool>) {
     let Some(w) = app.get_webview_window("bar") else { return };
     mm_core::desktop::track_front_app();
-    let h = w.outer_size().ok().and_then(|s| w.scale_factor().ok().map(|f| s.to_logical::<f64>(f).height)).unwrap_or(72.0);
+    let h = bar_height(&w);
     let (x, y, bottom) = bar_above_pill(bar_pill_origin(&app), h, primary_rect(&app).0);
     let _ = w.set_position(tauri::LogicalPosition::new(x, y));
     {
@@ -1670,11 +1700,16 @@ fn bar_expand(app: AppHandle, hover: Option<bool>) {
         b.placed = Some((x, y));
         b.anchor_bottom = Some(bottom);
     }
-    hide_bar_pill(&app);
+    BAR_OPENS.fetch_add(1, Ordering::SeqCst);
     HOVER_OPEN.store(hover == Some(true), Ordering::SeqCst);
+    // The bar's glass starts exactly where the pill is, then grows to its full size.
+    glass::shape(&app, "bar", seed_shape(h), 0);
+    glass::fade(&app, "bar", 1.0, 0);
+    let _ = app.emit_to("bar", "bar-open", json!({"hover": hover.unwrap_or(false), "grow": true}));
     let _ = w.show();
     let _ = w.set_focus();
-    let _ = app.emit_to("bar", "bar-open", json!({"hover": hover.unwrap_or(false)}));
+    hide_bar_pill(&app);
+    glass::shape(&app, "bar", card_shape(h), GROW_MS);
 }
 
 /// The pointer left a bar that was only opened by hovering the pill: fold it back and give
@@ -1691,10 +1726,29 @@ fn collapse_bar(app: &AppHandle) {
     if !w.is_visible().unwrap_or(false) {
         return;
     }
-    app.state::<AppState>().bar.lock().unwrap().anchor_bottom = None;
+    let from_pill = app.state::<AppState>().bar.lock().unwrap().anchor_bottom.is_some();
     HOVER_OPEN.store(false, Ordering::SeqCst);
-    let _ = w.hide();
-    show_bar_pill(app);
+    let opens = BAR_OPENS.load(Ordering::SeqCst);
+    let ms = if from_pill {
+        // Back into the pill it came from.
+        let _ = app.emit_to("bar", "bar-fold", ());
+        glass::shape(app, "bar", seed_shape(bar_height(&w)), FOLD_MS);
+        FOLD_MS
+    } else {
+        glass::fade(app, "bar", 0.0, 120);
+        120
+    };
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(u64::from(ms))).await;
+        if BAR_OPENS.load(Ordering::SeqCst) != opens {
+            return;
+        }
+        app.state::<AppState>().bar.lock().unwrap().anchor_bottom = None;
+        show_bar_pill(&app);
+        let _ = w.hide();
+        glass::fade(&app, "bar", 1.0, 0);
+    });
 }
 
 /// The bar window is its card plus transparent padding all round, so the shadow
@@ -1706,7 +1760,9 @@ const BAR_KEY: &str = "bar_pos";
 fn bar_resize(app: AppHandle, height: f64) {
     if let Some(w) = app.get_webview_window("bar") {
         let h = guard::finite(height, 72.0).clamp(64.0, 760.0);
+        let grows_down = app.state::<AppState>().bar.lock().unwrap().anchor_bottom.is_none();
         let _ = w.set_size(tauri::LogicalSize::new(BAR_W, h));
+        glass::shape(&app, "bar", card_shape(h), if grows_down { 220 } else { 0 });
         let st = app.state::<AppState>();
         let mut b = st.bar.lock().unwrap();
         // Opened from the pill: keep the bottom edge still so it grows upwards.
@@ -1848,88 +1904,16 @@ fn show_bar(app: &AppHandle) {
     }
     hide_bar_pill(app);
     HOVER_OPEN.store(false, Ordering::SeqCst);
+    BAR_OPENS.fetch_add(1, Ordering::SeqCst);
+    glass::shape(app, "bar", card_shape(bar_height(&w)), 0);
+    if !w.is_visible().unwrap_or(false) {
+        glass::fade(app, "bar", 0.0, 0);
+    }
     let _ = w.show();
     let _ = w.set_focus();
+    glass::fade(app, "bar", 1.0, 110);
     let _ = app.emit_to("bar", "bar-open", json!({"hover": false}));
 }
-
-/// True once the bar has a real macOS vibrancy layer behind its card.
-static NATIVE_GLASS: AtomicBool = AtomicBool::new(false);
-
-/// Whether the bar's card sits on native vibrancy (the page then tints it lighter).
-#[tauri::command]
-fn bar_glass() -> bool {
-    NATIVE_GLASS.load(Ordering::SeqCst)
-}
-
-/// Give the bar's card a native vibrancy layer that is ALWAYS active. CSS
-/// backdrop-filter dims when the window is not key (the bug: glass only while
-/// hovered); an NSVisualEffectView with state Active does not. The layer sits
-/// behind the web view, inset by the transparent padding and rounded like the
-/// card, so the padding stays clear.
-#[cfg(target_os = "macos")]
-fn native_glass(app: &AppHandle) {
-    native_glass_for(app, "bar", mm_core::pill::BAR_PAD, 18.0, false);
-}
-
-/// The same always-active vibrancy layer for any window: `pad` is its transparent
-/// padding, `radius` the corner radius of the glass, `light` forces the light (aqua)
-/// look whatever the system appearance is (the Island's sky-blue glass).
-#[cfg(target_os = "macos")]
-fn native_glass_for(app: &AppHandle, label: &str, pad: f64, radius: f64, light: bool) {
-    use objc2::msg_send;
-    use objc2::runtime::{AnyClass, AnyObject};
-    use objc2_foundation::{NSPoint, NSRect, NSSize};
-    let Some(w) = app.get_webview_window(label) else { return };
-    let Ok(ns) = w.ns_window() else { return };
-    let ns = ns as usize;
-    let _ = w.run_on_main_thread(move || unsafe {
-        let win = ns as *mut AnyObject;
-        if win.is_null() {
-            return;
-        }
-        let Some(cls) = AnyClass::get(c"NSVisualEffectView") else { return };
-        let cv: *mut AnyObject = msg_send![win, contentView];
-        if cv.is_null() {
-            return;
-        }
-        let b: NSRect = msg_send![cv, bounds];
-        let frame = NSRect::new(NSPoint::new(b.origin.x + pad, b.origin.y + pad), NSSize::new((b.size.width - 2.0 * pad).max(1.0), (b.size.height - 2.0 * pad).max(1.0)));
-        let ev: *mut AnyObject = msg_send![cls, alloc];
-        let ev: *mut AnyObject = msg_send![ev, initWithFrame: frame];
-        if ev.is_null() {
-            return;
-        }
-        let _: () = msg_send![ev, setMaterial: 6isize]; // popover: follows light/dark
-        if light
-            && let (Some(ap), Some(st)) = (AnyClass::get(c"NSAppearance"), AnyClass::get(c"NSString"))
-        {
-            // Sky-blue glass stays light even in dark mode: pin this window to the aqua appearance.
-            let name: *mut AnyObject = msg_send![st, stringWithUTF8String: c"NSAppearanceNameAqua".as_ptr()];
-            let aqua: *mut AnyObject = msg_send![ap, appearanceNamed: name];
-            if !aqua.is_null() {
-                let _: () = msg_send![win, setAppearance: aqua];
-            }
-        }
-        let _: () = msg_send![ev, setBlendingMode: 0isize]; // behind window
-        let _: () = msg_send![ev, setState: 1isize]; // NSVisualEffectStateActive: never dims
-        let _: () = msg_send![ev, setAutoresizingMask: 18usize]; // width + height flexible, margins fixed
-        let _: () = msg_send![ev, setWantsLayer: true];
-        let layer: *mut AnyObject = msg_send![ev, layer];
-        if !layer.is_null() {
-            let _: () = msg_send![layer, setCornerRadius: radius];
-            let _: () = msg_send![layer, setMasksToBounds: true];
-        }
-        let _: () = msg_send![cv, addSubview: ev, positioned: -1isize, relativeTo: std::ptr::null_mut::<AnyObject>()];
-        NATIVE_GLASS.store(true, Ordering::SeqCst);
-    });
-}
-
-#[cfg(not(target_os = "macos"))]
-fn native_glass(_app: &AppHandle) {}
-
-#[cfg(not(target_os = "macos"))]
-fn native_glass_for(_app: &AppHandle, _label: &str, _pad: f64, _radius: f64, _light: bool) {}
 
 fn build_windows(app: &AppHandle) -> tauri::Result<()> {
     app.manage(island::IslandState::default());
@@ -1990,7 +1974,7 @@ fn build_windows(app: &AppHandle) -> tauri::Result<()> {
         .visible(false)
         .build()?;
     // Real macOS glass behind the capsule, light like the Island's, active even when not focused.
-    native_glass_for(app, "barpill", BAR_PILL_PAD, (BAR_PILL.1 - 2.0 * BAR_PILL_PAD) / 2.0, true);
+    glass::attach(app, "barpill", pill_shape(), PILL_H / 2.0, false);
 
     // The call-mode pill: a tiny always-on-top capsule shown while a call is minimised.
     // Never focused (it must not steal focus from the app being used); padded so its shadow is not clipped.
@@ -2009,8 +1993,8 @@ fn build_windows(app: &AppHandle) -> tauri::Result<()> {
         .visible(false)
         .build()?;
 
-    // The Island: a glass capsule under the menu bar. Never focused (it must not steal focus
-    // from the app being used); 36px of transparent padding so its shadow is not clipped.
+    // The Island: a glass capsule under the menu bar, inside a see-through window that never changes
+    // size. It can never take the keyboard from the app being used.
     WebviewWindowBuilder::new(app, "island", WebviewUrl::App("island.html".into()))
         .title("Marsmelo Island")
         .transparent(true)
@@ -2021,11 +2005,13 @@ fn build_windows(app: &AppHandle) -> tauri::Result<()> {
         .skip_taskbar(true)
         .resizable(false)
         .focused(false)
+        .focusable(false)
         .accept_first_mouse(true)
-        .inner_size(island::SIZE.0, island::SIZE.1)
+        .inner_size(mm_core::island::STAGE.0, mm_core::island::STAGE.1)
         .visible(false)
         .build()?;
-    native_glass_for(app, "island", mm_core::island::ISLAND_PAD, mm_core::island::ISLAND_CARD_H / 2.0, true);
+    let r = mm_core::island::CAPSULE_H;
+    glass::attach(app, "island", glass::Shape { x: (mm_core::island::STAGE.0 - r) / 2.0, y: mm_core::island::STAGE_TOP, w: r, h: r }, r / 2.0, false);
 
     // Floating command bar.
     WebviewWindowBuilder::new(app, "bar", WebviewUrl::App("bar.html".into()))
@@ -2042,7 +2028,8 @@ fn build_windows(app: &AppHandle) -> tauri::Result<()> {
         .inner_size(BAR_W, 72.0 + 2.0 * mm_core::pill::BAR_PAD)
         .visible(false)
         .build()?;
-    native_glass(app);
+    glass::attach(app, "bar", card_shape(72.0 + 2.0 * mm_core::pill::BAR_PAD), CARD_RADIUS, false);
+    glass::dress(app, &app.state::<AppState>().rt.settings());
     Ok(())
 }
 
@@ -2160,9 +2147,10 @@ fn main() {
             *app.state::<updates::TrayItem>().0.lock().unwrap() = Some(upd);
             // Keep the checkmarks in step with the mode, whoever changed it.
             {
-                let (b, v, a) = (bg_item.clone(), vis_item.clone(), away_item.clone());
+                let (b, v, a, app2) = (bg_item.clone(), vis_item.clone(), away_item.clone(), handle.clone());
                 handle.listen("settings", move |e| {
                     if let Ok(s) = serde_json::from_str::<Settings>(e.payload()) {
+                        glass::dress(&app2, &s);
                         let _ = a.set_checked(s.away);
                         let _ = b.set_checked(s.mode == mm_core::Mode::Background);
                         let _ = v.set_checked(s.mode == mm_core::Mode::Visual);
@@ -2348,7 +2336,7 @@ fn main() {
             bar_thread,
             active_chat,
             new_conversation,
-            bar_glass,
+            glass::bar_glass,
             bar_resize,
             voice_start,
             voice_stop,
@@ -2371,7 +2359,8 @@ fn main() {
             call_pill_saved,
             call_pill_reset,
             island::island_hide,
-            island::island_resize,
+            island::island_shape,
+            island::copy_text,
             island::island_saved,
             island::island_reset,
             island::set_action_speed,

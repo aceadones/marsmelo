@@ -82,7 +82,7 @@ impl Counts {
 }
 
 /// Pointer position in global logical points (the space the shapes use).
-fn pointer(app: &AppHandle) -> Option<(f64, f64)> {
+pub(crate) fn pointer(app: &AppHandle) -> Option<(f64, f64)> {
     let c = app.cursor_position().ok()?;
     for m in app.available_monitors().ok()? {
         let sf = m.scale_factor();

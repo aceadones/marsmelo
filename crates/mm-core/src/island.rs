@@ -350,56 +350,52 @@ pub fn scan_view(view: &View) -> Option<&'static str> {
 
 // ------------------------------------------------------------------ where the capsule sits
 
-/// Transparent padding around the Island's capsule, so the shadow is never clipped.
-pub const ISLAND_PAD: f64 = 36.0;
-/// Height of the capsule itself.
-pub const ISLAND_CARD_H: f64 = 56.0;
+/// The Island's window: a fixed, see-through stage. The capsule moves and grows inside it, so the
+/// window itself never has to be resized (that is what made it jump).
+pub const STAGE: (f64, f64) = (560.0, 420.0);
+/// Room above the capsule inside the stage.
+pub const STAGE_TOP: f64 = 24.0;
+/// The capsule at rest.
+pub const CAPSULE_H: f64 = 44.0;
 /// Gap between the menu bar and the capsule.
 pub const ISLAND_GAP: f64 = 6.0;
-/// Menu bar height assumed when the real one is unknown.
+/// Menu bar height assumed when the real one is unknown or the bar hides itself.
 pub const MENU_BAR: f64 = 30.0;
-/// Within this distance of an edge, a dropped Island snaps into the corner.
+/// Dropped this close to a side, the capsule sticks to it and grows inwards.
 pub const SNAP: f64 = 56.0;
-/// Space kept between a corner-snapped capsule and the screen edge.
+/// Space kept between the capsule and the sides of the screen.
 pub const CORNER_MARGIN: f64 = 14.0;
 
 /// A rectangle on the desktop: x, y, width, height (points).
 pub type Rect = (f64, f64, f64, f64);
 
-/// Window top (points) for a monitor: just under the menu bar, the padding above it.
-pub fn island_y(monitor: Rect) -> f64 {
-    monitor.1 + MENU_BAR + ISLAND_GAP - ISLAND_PAD
+/// Top of the stage on a monitor whose menu bar ends at `menu_bottom`.
+pub fn island_y(monitor: Rect, menu_bottom: f64) -> f64 {
+    menu_bottom.max(monitor.1 + MENU_BAR) + ISLAND_GAP - STAGE_TOP
 }
 
-/// Window left for the default spot: top centre.
-pub fn default_island_x(monitor: Rect, win_w: f64) -> f64 {
-    monitor.0 + (monitor.2 - win_w) / 2.0
+/// Keep the stage's centre on the monitor.
+pub fn clamp_centre(cx: f64, m: Rect) -> f64 {
+    let left = m.0 + CORNER_MARGIN;
+    cx.clamp(left, (m.0 + m.2 - CORNER_MARGIN).max(left))
 }
 
-/// Keep the capsule (the window minus its padding) fully on the monitor.
-pub fn clamp_island_x(x: f64, win_w: f64, monitor: Rect) -> f64 {
-    let min = monitor.0 + CORNER_MARGIN - ISLAND_PAD;
-    let max = (monitor.0 + monitor.2 - win_w + ISLAND_PAD - CORNER_MARGIN).max(min);
-    x.clamp(min, max)
-}
-
-/// After a drop: clamp, and snap into the nearest corner when close to it.
-pub fn snap_island_x(x: f64, win_w: f64, monitor: Rect) -> f64 {
-    let x = clamp_island_x(x, win_w, monitor);
-    let left = clamp_island_x(f64::MIN, win_w, monitor);
-    let right = clamp_island_x(f64::MAX, win_w, monitor);
-    if x - left < SNAP {
+/// Where the stage's centre goes after the capsule (centre `cx`, width `w`) was dropped.
+pub fn drop_centre(cx: f64, w: f64, m: Rect) -> f64 {
+    let (left, right) = (m.0 + CORNER_MARGIN, m.0 + m.2 - CORNER_MARGIN);
+    if cx - w / 2.0 - left < SNAP {
         left
-    } else if right - x < SNAP {
+    } else if right - (cx + w / 2.0) < SNAP {
         right
     } else {
-        x
+        cx
     }
 }
 
-/// Resize around the capsule's centre (so it grows both ways), then keep it on screen.
-pub fn resize_island_x(old_x: f64, old_w: f64, new_w: f64, monitor: Rect) -> f64 {
-    clamp_island_x(old_x + (old_w - new_w) / 2.0, new_w, monitor)
+/// How far left and right the capsule may reach, counted from the stage's own left side.
+pub fn room(centre: f64, m: Rect) -> (f64, f64) {
+    let stage_x = centre - STAGE.0 / 2.0;
+    ((m.0 + CORNER_MARGIN - stage_x).max(0.0), (m.0 + m.2 - CORNER_MARGIN - stage_x).min(STAGE.0))
 }
 
 /// Parse a saved position: `"x"` in points. Anything else is "no saved spot".
@@ -557,50 +553,6 @@ mod tests {
         assert_eq!(scan_view(&v), None);
     }
 
-    #[test]
-    fn island_sits_under_the_menu_bar_and_stays_on_screen() {
-        let w = 400.0;
-        assert_eq!(island_y(MON), MENU_BAR + ISLAND_GAP - ISLAND_PAD);
-        let cx = default_island_x(MON, w);
-        assert!((cx + w / 2.0 - 756.0).abs() < 0.01);
-        // Off the right edge: pulled back, capsule fully visible.
-        let x = clamp_island_x(5000.0, w, MON);
-        assert!(x + w - ISLAND_PAD <= MON.2 - CORNER_MARGIN + 0.01);
-        let x = clamp_island_x(-900.0, w, MON);
-        assert!(x + ISLAND_PAD >= CORNER_MARGIN - 0.01);
-        assert_eq!(clamp_island_x(500.0, w, MON), 500.0);
-        // A second monitor keeps its own offsets.
-        let mon2 = (1512.0, 0.0, 1920.0, 1080.0);
-        assert_eq!(clamp_island_x(2000.0, w, mon2), 2000.0);
-        assert!(clamp_island_x(0.0, w, mon2) >= mon2.0 - ISLAND_PAD);
-    }
-
-    #[test]
-    fn dropping_near_a_corner_snaps_to_it() {
-        let w = 400.0;
-        let left = clamp_island_x(f64::MIN, w, MON);
-        let right = clamp_island_x(f64::MAX, w, MON);
-        assert_eq!(snap_island_x(left + 20.0, w, MON), left);
-        assert_eq!(snap_island_x(right - 30.0, w, MON), right);
-        // Anywhere along the top is allowed.
-        assert_eq!(snap_island_x(600.0, w, MON), 600.0);
-        // Way off screen ends up in a corner, never lost.
-        assert_eq!(snap_island_x(-4000.0, w, MON), left);
-    }
-
-    #[test]
-    fn resizing_keeps_the_centre() {
-        let x = resize_island_x(500.0, 400.0, 480.0, MON);
-        assert_eq!(x, 460.0);
-        // A capsule in the right corner that grows is pushed back in.
-        let right = clamp_island_x(f64::MAX, 400.0, MON);
-        let x = resize_island_x(right, 400.0, 600.0, MON);
-        assert!(x + 600.0 - ISLAND_PAD <= MON.2 - CORNER_MARGIN + 0.01);
-        assert_eq!(parse_island_pos("512"), Some(512.0));
-        assert_eq!(parse_island_pos(""), None);
-        assert_eq!(parse_island_pos("a,b"), None);
-    }
-
     #[tokio::test(flavor = "multi_thread")]
     async fn speed_command_runs_as_a_tiny_run() {
         let rt = crate::Runtime::open_in_memory().unwrap();
@@ -619,5 +571,28 @@ mod tests {
         let evs = events.lock().unwrap();
         assert!(evs.iter().any(|e| matches!(e, Event::Speed { speed } if speed == "fast")));
         assert!(evs.iter().any(|e| matches!(e, Event::Finished { status: RunStatus::Done, .. })));
+    }
+
+    #[test]
+    fn it_sits_under_the_menu_bar() {
+        assert_eq!(island_y(MON, 24.0) + STAGE_TOP, MENU_BAR + ISLAND_GAP);
+        // A Mac with a camera notch has a taller menu bar.
+        assert_eq!(island_y(MON, 38.0) + STAGE_TOP, 38.0 + ISLAND_GAP);
+    }
+
+    #[test]
+    fn dropped_near_a_side_it_sticks_there_and_grows_inwards() {
+        let c = drop_centre(120.0, 200.0, MON);
+        assert_eq!(c, CORNER_MARGIN);
+        let (min, max) = room(c, MON);
+        assert_eq!(c - STAGE.0 / 2.0 + min, CORNER_MARGIN, "the left side stays on the margin");
+        assert!(max - min >= STAGE.0 / 2.0 - 1.0);
+        assert_eq!(drop_centre(1450.0, 200.0, MON), MON.2 - CORNER_MARGIN);
+        assert_eq!(drop_centre(600.0, 200.0, MON), 600.0, "anywhere along the top is fine");
+        assert_eq!(room(600.0, MON), (0.0, STAGE.0));
+        // Off the screen, and on a second one.
+        assert_eq!(clamp_centre(-900.0, MON), CORNER_MARGIN);
+        assert_eq!(clamp_centre(2000.0, (1512.0, 0.0, 1920.0, 1080.0)), 2000.0);
+        assert_eq!((parse_island_pos("512"), parse_island_pos(""), parse_island_pos("a,b")), (Some(512.0), None, None));
     }
 }

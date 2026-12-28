@@ -427,7 +427,7 @@ const H={
   call_state:()=>({active:/[?&]call/.test(location.search),minimized:false,muted:/call=muted/.test(location.search)}),
   call_requeue:()=>null,call_pill_saved:()=>null,call_pill_reset:()=>null,open_privacy:a=>{console.log('[mock] open_privacy',a);if(a.pane==='accessibility')db.perms.accessibility=true;if(a.pane==='screen')db.perms.screen_recording=true;return null;},
   reveal_app:()=>{console.log('[mock] reveal_app');return null;},
-  island_hide:()=>null,island_resize:()=>null,island_saved:()=>null,island_reset:()=>null,
+  island_hide:()=>null,island_shape:()=>null,copy_text:()=>null,island_saved:()=>null,island_reset:()=>null,
   set_action_speed:a=>{const o=['deliberate','balanced','fast'],cur=db.settings.action_speed||'balanced';const n=a&&a.speed?a.speed:o[(o.indexOf(cur)+1)%3];db.settings.action_speed=n;db.settings.confirm_seconds={deliberate:5,balanced:3,fast:2}[n];emit('settings',db.settings);return {speed:n,label:n,confirm_seconds:db.settings.confirm_seconds};},
   follow_up:a=>{if(!db.running)return {kind:'idle',queued:0};const t=String(a.text||'').trim();const k=/^(actually|no|wait|instead)\b/i.test(t)?'steer':/^stop|cancel$/i.test(t)?'stop':'queued';window.__mockQ=(window.__mockQ||0)+(k==='queued'?1:0);emit('island',{type:'queued',count:window.__mockQ});return {kind:k,queued:window.__mockQ};},
   bar_reset_pos:()=>null,bar_glass:()=>/[?&]nv/.test(location.search),active_chat:()=>db.chats&&db.chats[0]?db.chats[0].id:null,new_conversation:()=>{window.__mockNew=true;return null;},bar_thread:()=>window.__mockNew?null:{chat_id:1,title:'Open Safari and go to apple.com',last:[{role:'user',content:'Open Safari and go to apple.com'},{role:'assistant',content:'Done. Safari is open on apple.com.'}]},bar_resize:({height})=>{console.log('[mock] bar_resize',height);return null;}
@@ -484,7 +484,8 @@ if(/island\.html/.test(location.pathname)){
       case 'working':run();ttl();stepRun();break;
       case 'confirm':run();ttl();stepRun();mm({type:'confirm',id:2,reason:'This will send: "Send"',seconds:3,needs_click:false,action:'Sending'});break;
       case 'hold':run();ttl();stepRun();mm({type:'confirm',id:2,reason:'This will delete: "Delete"',seconds:3,needs_click:true,action:'Deleting'});break;
-      case 'ask':run();ttl();mm({type:'ask_user',question:'Which Sam do you mean: Sam Lee or Sam Okafor?'});break;
+      case 'ask':run();ttl();mm({type:'ask_user',question:'Which Sam do you mean?',options:['Sam Lee','Sam Okafor']});break;
+      case 'answer':run();emit('island',{type:'question',on:true});mm({type:'say',text:'It is 21:45, at the right end of the menu bar.\n\n**Today** is Monday 28 December, and you have one call at 22:00.'});mm({type:'finished',run_id:1,status:'answered',summary:'',steps:1,cost_usd:0,ms:700});break;
       case 'paused':run();ttl();stepRun();mm({type:'paused',reason:'you moved the mouse'});break;
       case 'done':run();ttl();mm({type:'finished',run_id:1,status:'done',summary:'Done',steps:3,cost_usd:0,ms:900});break;
       case 'stopped':run();ttl();mm({type:'finished',run_id:1,status:'stopped',summary:'Stopped.',steps:1,cost_usd:0,ms:900});break;

@@ -152,10 +152,13 @@ let hoverOpen=false;
 ['keydown','mousedown'].forEach(t=>document.addEventListener(t,()=>{if(hoverOpen){hoverOpen=false;invoke('bar_hover_used').catch(()=>{});}},true));
 listen('bar-open',e=>{
   hoverOpen=!!(e.payload&&e.payload.hover);
+  const cd=$('#card');cd.classList.remove('fold','grow');
+  if(e.payload&&e.payload.grow){void cd.offsetWidth;cd.classList.add('grow');}
   openedAt=Date.now();if(MMCall.state.active&&MMCall.state.minimized)invoke('call_expand',{openBar:false}).catch(()=>{});
   if(st&&st.fin){st=null;setRunning(false);inp.value='';paint();}
   inp.focus();if(!V.active)inp.select();syncAct();
 });
+listen('bar-fold',()=>{const cd=$('#card');cd.classList.remove('grow');cd.classList.add('fold');});
 listen('mm',e=>{
   const p=e.payload||{};
   if(p.type==='run_started'){

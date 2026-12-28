@@ -12,8 +12,14 @@ html,body{background:transparent!important;overflow:hidden;height:auto;min-heigh
 body{width:712px;padding:36px;-webkit-user-select:none}
 /* The glass never depends on window focus: no backdrop-filter (it dims in a background window).
    The native vibrancy layer (always Active) sits behind the card; without it the card is more opaque. */
-#card{--bar-bg:light-dark(rgba(250,251,253,.90),rgba(34,35,38,.90));background:var(--bar-bg);border:1px solid var(--glass-border);border-radius:18px;box-shadow:0 8px 22px light-dark(rgba(0,0,0,.15),rgba(0,0,0,.45)),0 1px 4px light-dark(rgba(0,0,0,.10),rgba(0,0,0,.35)),inset 0 1px 0 light-dark(rgba(255,255,255,.7),rgba(255,255,255,.06));overflow:hidden}
-.nv #card{--bar-bg:light-dark(rgba(255,255,255,.34),rgba(28,28,32,.34))}
+#card{--bar-bg:light-dark(rgba(250,251,253,.90),rgba(34,35,38,.90));background:var(--bar-bg);border:1px solid var(--glass-border);border-radius:20px;box-shadow:0 8px 22px light-dark(rgba(0,0,0,.15),rgba(0,0,0,.45)),0 1px 4px light-dark(rgba(0,0,0,.10),rgba(0,0,0,.35)),inset 0 1px 0 light-dark(rgba(255,255,255,.7),rgba(255,255,255,.06));overflow:hidden}
+/* On a Mac the card is a native glass view behind this page: nothing is drawn here. */
+.nv #card{background:none;border-color:transparent;box-shadow:none}
+/* Opened from the small pill: it grows out of it, and folds back into it (times: GROW_MS, FOLD_MS in main.rs). */
+#card.grow{animation:grow .3s cubic-bezier(.22,.9,.24,1)}
+#card.fold{animation:grow .2s cubic-bezier(.22,.9,.24,1) reverse both}
+@keyframes grow{from{clip-path:inset(calc(100% - 34px) 0 0 calc(100% - 146px) round 17px);opacity:0}to{clip-path:inset(0 round 20px);opacity:1}}
+@media (prefers-reduced-motion:reduce){#card.grow,#card.fold{animation:none}}
 /* Spotlight-like: one row. The logo is the handle (drag to move, double-click to reset). */
 .in-row{display:flex;align-items:center;gap:8px;padding:11px 12px 11px 14px}
 .in-row img{width:24px;height:24px;border-radius:7px;flex:none;cursor:grab}
