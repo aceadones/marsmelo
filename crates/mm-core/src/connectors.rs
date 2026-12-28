@@ -162,7 +162,11 @@ impl Connectors {
                 enabled: c.enabled,
                 running: live.get(&c.name).is_some_and(|l| l.client.alive()),
                 tools: live.get(&c.name).map(|l| l.tools.iter().map(|t| mm_mcp::clean(&t.name, 64)).collect()).unwrap_or_default(),
-                error: errors.get(&c.name).map(|f| f.message.clone()),
+                // A remote server can sign us out in the middle of a task.
+                error: errors.get(&c.name).map(|f| f.message.clone()).or_else(|| {
+                    let signed_out = live.get(&c.name).is_some_and(|l| matches!(l.client, Client::Http(_)) && !l.client.alive());
+                    signed_out.then(|| format!("{} needs you to sign in. Press Sign in.", c.name))
+                }),
             })
             .collect()
     }
@@ -228,7 +232,7 @@ async fn start(c: &Connector, keeper: Option<Keeper>) -> Result<Live> {
         let sink = keeper.map(|k| -> TokenSink { Arc::new(move |v: &str| k(id, v)) });
         Client::Http(Box::new(HttpClient::connect(&c.name, HttpConfig { url: c.command.clone(), key, tokens, sink }).await?))
     } else {
-        Client::Stdio(McpClient::spawn(&c.name, &c.command, &c.args, &c.env).await?)
+        Client::Stdio(Box::new(McpClient::spawn(&c.name, &c.command, &c.args, &c.env).await?))
     };
     let tools = client.list_tools().await?;
     Ok(Live { client, tools })

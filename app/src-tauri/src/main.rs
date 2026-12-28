@@ -1366,8 +1366,8 @@ async fn save_connector(st: State<'_, AppState>, mut connector: Connector) -> R<
         format!("Save connector {} and allow it to run this program?\n{}\nArguments: {:?}\nCredential names: {:?}", connector.name, connector.command, connector.args, connector.env.keys().collect::<Vec<_>>())
     };
     let message = mm_sys::redact::redact(&message);
-    if !tokio::task::spawn_blocking(move || mm_sys::native_confirm("Allow connector?", &message)).await.unwrap_or(false) {
-        return Err("Connector change cancelled".into());
+    if !tokio::task::spawn_blocking(move || mm_sys::native_confirm("Allow plugin?", &message)).await.unwrap_or(false) {
+        return Err("Plugin change cancelled".into());
     }
     let c = st.rt.store.upsert_connector(&connector).map_err(aerr)?;
     if c.enabled
@@ -1388,6 +1388,14 @@ async fn save_connector(st: State<'_, AppState>, mut connector: Connector) -> R<
 async fn restart_connector(st: State<'_, AppState>, id: i64) -> R<()> {
     let c = st.rt.store.list_connectors().map_err(aerr)?.into_iter().find(|c| c.id == id).ok_or("No such connector")?;
     connect_connector(&st.rt, &c).await.map_err(aerr)
+}
+
+/// The page where the person gets a plugin's key. Only addresses from our own catalogue: the screen
+/// names a plugin, never an address.
+#[tauri::command]
+fn open_plugin_page(id: String) -> R<()> {
+    let entry = mm_mcp::catalogue().servers.into_iter().find(|e| e.id == id).ok_or("No such plugin")?;
+    mm_input::open_url(&entry.auth.page).map_err(err)
 }
 
 /// Stop waiting for a sign-in in the browser.
@@ -2324,6 +2332,7 @@ fn main() {
             delete_connector,
             restart_connector,
             cancel_sign_in,
+            open_plugin_page,
             reveal_data_dir,
             usage,
             runs,

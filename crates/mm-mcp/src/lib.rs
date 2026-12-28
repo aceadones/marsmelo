@@ -24,7 +24,7 @@ pub const PROTOCOL_VERSION: &str = "2025-06-18";
 
 /// A connected server, whichever way we talk to it.
 pub enum Client {
-    Stdio(McpClient),
+    Stdio(Box<McpClient>),
     Http(Box<HttpClient>),
 }
 
@@ -52,8 +52,8 @@ impl Client {
 
     pub async fn shutdown(self) {
         match self {
-            Client::Stdio(c) => c.shutdown().await,
-            Client::Http(c) => c.shutdown().await,
+            Client::Stdio(c) => (*c).shutdown().await,
+            Client::Http(c) => (*c).shutdown().await,
         }
     }
 }

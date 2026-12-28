@@ -40,9 +40,13 @@ const db={
     {name:'notes-create-a-note',description:'Create a new note in Notes',apps:['Notes'],triggers:['note'],body:'1. open_app Notes…',content:'---\nname: notes-create-a-note\ndescription: Create a new note in Notes\napps: [Notes]\ntriggers: [note]\n---\n1. open_app Notes, press New Note.\n'}],
   schedules:[
     {id:1,name:'Morning news',task:'Open Safari and read the top headlines',spec:'every day at 9am',human:'Every day at 9:00 AM',enabled:true,next_run:now()+3600*14,last_run:now()-3600*10,last_status:'done',created_at:now()-86400*5}],
-  connectors:[{id:1,name:'Filesystem',kind:'mcp-stdio',command:'npx',args:['-y','@modelcontextprotocol/server-filesystem','/Users/demo/Documents'],env:{},enabled:true,created_at:now()-86400},
+  connectors:[{id:3,name:'Notion',kind:'mcp-http',command:'https://notion.example.com/mcp',args:[],env:{OAUTH:''},enabled:true,created_at:now()-3600},
+              {id:4,name:'Linear',kind:'mcp-http',command:'https://linear.example.com/mcp',args:[],env:{OAUTH:''},enabled:true,created_at:now()-3600},
+              {id:1,name:'Filesystem',kind:'mcp-stdio',command:'npx',args:['-y','@modelcontextprotocol/server-filesystem','/Users/demo/Documents'],env:{},enabled:true,created_at:now()-86400},
               {id:2,name:'Notes bridge',kind:'mcp-stdio',command:'notes-mcp',args:[],env:{TOKEN:'x'},enabled:true,created_at:now()-86400}],
-  status:[{id:1,name:'Filesystem',enabled:true,running:true,tools:['read_file','write_file','list_directory','search_files'],error:null},
+  status:[{id:3,name:'Notion',enabled:true,running:true,tools:['notion-search','notion-fetch','notion-create-pages','notion-update-page'],error:null},
+          {id:4,name:'Linear',enabled:true,running:false,tools:[],error:'Linear needs you to sign in. Press Sign in.'},
+          {id:1,name:'Filesystem',enabled:true,running:true,tools:['read_file','write_file','list_directory','search_files'],error:null},
           {id:2,name:'Notes bridge',enabled:true,running:false,tools:[],error:'spawn notes-mcp ENOENT'}],
   runs:[
     {id:11,chat_id:3,task:'Write a new email to sam@example.com',provider:'openrouter',model:'google/gemini-2.5-flash',status:'done',summary:'Drafted',steps:7,cost_usd:0.0042,tokens_in:21000,tokens_out:900,started_at:now()-3700,finished_at:now()-3680},
@@ -106,12 +110,23 @@ const MODELS=[
   {id:'qwen/qwen2.5-vl-72b:free',name:'Qwen2.5 VL 72B',context:32768,prompt_per_m:0,completion_per_m:0,image_input:true,tools:false,free:true},
   {id:'meta-llama/llama-3.3-70b:free',name:'Llama 3.3 70B',context:131072,prompt_per_m:0,completion_per_m:0,image_input:false,tools:true,free:true},
   {id:'openai/gpt-4o-mini',name:'GPT-4o mini',context:128000,prompt_per_m:0.15,completion_per_m:0.6,image_input:true,tools:true,free:false}];
-const PRESETS=[
-  {id:'filesystem',name:'Filesystem',description:'Read and write files in a folder you choose.',command:'npx',args:['-y','@modelcontextprotocol/server-filesystem','{path}'],env_keys:[],category:'Files'},
-  {id:'github',name:'GitHub',description:'Browse repos, issues and pull requests.',command:'npx',args:['-y','@modelcontextprotocol/server-github'],env_keys:['GITHUB_PERSONAL_ACCESS_TOKEN'],category:'Developer'},
-  {id:'fetch',name:'Web fetch',description:'Fetch and read web pages as text.',command:'uvx',args:['mcp-server-fetch'],env_keys:[],category:'Web'},
-  {id:'brave',name:'Brave Search',description:'Search the web with the Brave API.',command:'npx',args:['-y','@modelcontextprotocol/server-brave-search'],env_keys:['BRAVE_API_KEY'],category:'Web'},
-  {id:'sqlite',name:'SQLite',description:'Query a local SQLite database file.',command:'uvx',args:['mcp-server-sqlite','--db-path','{path}'],env_keys:[],category:'Developer'}];
+/* A few of the real catalogue's entries (crates/mm-mcp/src/catalogue.json), enough to see the page. */
+const rem=(id,name,category,description,auth='oauth',note)=>({id,name,category,description,note,kind:'remote',url:'https://'+id+'.example.com/mcp',args:[],env_keys:[],auth:{type:auth}});
+const loc=(id,name,category,description,command,args,env_keys=[],page)=>({id,name,category,description,kind:'local',command,args,env_keys,auth:{type:env_keys.length?'key':'none',page}});
+const CATALOGUE={checked:'2026-12-28',servers:[
+  rem('notion','Notion','Work','Search, read and write your Notion pages.'),
+  rem('linear','Linear','Work','Find, create and update issues and projects.'),
+  rem('atlassian','Atlassian','Work','Jira issues and Confluence pages.'),
+  {...rem('github','GitHub','Code','Repositories, issues and pull requests.','key'),auth:{type:'key',header:'Authorization',prefix:'Bearer ',label:'Personal access token',page:'https://github.com/settings/personal-access-tokens/new'}},
+  rem('vercel','Vercel','Code','Projects, deployments and logs.','oauth','Vercel only lets apps it has approved sign in, so this may not work yet.'),
+  rem('context7','Context7','Code','Up-to-date documentation for code libraries.','none'),
+  rem('firecrawl','Firecrawl','Search and web','Search the web and read any page.'),
+  loc('brave-search','Brave Search','Search and web','Web and local search with Brave.','npx',['-y','@brave/brave-search-mcp-server'],['BRAVE_API_KEY'],'https://api-dashboard.search.brave.com/app/keys'),
+  rem('canva','Canva','Design','Find, create and export your designs.','oauth','Canva may not let MarsMelo sign in yet.'),
+  loc('filesystem','Filesystem','Files','Read and write files in a folder you choose.','npx',['-y','@modelcontextprotocol/server-filesystem','{path}']),
+  rem('supabase','Supabase','Data','Your databases and projects.'),
+  rem('stripe','Stripe','Money','Customers, payments and invoices.'),
+  rem('cloudinary','Cloudinary','Home and media','Manage your pictures and videos.')]};
 
 let run=null;
 function aborted(){if(run&&run.abort)throw new Error('abort')}
@@ -325,13 +340,18 @@ const H={
   toggle_schedule:({id,enabled})=>{db.schedules.find(s=>s.id===id).enabled=enabled;return null;},
   run_schedule_now:({id})=>{const sc=db.schedules.find(s=>s.id===id);return H.run_task({task:sc.task,chatId:null});},
   delete_schedule:({id})=>{db.schedules=db.schedules.filter(s=>s.id!==id);return null;},
-  connectors:()=>({stored:db.connectors,status:db.connectors.map(c=>db.status.find(s=>s.id===c.id)||{id:c.id,name:c.name,enabled:c.enabled,running:c.enabled,tools:c.enabled?['ping']:[],error:null}),presets:PRESETS}),
-  save_connector:({connector})=>{
+  connectors:()=>({stored:db.connectors.map(c=>({...c})),status:db.connectors.map(c=>db.status.find(s=>s.id===c.id)||{id:c.id,name:c.name,enabled:c.enabled,running:c.enabled,tools:c.enabled?['search','read','create']:[],error:null}),catalogue:CATALOGUE}),
+  /* Remote ones take a moment, as a sign-in would; Vercel shows what a refusal looks like. */
+  save_connector:async({connector})=>{
+    if(connector.kind==='mcp-http'&&!connector.id){await sleep(900);if(connector.name==='Vercel')throw 'Vercel does not let new apps sign in by themselves, so MarsMelo cannot connect to it yet.';}
     if(!connector.id){connector.id=db.nextId++;connector.created_at=now();db.connectors.push(connector);}
     else{const i=db.connectors.findIndex(c=>c.id===connector.id);db.connectors[i]=connector;}
     const s=db.status.find(s=>s.id===connector.id);if(s){s.enabled=connector.enabled;s.running=connector.enabled&&!s.error;}
     return null;},
+  restart_connector:({id})=>{const s=db.status.find(s=>s.id===id);if(s){s.error=null;s.running=true;s.tools=['search','read'];}return null;},
   delete_connector:({id})=>{db.connectors=db.connectors.filter(c=>c.id!==id);return null;},
+  cancel_sign_in:()=>null,
+  open_plugin_page:()=>null,
   usage:()=>({
     local:{generated_at:now(),windows:[
       {provider:'claude',label:'5-hour session',used_percent:42,window_minutes:300,resets_at:now()+3*3600+12*60,observed_at:now()-30,source:'claude-code'},
