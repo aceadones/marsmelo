@@ -2183,7 +2183,7 @@ fn main() {
                     loop {
                         let new = app.state::<AppState>().rt.note_installed_apps().await;
                         let _ = app.emit("apps-known", &new);
-                        if hour % 24 == 0 {
+                        if hour.is_multiple_of(24) {
                             app.state::<AppState>().rt.refresh_notes(true).await;
                         }
                         hour = hour.wrapping_add(1);
