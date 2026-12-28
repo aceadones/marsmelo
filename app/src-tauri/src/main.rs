@@ -2177,10 +2177,16 @@ fn main() {
             {
                 let app = handle.clone();
                 tauri::async_runtime::spawn(async move {
+                    app.state::<AppState>().rt.refresh_notes(false).await;
                     tokio::time::sleep(Duration::from_secs(20)).await;
+                    let mut hour = 0u32;
                     loop {
                         let new = app.state::<AppState>().rt.note_installed_apps().await;
                         let _ = app.emit("apps-known", &new);
+                        if hour % 24 == 0 {
+                            app.state::<AppState>().rt.refresh_notes(true).await;
+                        }
+                        hour = hour.wrapping_add(1);
                         tokio::time::sleep(Duration::from_secs(3600)).await;
                     }
                 });

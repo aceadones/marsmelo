@@ -77,6 +77,22 @@ impl Runtime {
         out
     }
 
+    /// Take the app notes fetched before into use, and look on the website for newer ones when Marsmelo may
+    /// look for updates. Nothing about the person or the task is sent: it fetches one public list.
+    pub async fn refresh_notes(&self, look: bool) {
+        let dir = self.data_dir.join("notes");
+        let s = self.settings();
+        if look && s.auto_check_updates && !s.local_only {
+            let has = |slug: &str| mm_know::built_in(slug).map(|t| mm_update::verify::sha256_bytes(t.as_bytes()));
+            // Offline, or nothing published yet: the built-in notes stay.
+            let _ = mm_update::notes::refresh(&dir, mm_know::DATED, &has).await;
+        }
+        let newer = mm_update::notes::load(&dir, mm_know::DATED);
+        if !newer.is_empty() {
+            mm_know::use_newer(newer);
+        }
+    }
+
     /// Notice the apps on this computer. Returns the ones installed since the last time, so the person can
     /// be told that MarsMelo knows its way around them. Nothing is opened.
     pub async fn note_installed_apps(&self) -> Vec<String> {

@@ -5,7 +5,7 @@
 //! The quick model gets the one or two guides that fit the task at the start, and can look up more.
 
 use serde::Serialize;
-use std::sync::OnceLock;
+use std::sync::RwLock;
 
 include!(concat!(env!("OUT_DIR"), "/guides.rs"));
 
@@ -43,9 +43,36 @@ pub fn parse(slug: &'static str, text: &'static str) -> Option<Guide> {
     })
 }
 
+/// The date of the notes in `data/`. Change it whenever one of them changes: newer ones from the website
+/// (`mm_update::notes`) replace these only when they are from a later day.
+pub const DATED: &str = "2026-12-28";
+
+static ALL: RwLock<Option<&'static [Guide]>> = RwLock::new(None);
+
 pub fn all() -> &'static [Guide] {
-    static ALL: OnceLock<Vec<Guide>> = OnceLock::new();
-    ALL.get_or_init(|| FILES.iter().filter_map(|(s, t)| parse(s, t)).collect())
+    if let Some(a) = *ALL.read().unwrap() {
+        return a;
+    }
+    ALL.write().unwrap().get_or_insert_with(|| FILES.iter().filter_map(|(s, t)| parse(s, t)).collect::<Vec<_>>().leak())
+}
+
+/// The text of a built-in note, as it is in `data/`.
+pub fn built_in(slug: &str) -> Option<&'static str> {
+    FILES.iter().find(|(s, _)| *s == slug).map(|(_, t)| *t)
+}
+
+/// Use these notes over the built-in ones with the same name. Happens at most once a day, so what they
+/// replace is not given back.
+pub fn use_newer(notes: Vec<(String, String)>) {
+    let mut now: Vec<Guide> = FILES.iter().filter_map(|(s, t)| parse(s, t)).collect();
+    for (slug, text) in notes {
+        let Some(g) = parse(slug.leak(), text.leak()) else { continue };
+        match now.iter_mut().find(|x| x.slug == g.slug) {
+            Some(old) => *old = g,
+            None => now.push(g),
+        }
+    }
+    *ALL.write().unwrap() = Some(now.leak());
 }
 
 fn words(s: &str) -> Vec<String> {

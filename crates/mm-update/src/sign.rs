@@ -107,6 +107,11 @@ impl TrustedKey {
 
     /// Check an armored SSHSIG `signature` over `message` (the exact bytes of `SHA256SUMS`).
     pub fn verify(&self, message: &[u8], signature: &str) -> Result<(), SignError> {
+        self.verify_in(NAMESPACE, message, signature)
+    }
+
+    /// The same for something else than a release: `namespace` says what was signed.
+    pub fn verify_in(&self, namespace: &str, message: &[u8], signature: &str) -> Result<(), SignError> {
         let raw = unarmor(signature)?;
         let mut r = Reader::new(&raw);
         if r.take(6)? != b"SSHSIG" {
@@ -124,7 +129,7 @@ impl TrustedKey {
         let hash_alg = r.string()?.to_vec();
         let sig_blob = r.string()?;
         r.finish()?;
-        if ns != NAMESPACE.as_bytes() {
+        if ns != namespace.as_bytes() {
             return Err(SignError::Invalid);
         }
         let digest: Vec<u8> = match hash_alg.as_slice() {
@@ -205,6 +210,11 @@ fn unarmor(text: &str) -> Result<Vec<u8>, SignError> {
 /// without ssh-keygen.
 #[doc(hidden)]
 pub fn sign_for_tests(seed: [u8; 32], message: &[u8]) -> (String, String) {
+    sign_in_for_tests(NAMESPACE, seed, message)
+}
+
+#[doc(hidden)]
+pub fn sign_in_for_tests(namespace: &str, seed: [u8; 32], message: &[u8]) -> (String, String) {
     use ed25519_dalek::Signer;
     let sk = SigningKey::from_bytes(&seed);
     let mut pk_blob = Vec::new();
@@ -212,7 +222,7 @@ pub fn sign_for_tests(seed: [u8; 32], message: &[u8]) -> (String, String) {
     put_string(&mut pk_blob, sk.verifying_key().as_bytes());
     let digest = Sha512::digest(message);
     let mut signed = b"SSHSIG".to_vec();
-    put_string(&mut signed, NAMESPACE.as_bytes());
+    put_string(&mut signed, namespace.as_bytes());
     put_string(&mut signed, b"");
     put_string(&mut signed, b"sha512");
     put_string(&mut signed, &digest);
@@ -223,7 +233,7 @@ pub fn sign_for_tests(seed: [u8; 32], message: &[u8]) -> (String, String) {
     let mut raw = b"SSHSIG".to_vec();
     raw.extend_from_slice(&1u32.to_be_bytes());
     put_string(&mut raw, &pk_blob);
-    put_string(&mut raw, NAMESPACE.as_bytes());
+    put_string(&mut raw, namespace.as_bytes());
     put_string(&mut raw, b"");
     put_string(&mut raw, b"sha512");
     put_string(&mut raw, &sig_blob);

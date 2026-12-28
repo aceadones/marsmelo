@@ -168,6 +168,18 @@ installed apps accept. Generate a new key, ship a release signed with the OLD ke
 public key, then switch signing to the new key. If the old key is already stolen, announce a manual
 re-install from the website.
 
+## Publishing newer app notes
+
+The app carries its notes on other apps (`crates/mm-know/data`) and looks once a day for newer ones at
+`https://nextlayerlabs.pages.dev/marsmelo/ref/`. It accepts them only with a signature by the release key.
+
+1. Change the notes, set `DATED` in `crates/mm-know/src/lib.rs` to today, and run `node crates/mm-know/check.mjs`.
+2. In the site folder: `node docs-src/build.mjs <this repository>/crates/mm-know/data`.
+3. `RELEASE_SIGNING_KEY_FILE=~/.marsmelo-release-key/marsmelo-release scripts/sign-notes.sh <site>/ref/index.json`
+4. Publish the site.
+
+Without step 3 the apps keep the notes they have.
+
 ## Optional secrets (Settings → Secrets and variables → Actions)
 
 | Secret | Effect |

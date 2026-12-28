@@ -5,6 +5,7 @@
 //! local mock server and temp folders, never the real GitHub or /Applications.
 
 pub mod install;
+pub mod notes;
 pub mod release;
 pub mod sign;
 pub mod state;
