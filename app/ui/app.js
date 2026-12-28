@@ -682,13 +682,14 @@ async function pSettings(){
   <h2>Shortcut</h2><div class="card rows">${row('Command bar','Open the command bar from anywhere.',`<input class="input mono" data-s="hotkey" value="${esc(s.hotkey)}" style="width:150px">`)}</div>
   <h2>Voice</h2><div class="card rows">
     ${MMPerm.dictationSupported?`${row('Call shortcut','Press to start or end a hands-free call. Leave empty to turn it off.',`<input class="input mono" data-s="call_hotkey" value="${esc(s.call_hotkey||'')}" placeholder="Alt+Shift+C" style="width:150px">`)}
-    ${row('Talk back during calls','Speak replies while on a call, even if “Speak replies” below is off.',sw('call_speak_replies',s.call_speak_replies!==false))}
+    ${row('Wake phrase','Say it and MarsMelo starts listening, no click needed. The words are checked on this Mac and thrown away; the orange microphone dot stays on in the menu bar while it waits. You can also just tell it: “wake up when I say hey Mars”.',`<div style="display:flex;gap:10px;align-items:center"><input class="input" data-s="wake_phrase" value="${esc(s.wake_phrase||'Hey Mellow')}" placeholder="Hey Mellow" maxlength="40" style="width:150px">${sw('wake',!!s.wake)}</div>`)}
+    ${row('Talk back during calls','Speak replies while on a call, even if “Speak replies” below is off.',sw('call_speak_replies',!!s.call_speak_replies))}
     ${row('Live calls','The call button uses a realtime voice model that hears you and watches your screen (Gemini, OpenAI or OpenRouter). It costs more and talks in its own voice. Off uses this Mac’s speech recognition and your model.',sw('call_live',!!s.call_live))}
     ${row('Send when I stop talking','Start the task as soon as push-to-talk finishes. Off means the words wait in the box for you.',sw('voice_auto_send',s.voice_auto_send!==false))}
     ${sttRows(s)}
     ${row('Language','Speech language, like en-US or de-DE. Leave empty to use your Mac’s language.',`<input class="input mono" data-s="voice_locale" value="${esc(s.voice_locale||'')}" placeholder="System language" style="width:150px">`)}
     ${row('Push-to-talk shortcut','Hold to talk, let go to finish. Leave empty to turn it off.',`<input class="input mono" data-s="push_to_talk_hotkey" value="${esc(s.push_to_talk_hotkey||'')}" placeholder="Alt+Shift+Space" style="width:150px">`)}`:row('Voice input','Dictation and hands-free calls are not available on Windows yet. Use typed commands.', '')}
-    ${row('Speak replies','Short spoken answers with your Mac’s own voice. Nothing leaves your Mac. Esc or the talk shortcut silences it.',seg('speak_replies',[['off','Off'],['when_asked','When I use voice'],['always','Always']],s.speak_replies||'when_asked'))}
+    ${row('Speak replies','Answers are shown on the pill. Turn this on to hear them too, in your Mac’s own voice. Nothing leaves your Mac.',seg('speak_replies',[['off','Off'],['when_asked','When I use voice'],['always','Always']],s.speak_replies||'off'))}
     ${row('Voice','Any voice installed on this Mac.',`<div style="display:flex;gap:8px"><select class="input" id="voice-sel" data-s="speech_voice" style="width:200px"><option value="">System default</option>${s.speech_voice?`<option value="${esc(s.speech_voice)}" selected>${esc(s.speech_voice)}</option>`:''}</select><button class="btn sm" data-act="speak-test">Try it</button></div>`)}
     ${row('Speaking speed','','<div style="display:flex;gap:10px;align-items:center"><input class="range" type="range" min="0.6" max="1.6" step="0.1" data-s="speech_rate" data-num="1" value="'+(s.speech_rate||1)+'"><b id="sr-v" style="width:36px">'+Number(s.speech_rate||1).toFixed(1)+'×</b></div>')}
     <div data-slot="perm" hidden></div>
@@ -783,6 +784,7 @@ async function newTask(){
 }
 // A new conversation started elsewhere (the command bar): the next request is a fresh chat.
 // The top-left Marsmelo menu: Settings… and Permissions….
+listen('wake',e=>{const m=e.payload&&e.payload.error;if(m)toast('Wake phrase: '+m,'err');});
 listen('menu-nav',async e=>{const o=e.payload||{};await navigate(o.page||'settings');if(!o.section)return;
   for(let i=0;i<40;i++){const h=[...document.querySelectorAll('#view h2')].find(x=>x.textContent.trim()===o.section);if(h){h.scrollIntoView({block:'start',behavior:'smooth'});return;}await new Promise(r=>setTimeout(r,50));}});
 listen('conversation',()=>{if(S.page==='home'&&!running()&&S.chatId!=null){navigate('home',null);}});

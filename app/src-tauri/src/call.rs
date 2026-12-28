@@ -49,6 +49,8 @@ pub struct CallState {
     next: AtomicU64,
     pill_pos: Mutex<Option<(f64, f64)>>,
     pill_loaded: AtomicBool,
+    /// When waiting for the wake phrase last failed (no microphone, no permission), and what was said then.
+    wake_failed: Mutex<Option<(Instant, String)>>,
 }
 
 impl CallState {
@@ -63,6 +65,8 @@ struct Live {
     child: Mutex<Option<Child>>,
     core: Mutex<Core>,
     stop: AtomicBool,
+    /// Only listening for the wake phrase: nothing is shown, kept or acted on.
+    waiting: AtomicBool,
     t0: Instant,
 }
 
@@ -81,7 +85,19 @@ struct Core {
     last_status: String,
     last_queued: usize,
     last_text: String,
+    /// The segment that began with the wake phrase: the phrase itself is not part of the request.
+    woke_in: Option<i64>,
+    /// Started by the wake phrase: goes back to waiting when nothing is said for a while.
+    woke: bool,
+    last_busy: u64,
 }
+
+/// After "Hey Mellow", how long it keeps listening with nothing said and nothing to do.
+const WAKE_REST_MS: u64 = 12_000;
+/// While waiting, what was heard is thrown away after this many words.
+const WAKE_FORGET_WORDS: usize = 14;
+/// After a failure (no microphone, permission missing), try again this much later.
+const WAKE_RETRY: Duration = Duration::from_secs(300);
 
 impl Live {
     fn now(&self) -> u64 {
@@ -131,6 +147,18 @@ pub fn start(app: &AppHandle) -> R<()> {
     if st.live.active() {
         return Err("You are on a live call. End it first.".into());
     }
+    // Already listening for the wake phrase: the same microphone session becomes the call.
+    let waiting = st.call.live.lock().unwrap().clone().filter(|l| l.waiting.load(Ordering::SeqCst));
+    if let Some(live) = waiting {
+        wake_up(app, &live, None);
+        return Ok(());
+    }
+    open(app, false)
+}
+
+/// Start the listening process: as a call, or waiting for the wake phrase.
+fn open(app: &AppHandle, waiting: bool) -> R<()> {
+    let st = app.state::<AppState>();
     let path = sidecar_path()?;
     let cfg = st.rt.settings();
     let mut cmd = Command::new(path);
@@ -153,12 +181,15 @@ pub fn start(app: &AppHandle) -> R<()> {
         child: Mutex::new(Some(child)),
         core: Mutex::new(Core::default()),
         stop: AtomicBool::new(false),
+        waiting: AtomicBool::new(waiting),
         t0: Instant::now(),
     });
     *st.call.live.lock().unwrap() = Some(live.clone());
-    st.speaker.stop();
-    apply(app, UiAction::Start);
-    emit(app, json!({"type": "state", "state": "starting"}));
+    if !waiting {
+        st.speaker.stop();
+        apply(app, UiAction::Start);
+        emit(app, json!({"type": "state", "state": "starting"}));
+    }
 
     // Track what the run is doing: a question waiting for an answer.
     let l2 = live.clone();
@@ -180,7 +211,9 @@ pub fn start(app: &AppHandle) -> R<()> {
                 on_sidecar(&a1, &l1, v);
             }
         }
-        if !l1.stop.load(Ordering::SeqCst) {
+        if l1.waiting.load(Ordering::SeqCst) && !l1.stop.load(Ordering::SeqCst) {
+            wake_failed(&a1, id, "Listening for the wake phrase stopped.");
+        } else if !l1.stop.load(Ordering::SeqCst) {
             emit(&a1, json!({"type": "error", "message": "Call mode stopped unexpectedly. Start it again.", "fatal": true}));
             finish(&a1, id, "stopped unexpectedly");
         }
@@ -213,9 +246,123 @@ fn finish(app: &AppHandle, id: u64, reason: &str) {
             let _ = c.wait();
         });
     }
+    if live.waiting.load(Ordering::SeqCst) {
+        return; // nobody saw it start
+    }
     apply(app, UiAction::End);
     hide_pill(app);
     emit(app, json!({"type": "ended", "reason": reason}));
+}
+
+// ------------------------------------------------------------------ the wake phrase
+
+/// The phrase was heard (or a call was started by hand): from now on this is a call.
+fn wake_up(app: &AppHandle, live: &Arc<Live>, segment: Option<i64>) {
+    let now = live.now();
+    {
+        let mut c = live.core.lock().unwrap();
+        *c = Core { latest_gen: c.latest_gen, committed_gen: c.committed_gen, ..Core::default() };
+        c.woke = segment.is_some();
+        c.woke_in = segment;
+        c.last_busy = now;
+        if segment.is_none() {
+            // Whatever was said before the button was pressed is not a request.
+            c.committed_gen = c.latest_gen;
+        }
+    }
+    if segment.is_none() {
+        live.send("commit");
+    }
+    live.waiting.store(false, Ordering::SeqCst);
+    app.state::<AppState>().speaker.stop();
+    apply(app, UiAction::Start);
+    emit(app, json!({"type": "state", "state": "listening"}));
+}
+
+/// Nothing more was said: wait for the phrase again.
+fn doze(app: &AppHandle, live: &Arc<Live>) {
+    live.waiting.store(true, Ordering::SeqCst);
+    live.send("commit");
+    {
+        let mut c = live.core.lock().unwrap();
+        c.ep.reset();
+        c.last_text.clear();
+        c.woke_in = None;
+    }
+    apply(app, UiAction::End);
+    hide_pill(app);
+    emit(app, json!({"type": "ended", "reason": "waiting"}));
+}
+
+fn wake_failed(app: &AppHandle, id: u64, why: &str) {
+    *app.state::<AppState>().call.wake_failed.lock().unwrap() = Some((Instant::now(), why.to_string()));
+    finish(app, id, "wake");
+    let _ = app.emit("wake", json!({"error": why}));
+}
+
+/// Keep the wake listener in step with the settings, for as long as the app runs. It gives way to calls,
+/// push-to-talk and live calls, and comes back afterwards.
+pub fn watch_wake(app: &AppHandle) {
+    if cfg!(windows) {
+        return; // the on-device listener is Mac only
+    }
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let mut before = None;
+        loop {
+            std::thread::sleep(Duration::from_millis(700));
+            let st = app.state::<AppState>();
+            let s = st.rt.settings();
+            let set = (s.wake, s.wake_phrase.clone(), s.voice_locale.clone());
+            if before.as_ref() != Some(&set) {
+                // Switched on again, or changed: a past failure does not count any more.
+                *st.call.wake_failed.lock().unwrap() = None;
+                before = Some(set);
+            }
+            let busy = st.voice.cur.lock().map(|c| c.is_some()).unwrap_or(false) || st.live.active();
+            let want = s.wake && s.onboarded && !busy && !crate::reset::in_progress();
+            let live = st.call.live.lock().unwrap().clone();
+            match live {
+                Some(l) if !want && l.waiting.load(Ordering::SeqCst) => finish(&app, l.id, "wake"),
+                None if want => {
+                    let rest = st.call.wake_failed.lock().unwrap().as_ref().is_some_and(|(at, _)| at.elapsed() < WAKE_RETRY);
+                    if !rest && let Err(e) = open(&app, true) {
+                        *st.call.wake_failed.lock().unwrap() = Some((Instant::now(), e.clone()));
+                        let _ = app.emit("wake", json!({"error": e}));
+                    }
+                }
+                _ => {}
+            }
+        }
+    });
+}
+
+/// While waiting: look for the phrase, and forget everything else.
+fn while_waiting(app: &AppHandle, live: &Arc<Live>, v: &Value) -> bool {
+    match v["type"].as_str() {
+        Some("partial" | "segment") => {
+            let (g, text) = (v["gen"].as_i64().unwrap_or(0), v["text"].as_str().unwrap_or(""));
+            {
+                let mut c = live.core.lock().unwrap();
+                c.latest_gen = c.latest_gen.max(g);
+                if g <= c.committed_gen {
+                    return false;
+                }
+            }
+            if mm_core::wake::heard(text, &app.state::<AppState>().rt.settings().wake_phrase).is_some() {
+                wake_up(app, live, Some(g));
+                return true;
+            }
+            if text.split_whitespace().count() > WAKE_FORGET_WORDS {
+                live.send("commit");
+                let mut c = live.core.lock().unwrap();
+                c.committed_gen = c.latest_gen;
+            }
+        }
+        Some("error") if v["fatal"].as_bool().unwrap_or(false) => wake_failed(app, live.id, v["message"].as_str().unwrap_or("The microphone is not available.")),
+        _ => {}
+    }
+    false
 }
 
 pub fn end(app: &AppHandle, reason: &str) {
@@ -237,6 +384,9 @@ pub fn toggle(app: &AppHandle) -> R<()> {
 // ------------------------------------------------------------------ sidecar events
 
 fn on_sidecar(app: &AppHandle, live: &Arc<Live>, v: Value) {
+    if live.waiting.load(Ordering::SeqCst) && !while_waiting(app, live, &v) {
+        return;
+    }
     let now = live.now();
     match v["type"].as_str() {
         Some("level") => {
@@ -258,6 +408,13 @@ fn on_sidecar(app: &AppHandle, live: &Arc<Live>, v: Value) {
             if g <= c.committed_gen || c.mic_muted {
                 return;
             }
+            // "Hey Mellow, open Spotify": the request is what comes after the phrase.
+            let after = (c.woke_in == Some(g)).then(|| mm_core::wake::heard(text, &app.state::<AppState>().rt.settings().wake_phrase));
+            let text = match &after {
+                None => text,
+                Some(Some(rest)) if !rest.is_empty() => rest,
+                Some(_) => return,
+            };
             // While Marsmelo talks the mic stays open: its own voice coming back is dropped, and the
             // person talking over it stops the voice at once so they are heard.
             if now < c.echo_until {
@@ -308,6 +465,9 @@ fn tick_loop(app: &AppHandle, live: &Arc<Live>) {
     let st = app.state::<AppState>();
     while !live.stop.load(Ordering::SeqCst) {
         std::thread::sleep(Duration::from_millis(100));
+        if live.waiting.load(Ordering::SeqCst) {
+            continue;
+        }
         let now = live.now();
         early_driver(app).tick();
         let speaking = st.speaker.is_speaking();
@@ -354,6 +514,13 @@ fn tick_loop(app: &AppHandle, live: &Arc<Live>) {
             if !busy && let Some(next) = c.queue.pop() {
                 c.last_send = now;
                 sends.push(next);
+            }
+            if busy || running || !c.ep.is_empty() || !c.last_text.is_empty() || ui.muted {
+                c.last_busy = now;
+            } else if c.woke && now > c.last_busy + WAKE_REST_MS && st.rt.settings().wake {
+                drop(c);
+                doze(app, live);
+                continue;
             }
             status = status_label(ui.muted, speaking, running || now < c.last_send + 1500, !c.ep.is_empty()).to_string();
             queued = c.queue.len();

@@ -41,6 +41,7 @@ pub mod tools;
 pub mod webctx;
 pub mod undo;
 pub mod unfinished;
+pub mod wake;
 pub mod watch;
 
 use agent::{Agent, Emit, Inbox};
@@ -59,6 +60,9 @@ pub use mm_usage;
 
 const KEYCHAIN_SERVICE: &str = "Marsmelo";
 const KEYCHAIN_OPENROUTER: &str = "openrouter-api-key";
+
+/// See [`Settings::version`].
+const SETTINGS_VERSION: u32 = 2;
 
 /// How Marsmelo acts on the Mac (Practice is the separate dry-run switch).
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, Default)]
@@ -137,6 +141,11 @@ pub struct Settings {
     /// The call button starts a Live call (a realtime voice model hears you and sees the screen)
     /// instead of the hands-free call (this Mac's speech recognition and the chosen model).
     pub call_live: bool,
+    /// Start listening when the wake phrase is heard (on-device; off until the person turns it on).
+    pub wake: bool,
+    pub wake_phrase: String,
+    /// Counts one-time changes to what older versions saved (see [`Settings::from_json`]).
+    pub version: u32,
     /// "system" | "light" | "dark"
     pub theme: String,
     /// Colour of the Island, the bar's pill and the call pill: "#rrggbb", empty for the default.
@@ -245,7 +254,8 @@ impl Settings {
     }
 
     /// Read stored settings, upgrading older ones: a saved `move_pointer: true`
-    /// becomes Visual mode, `false` becomes Background.
+    /// becomes Visual mode, `false` becomes Background. Before version 2 replies were spoken by default;
+    /// now they are shown on the pill, so the old default becomes silence ("always" was a choice and stays).
     pub fn from_json(raw: &str) -> Result<Settings> {
         let mut v: serde_json::Value = serde_json::from_str(raw)?;
         if let Some(o) = v.as_object_mut()
@@ -253,6 +263,15 @@ impl Settings {
             && let Some(mp) = o.get("move_pointer").and_then(|m| m.as_bool())
         {
             o.insert("mode".into(), serde_json::json!(if mp { Mode::Visual } else { Mode::Background }));
+        }
+        if let Some(o) = v.as_object_mut()
+            && o.get("version").and_then(|x| x.as_u64()).unwrap_or(1) < 2
+        {
+            if o.get("speak_replies").is_none_or(|m| m == "when_asked") {
+                o.insert("speak_replies".into(), "off".into());
+                o.insert("call_speak_replies".into(), false.into());
+            }
+            o.insert("version".into(), SETTINGS_VERSION.into());
         }
         let whole = serde_json::from_value(v.clone());
         if whole.is_err()
@@ -296,8 +315,11 @@ impl Default for Settings {
             voice_auto_send: true,
             push_to_talk_hotkey: if cfg!(windows) { "Ctrl+Alt+Shift+Space" } else { "Alt+Shift+Space" }.into(),
             call_hotkey: if cfg!(windows) { "Ctrl+Alt+Shift+C" } else { "Alt+Shift+C" }.into(),
-            call_speak_replies: true,
+            call_speak_replies: false,
             call_live: false,
+            wake: false,
+            wake_phrase: wake::DEFAULT.into(),
+            version: SETTINGS_VERSION,
             theme: "system".into(),
             pill_color: String::new(),
             onboarded: false,
@@ -308,7 +330,7 @@ impl Default for Settings {
             notify: true,
             dream: true,
             screen_diff: true,
-            speak_replies: speech::SpeakReplies::WhenAsked,
+            speak_replies: speech::SpeakReplies::Off,
             speech_voice: String::new(),
             speech_rate: 1.0,
             auto_check_updates: true,
@@ -602,6 +624,7 @@ impl Runtime {
     pub fn save_settings(&self, s: &Settings) -> Result<()> {
         let mut s = s.clone();
         s.custom_instructions = clip_instructions(&s.custom_instructions);
+        s.wake_phrase = wake::tidy(&s.wake_phrase).unwrap_or_else(|_| wake::DEFAULT.into());
         s.daily_cap_usd = if s.daily_cap_usd.is_finite() { s.daily_cap_usd.clamp(0.0, 100_000.0) } else { 0.0 };
         self.store.set_setting("settings", &serde_json::to_string(&s)?)
     }
@@ -850,7 +873,7 @@ impl Runtime {
         }
         // "make the pill red", "be quiet", "talk slower": Marsmelo's own look and voice, no model.
         if let Some(change) = selfset::parse(task) {
-            return self.run_self_change(reservation, change, task, chat_id, emit).await;
+            return self.run_self_change(origin, reservation, change, task, chat_id, emit).await;
         }
         // "tell me when Safari says Done", "stop watching": a watch starts, no model.
         if settings.instant_commands
@@ -1286,6 +1309,17 @@ mod tests {
         assert_eq!(Settings::from_json(&json).unwrap().update_channel, Channel::Beta);
         // A value from some future build never wipes the other settings.
         assert_eq!(Settings::from_json(r#"{"update_channel":"nightly","hotkey":"Alt+X"}"#).unwrap().update_channel, Channel::Stable);
+    }
+
+    #[test]
+    fn replies_became_silent_once() {
+        let s = Settings::from_json(r#"{"speak_replies": "when_asked", "call_speak_replies": true}"#).unwrap();
+        assert_eq!((s.speak_replies, s.call_speak_replies), (speech::SpeakReplies::Off, false));
+        let s = Settings::from_json(r#"{"speak_replies": "always", "call_speak_replies": true}"#).unwrap();
+        assert_eq!((s.speak_replies, s.call_speak_replies), (speech::SpeakReplies::Always, true));
+        // Chosen again later: it stays.
+        let s = Settings::from_json(r#"{"version": 2, "speak_replies": "when_asked", "call_speak_replies": true}"#).unwrap();
+        assert_eq!((s.speak_replies, s.call_speak_replies), (speech::SpeakReplies::WhenAsked, true));
     }
 
     #[test]

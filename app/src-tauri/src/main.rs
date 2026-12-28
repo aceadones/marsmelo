@@ -2145,6 +2145,7 @@ fn main() {
                 menu.insert(&login, 9)?;
             }
             *app.state::<updates::TrayItem>().0.lock().unwrap() = Some(upd);
+            call::watch_wake(&handle);
             // Keep the checkmarks in step with the mode, whoever changed it.
             {
                 let (b, v, a, app2) = (bg_item.clone(), vis_item.clone(), away_item.clone(), handle.clone());

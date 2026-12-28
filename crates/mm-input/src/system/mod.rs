@@ -13,7 +13,7 @@ use mac as platform;
 #[cfg(windows)]
 use win as platform;
 
-pub use platform::{hide_app, media_key, open_url_in, quit_app, running_apps, set_muted, set_volume};
+pub use platform::{hide_app, media_key, open_url_in, quit_app, running_apps, set_dark, set_muted, set_volume};
 #[cfg(target_os = "macos")]
 pub use mac::{frontmost_pid, installed_bundle_path, running_bundle_path};
 #[cfg(windows)]

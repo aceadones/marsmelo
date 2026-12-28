@@ -83,6 +83,23 @@ pub fn set_muted(muted: bool) -> Result<()> {
     unsafe { v.SetMute(muted, std::ptr::null()) }.map_err(|e| anyhow!("could not change mute: {e}"))
 }
 
+/// Dark or light colours for Windows and its apps.
+pub fn set_dark(dark: bool) -> Result<()> {
+    use std::os::windows::process::CommandExt;
+    for name in ["AppsUseLightTheme", "SystemUsesLightTheme"] {
+        let ok = std::process::Command::new("reg.exe")
+            .args(["add", r"HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "/v", name, "/t", "REG_DWORD", "/d", if dark { "0" } else { "1" }, "/f"])
+            .creation_flags(0x0800_0000) // no console window
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()?;
+        if !ok.success() {
+            return Err(anyhow!("Windows did not take the new colours"));
+        }
+    }
+    Ok(())
+}
+
 /// Apps with a window on the taskbar, without this process.
 pub fn running_apps() -> Vec<RunningApp> {
     let me = std::process::id();

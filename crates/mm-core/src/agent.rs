@@ -1103,7 +1103,7 @@ impl Agent {
                 if r.ok {
                     self.trail.lock().unwrap().did(done_before, here);
                 }
-                if r.ok && !matches!(call.name.as_str(), "get_help" | "look_up" | "say" | "remember" | "done" | "ask_user" | "wait" | "repeat" | "watch" | "set_mode_intent") && !draw::is_draw_tool(&call.name) {
+                if r.ok && !matches!(call.name.as_str(), "get_help" | "look_up" | "set_setting" | "open_page" | "say" | "remember" | "done" | "ask_user" | "wait" | "repeat" | "watch" | "set_mode_intent") && !draw::is_draw_tool(&call.name) {
                     if let Some(h) = crate::learn::habit(&call.name, &text) {
                         self.app_steps.lock().unwrap().push((view.app.clone(), h));
                     }
@@ -1273,7 +1273,10 @@ impl Agent {
             }
             "say" => {
                 self.emit(Event::Say { text: s("text") });
-                if let Some(b) = draw::answer_bubble(&s("text"), self.pointer()) {
+                // The pill shows it; the old pills had no room for an answer.
+                if self.settings.legacy_pills
+                    && let Some(b) = draw::answer_bubble(&s("text"), self.pointer())
+                {
                     self.emit(b);
                 }
                 StepResult::ok("shown")
@@ -1327,6 +1330,26 @@ impl Agent {
                 let app = args["app"].as_str().filter(|a| !a.trim().is_empty()).unwrap_or(&view.app).to_string();
                 StepResult::ok(self.rt.look_up(&s("question"), Some(&app)))
             }
+            "set_setting" => {
+                let mut now = self.rt.settings();
+                match crate::selfset::set_by_name(&mut now, &s("name"), &s("value")) {
+                    Ok(said) => {
+                        self.rt.save_settings(&now)?;
+                        self.emit(Event::SettingsChanged);
+                        StepResult::ok(said)
+                    }
+                    Err(why) => StepResult::fail(why),
+                }
+            }
+            // Someone at a phone does not see this screen.
+            "open_page" => match crate::selfset::known_page(&s("page")) {
+                Some(_) if self.origin.from_outside() => StepResult::fail("the person is not at this computer"),
+                Some(page) => {
+                    self.emit(Event::OpenPage { page: page.into() });
+                    StepResult::ok("opened")
+                }
+                None => StepResult::fail("no such page"),
+            },
             // The run loop does the asking once this reply is over.
             "get_help" => {
                 *self.help_wanted.lock().unwrap() = Some(tools::short(&s("why"), 200));
@@ -1626,7 +1649,9 @@ impl Agent {
             if resp.tool_calls.is_empty() {
                 // A plain answer: show it and finish.
                 let text = if resp.text.trim().is_empty() { "Done.".to_string() } else { resp.text.trim().to_string() };
-                if let Some(b) = draw::answer_bubble(&text, self.pointer()) {
+                if self.settings.legacy_pills
+                    && let Some(b) = draw::answer_bubble(&text, self.pointer())
+                {
                     self.emit(b);
                 }
                 return finish(RunStatus::Answered, text, steps, usage);
@@ -2635,7 +2660,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn draw_tools_land_on_real_controls_and_a_short_say_is_also_a_bubble() {
+    async fn draw_tools_land_on_real_controls() {
         let calls = vec![
             call("draw_circle", json!({"target": 1})),
             call("label", json!({"target": 1, "text": "Start here"})),
@@ -2647,7 +2672,8 @@ mod tests {
         assert_eq!(shapes[0]["kind"], "circle");
         assert!(shapes[0]["x"].as_f64().unwrap() < 250.0, "circle must surround the New Message button at x=250");
         assert_eq!(shapes[1]["text"], "Start here");
-        assert_eq!(shapes[2]["kind"], "bubble");
+        assert_eq!(shapes.len(), 2, "what it says is shown on the pill, not as a second bubble");
+        assert!(evs.iter().any(|e| matches!(e, Event::Say { text } if text == "Click it.")));
         assert!(evs.iter().any(|e| matches!(e, Event::Step { tool, status: StepStatus::Failed, .. } if tool == "draw_circle")));
     }
 

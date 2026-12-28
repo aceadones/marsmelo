@@ -252,6 +252,10 @@ pub fn on_event(app: &AppHandle, e: &Event) {
             ist.awaiting.store(true, Ordering::SeqCst);
             show(app);
         }
+        Event::OpenPage { page } => {
+            crate::show_main(app.clone());
+            let _ = app.emit_to("main", "menu-nav", json!({"page": page}));
+        }
         // A watch keeps the capsule up while it waits, and shows what it found.
         Event::WatchStarted { .. } | Event::WatchFired { .. } => show(app),
         Event::Speed { .. } | Event::SettingsChanged => {

@@ -92,6 +92,34 @@ pub fn set_muted(muted: bool) -> Result<()> {
     Ok(())
 }
 
+/// Dark or light appearance for the whole Mac, at once.
+pub fn set_dark(dark: bool) -> Result<()> {
+    type Get = unsafe extern "C" fn() -> bool;
+    type Set = unsafe extern "C" fn(bool);
+    unsafe extern "C" {
+        fn dlopen(path: *const std::ffi::c_char, mode: i32) -> *mut c_void;
+        fn dlsym(lib: *mut c_void, name: *const std::ffi::c_char) -> *mut c_void;
+    }
+    // The call behind the switch in System Settings: no permission needed and nothing to wait for. It is not
+    // a documented one, so it is looked up by name and checked afterwards.
+    let done = unsafe {
+        let lib = dlopen(c"/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight".as_ptr(), 1);
+        let (get, set) = if lib.is_null() {
+            (std::ptr::null_mut(), std::ptr::null_mut())
+        } else {
+            (dlsym(lib, c"SLSGetAppearanceThemeLegacy".as_ptr()), dlsym(lib, c"SLSSetAppearanceThemeLegacy".as_ptr()))
+        };
+        !get.is_null() && !set.is_null() && {
+            std::mem::transmute::<*mut c_void, Set>(set)(dark);
+            std::mem::transmute::<*mut c_void, Get>(get)() == dark
+        }
+    };
+    if !done {
+        osascript(&format!("tell application \"System Events\" to tell appearance preferences to set dark mode to {dark}"))?;
+    }
+    Ok(())
+}
+
 fn running(target: &str) -> Vec<objc2::rc::Retained<objc2_app_kit::NSRunningApplication>> {
     let want = target.to_lowercase();
     NSWorkspace::sharedWorkspace()

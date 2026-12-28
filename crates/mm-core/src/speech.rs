@@ -10,9 +10,10 @@ use std::sync::Mutex;
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum SpeakReplies {
+    /// Answers are shown on the pill.
+    #[default]
     Off,
     /// Only when the request came by voice.
-    #[default]
     WhenAsked,
     Always,
 }
@@ -353,7 +354,7 @@ mod tests {
         assert!(should_speak(SpeakReplies::WhenAsked, true));
         assert!(!should_speak(SpeakReplies::WhenAsked, false));
         assert!(should_speak(SpeakReplies::Always, false));
-        assert_eq!(SpeakReplies::default(), SpeakReplies::WhenAsked);
+        assert_eq!(SpeakReplies::default(), SpeakReplies::Off, "answers are shown on the pill");
     }
 
     #[test]

@@ -304,6 +304,8 @@ pub(crate) fn mac_system(op: &str, arg: &str) -> Result<()> {
         "set_volume" => sys::set_volume(arg.parse().map_err(|_| anyhow!("bad volume {arg}"))?),
         "mute" => sys::set_muted(true),
         "unmute" => sys::set_muted(false),
+        "dark_mode" => sys::set_dark(true),
+        "light_mode" => sys::set_dark(false),
         "zoom_window" => zoom_window(),
         #[cfg(windows)]
         "empty_recycle_bin" => sys::empty_recycle_bin(),
