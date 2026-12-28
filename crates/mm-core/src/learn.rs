@@ -4,8 +4,9 @@
 
 use crate::{Runtime, tools};
 
-/// Room for guides in the instructions: about 1,000 tokens, or a quarter of that for a small local model.
-const GUIDE_CHARS: usize = 4_400;
+/// Room for guides in the instructions: about 600 tokens, or half of that for a small local model. They go
+/// with every step; the rest is a free `look_up` away.
+const GUIDE_CHARS: usize = 2_400;
 const GUIDE_CHARS_SMALL: usize = 1_100;
 
 /// A step worth remembering for an app: buttons, keys and menu items, never what was typed or a row that

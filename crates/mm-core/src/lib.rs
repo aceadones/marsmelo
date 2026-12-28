@@ -989,6 +989,11 @@ impl Runtime {
         let can_delegate = !agents.is_empty() && model != "offline-demo" && !settings.practice && !origin.from_outside();
         let profile = settings.model_profile(&model);
         let mut tool_specs = tools::builtin_tools(can_delegate);
+        let before = history.iter().rev().find(|m| m.role == mm_models::Role::User).and_then(|m| match &m.content {
+            Some(mm_models::Content::Text(t)) => Some(t.as_str()),
+            _ => None,
+        }).unwrap_or_default();
+        tools::fitting(&mut tool_specs, &format!("{task} {before}"));
         let connector_names = if !tools::connectors_allowed(origin, &settings) {
             vec![]
         } else {

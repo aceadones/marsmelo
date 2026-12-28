@@ -102,6 +102,26 @@ pub const CORE_TOOLS: &[&str] = &["press", "set_text", "click", "click_at", "typ
 /// Most connector tools a small model is shown.
 const SLIM_CONNECTOR_TOOLS: usize = 6;
 
+/// Leave out the tools a request has no use for. Every tool is sent, and paid for, with every step.
+/// `said` is the request and what the person said just before it.
+pub fn fitting(tools: &mut Vec<ToolSpec>, said: &str) {
+    const ITSELF: &[&str] = &[
+        "marsmelo", "marshmallow", "marsmallow", "mellow", "yourself", "you", "your", "setting", "settings", "preferences", "theme", "dark", "light", "pill", "island", "voice", "speak",
+        "speaking", "talk", "talking", "quiet", "silent", "mute", "wake", "mode", "background", "visual", "notifications", "notification", "notify", "ask", "asking", "local", "colour", "color",
+        "memory", "plugin", "plugins", "bot", "bots", "usage", "spend", "routine", "routines", "timeline", "page",
+    ];
+    const PARTS: &[&str] = &["also", "meanwhile", "while", "both", "each", "bot", "bots", "background", "parallel", "same", "together", "separately", "claude", "codex", "plus"];
+    let low = said.to_lowercase();
+    let words: Vec<&str> = low.split(|c: char| !c.is_alphanumeric()).collect();
+    let any = |list: &[&str]| words.iter().any(|w| list.contains(w));
+    let (itself, parts) = (any(ITSELF), any(PARTS) || (words.len() >= 14 && any(&["and", "then"])));
+    tools.retain(|t| match t.name.as_str() {
+        "set_setting" | "open_page" => itself,
+        "start_bot" => parts,
+        _ => true,
+    });
+}
+
 /// Cut a tool list down for a small model: the core tools, a few connector tools, and one short sentence of
 /// description each. The model is told in its prompt that nothing else exists.
 pub fn slim_tools(tools: Vec<ToolSpec>) -> Vec<ToolSpec> {
@@ -427,6 +447,32 @@ pub fn short(s: &str, n: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_plain_request_is_not_sent_tools_it_has_no_use_for() {
+        let names = |said: &str| {
+            let mut t = builtin_tools(true);
+            fitting(&mut t, said);
+            t.into_iter().map(|t| t.name).collect::<Vec<_>>()
+        };
+        let has = |said: &str, tool: &str| names(said).iter().any(|n| n == tool);
+        assert!(!has("open a new email to Sam", "set_setting") && !has("open a new email to Sam", "start_bot"));
+        assert!(has("open a new email to Sam", "look_up") && has("open a new email to Sam", "get_help"));
+        assert!(has("make your voice deeper", "set_setting") && has("stop asking me every time", "open_page"));
+        assert!(has("check my mail and see what Claude is doing", "start_bot"));
+    }
+
+    /// Everything here goes with every single step, so it costs time and money each time.
+    #[test]
+    fn what_goes_with_every_step_stays_small() {
+        let size = |t: &[ToolSpec]| t.iter().map(|t| t.name.len() + t.description.len() + t.parameters.to_string().len()).sum::<usize>();
+        let all = builtin_tools(false);
+        let mut plain = all.clone();
+        fitting(&mut plain, "write a new email to Sam");
+        let guides: usize = mm_know::for_task("write a new email to Sam in Mail", None, 2, 2_400).iter().map(|(n, t)| n.len() + t.len()).sum();
+        println!("tools {} of {}, guides {guides}", size(&plain), size(&all));
+        assert!(size(&plain) < 9_000 && guides <= 2_600, "tools {}, guides {guides}", size(&plain));
+    }
 
     #[test]
     fn slim_tools_keep_the_core_and_a_few_connectors() {
