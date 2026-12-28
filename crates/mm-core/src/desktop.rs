@@ -114,7 +114,8 @@ impl View {
 
     /// Where typing should go when nothing was named: the field that already has the cursor, else the one
     /// box this window is for (a chat's prompt, a note's page, a search page's box). None when it is not clear.
-    pub fn main_field(&self) -> Option<u32> {
+    /// `prose`: more than a few words, which never belong in a search or address box.
+    pub fn main_field(&self, prose: bool) -> Option<u32> {
         let usable = |n: &&ViewNode| is_field(n) && !n.disabled && n.role != "AXSecureTextField";
         if let Some(n) = self.nodes.iter().filter(usable).find(|n| n.focused) {
             return Some(n.id);
@@ -135,6 +136,7 @@ impl View {
         all.sort_by(|a, b| b.0.total_cmp(&a.0));
         match all[..] {
             [] => None,
+            [(s, _), ..] if prose && s < 0.0 => None,
             [(_, id)] => Some(id),
             // Two boxes that fit about as well: not guessed between.
             [(a, id), (b, _), ..] => (a >= b + 1.0).then_some(id),
@@ -212,31 +214,45 @@ pub fn takes_text(i: &mm_ax::ElementInfo) -> bool {
 
 /// Make sure typing lands somewhere: when nothing that takes text has the cursor, put it in the window's
 /// main text box. True: the cursor is in a text box now (or already was). Never moves it out of one.
-pub fn ready_to_type(d: &dyn Desktop) -> bool {
+pub fn ready_to_type(d: &dyn Desktop, text: &str) -> bool {
     if !d.can_inspect() {
         return true;
     }
-    if d.focused_info().is_some_and(|i| takes_text(&i)) {
+    let now = d.focused_info();
+    // A web page as a whole has the cursor when no box in it does, but also in editors that draw their own
+    // page (Google Docs): look for a better place, and stay when there is none.
+    let page = now.as_ref().is_some_and(|i| i.role == "AXWebArea");
+    if !page && now.is_some_and(|i| takes_text(&i)) {
         return true;
     }
-    let Ok(view) = d.snapshot() else { return false };
-    let Some(n) = view.main_field().and_then(|id| view.node(id)) else { return false };
+    // Apps and web pages move the cursor a moment after they are asked to.
+    let landed = |wait_ms: u64| {
+        let end = Instant::now() + Duration::from_millis(wait_ms);
+        loop {
+            std::thread::sleep(Duration::from_millis(30));
+            if d.focused_info().is_some_and(|i| i.role != "AXWebArea" && takes_text(&i)) {
+                return true;
+            }
+            if Instant::now() >= end {
+                return false;
+            }
+        }
+    };
+    let prose = text.contains('\n') || text.split_whitespace().count() > 12;
+    let Ok(view) = d.snapshot() else { return page };
+    let Some(n) = view.main_field(prose).and_then(|id| view.node(id)) else { return page };
     if n.focused {
         return true;
     }
-    if d.focus(n.id).is_ok() {
-        std::thread::sleep(Duration::from_millis(40));
-        if d.focused_info().is_some_and(|i| takes_text(&i)) {
-            return true;
-        }
+    if d.focus(n.id).is_ok() && landed(150) {
+        return true;
     }
     // Many web boxes only take the cursor from a click.
-    let Some((x, y)) = n.frame.map(|f| f.center()) else { return false };
+    let Some((x, y)) = n.frame.map(|f| f.center()) else { return page };
     if d.click(x, y, Button::Left, 1).is_err() {
-        return false;
+        return page;
     }
-    std::thread::sleep(Duration::from_millis(80));
-    d.focused_info().is_some_and(|i| takes_text(&i))
+    landed(300) || page
 }
 
 /// Look for the field called `name` on a fresh screen, waiting up to `wait_ms` for it to appear.
@@ -1832,6 +1848,17 @@ impl Desktop for PracticeDesktop {
 mod tests {
     fn vnode(id: u32, label: &str, actionable: bool) -> ViewNode {
         ViewNode { id, role: "AXButton".into(), label: Some(label.into()), value: None, frame: Some(Rect { x: 10.0, y: 20.0, w: 100.0, h: 20.0 }), actionable, focused: false, disabled: false }
+    }
+
+    #[test]
+    fn long_text_never_goes_to_a_search_box() {
+        let field = |id: u32, role: &str, label: &str, h: f64| ViewNode { id, role: role.into(), label: Some(label.into()), value: None, frame: Some(Rect { x: 0.0, y: 0.0, w: 400.0, h }), actionable: true, focused: false, disabled: false };
+        let view = |nodes| View { app: "Safari".into(), window: None, text: String::new(), took_ms: 0, nodes };
+        let only_search = view(vec![field(1, "AXSearchField", "Search", 30.0)]);
+        assert_eq!(only_search.main_field(false), Some(1), "\"type harry potter\" on a search page");
+        assert_eq!(only_search.main_field(true), None);
+        let chat = view(vec![field(1, "AXSearchField", "Search", 30.0), field(2, "AXTextArea", "Message", 60.0)]);
+        assert_eq!((chat.main_field(false), chat.main_field(true)), (Some(2), Some(2)));
     }
 
     #[test]

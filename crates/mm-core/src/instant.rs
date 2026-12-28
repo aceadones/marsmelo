@@ -271,7 +271,7 @@ fn run_action(d: &dyn Desktop, a: &Action) -> Result<()> {
         Action::Key { combo } => d.key(combo),
         Action::Type { text } => {
             // "type hello" with the cursor nowhere: into the window's main text box.
-            crate::desktop::ready_to_type(d);
+            crate::desktop::ready_to_type(d, text);
             d.type_text(text)
         }
         Action::Scroll { dx, dy } => d.scroll(*dx, *dy),

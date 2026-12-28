@@ -912,8 +912,8 @@ impl Agent {
         if call.name == "type_text" {
             let may = crate::rules::gate_seen(&self.desktop, self.rt.app_rules(), "type_text", args, None).await;
             if !matches!(may.verdict, crate::rules::Verdict::Block { .. }) {
-                let d = self.desktop.clone();
-                no_box = !tokio::task::spawn_blocking(move || crate::desktop::ready_to_type(&*d)).await.unwrap_or(true);
+                let (d, text) = (self.desktop.clone(), args["text"].as_str().unwrap_or_default().to_string());
+                no_box = !tokio::task::spawn_blocking(move || crate::desktop::ready_to_type(&*d, &text)).await.unwrap_or(true);
             }
         }
 
