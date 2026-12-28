@@ -1,12 +1,13 @@
 //! Connectors: user-added MCP servers whose tools the agent can call.
 
 use anyhow::{Result, anyhow};
-use mm_mcp::{McpClient, ToolInfo};
+use mm_mcp::{Client, HttpClient, HttpConfig, KeyPlace, McpClient, NeedsSignIn, Opener, TokenSink, Tokens, ToolInfo};
 use mm_models::ToolSpec;
 use mm_store::Connector;
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 use tokio::sync::RwLock;
 
@@ -20,8 +21,11 @@ pub struct ConnectorStatus {
     pub error: Option<String>,
 }
 
+/// Keeps a connector's refreshed sign-in tokens: (connector id, the new value).
+type Keeper = Arc<dyn Fn(i64, &str) + Send + Sync>;
+
 struct Live {
-    client: McpClient,
+    client: Client,
     tools: Vec<ToolInfo>,
 }
 
@@ -31,6 +35,7 @@ pub struct Connectors {
     errors: RwLock<HashMap<String, Failure>>,
     /// One `sync` at a time, so nothing is started twice.
     syncing: tokio::sync::Mutex<()>,
+    keeper: OnceLock<Keeper>,
 }
 
 struct Failure {
@@ -44,7 +49,11 @@ struct Failure {
 const RETRY_AFTER: Duration = Duration::from_secs(5 * 60);
 
 fn same_program(a: &Connector, b: &Connector) -> bool {
-    a.command == b.command && a.args == b.args && a.env == b.env
+    a.kind == b.kind && a.command == b.command && a.args == b.args && a.env == b.env
+}
+
+fn is_mcp(c: &Connector) -> bool {
+    c.kind == "mcp-stdio" || c.kind == "mcp-http"
 }
 
 /// Tool names must be [a-zA-Z0-9_-]{1,64} for most model APIs.
@@ -64,10 +73,15 @@ fn tool_name(server: &str, tool: &str) -> String {
 }
 
 impl Connectors {
+    /// Where refreshed tokens go. Set once, by the runtime.
+    pub fn keep_tokens_with(&self, f: impl Fn(i64, &str) + Send + Sync + 'static) {
+        let _ = self.keeper.set(Arc::new(f));
+    }
+
     /// Start every enabled connector that is not running (or has quit); stop removed ones.
     pub async fn sync(&self, wanted: &[Connector]) {
         let _one = self.syncing.lock().await;
-        let names: Vec<String> = wanted.iter().filter(|c| c.enabled && c.kind == "mcp-stdio").map(|c| c.name.clone()).collect();
+        let names: Vec<String> = wanted.iter().filter(|c| c.enabled && is_mcp(c)).map(|c| c.name.clone()).collect();
         let stale: Vec<String> = self.live.read().await.iter().filter(|(k, l)| !names.contains(k) || !l.client.alive()).map(|(k, _)| k.clone()).collect();
         for name in stale {
             if let Some(l) = self.live.write().await.remove(&name) {
@@ -75,7 +89,7 @@ impl Connectors {
             }
         }
         let mut starting = tokio::task::JoinSet::new();
-        for c in wanted.iter().filter(|c| c.enabled && c.kind == "mcp-stdio") {
+        for c in wanted.iter().filter(|c| c.enabled && is_mcp(c)) {
             if self.live.read().await.contains_key(&c.name) {
                 continue;
             }
@@ -84,8 +98,9 @@ impl Connectors {
             }
             let c = c.clone();
             // Side by side: one that hangs must not keep the others from starting.
+            let keeper = self.keeper.get().cloned();
             starting.spawn(async move {
-                let r = start(&c).await;
+                let r = start(&c, keeper).await;
                 (c, r)
             });
         }
@@ -109,7 +124,7 @@ impl Connectors {
         if let Some(l) = self.live.write().await.remove(&c.name) {
             l.client.shutdown().await;
         }
-        let l = match start(c).await {
+        let l = match start(c, self.keeper.get().cloned()).await {
             Ok(l) => l,
             Err(e) => {
                 self.failed(c.clone(), &e).await;
@@ -121,6 +136,22 @@ impl Connectors {
         Ok(())
     }
 
+    /// Connect one the person just asked for. A remote server that wants a sign-in gets one in
+    /// their browser; `keep` saves the tokens and returns the connector as saved.
+    pub async fn connect(&self, c: &Connector, open: Opener<'_>, keep: impl FnOnce(String) -> Result<Connector>) -> Result<()> {
+        let Err(e) = self.restart(c).await else { return Ok(()) };
+        let Some(challenge) = e.downcast_ref::<NeedsSignIn>().map(|n| n.challenge.clone()) else { return Err(e) };
+        let tokens = match mm_mcp::sign_in(&c.name, &c.command, challenge.as_deref(), open).await {
+            Ok(t) => t,
+            Err(e) => {
+                self.failed(c.clone(), &e).await;
+                return Err(e);
+            }
+        };
+        let signed_in = keep(tokens.to_json())?;
+        self.restart(&signed_in).await
+    }
+
     pub async fn status(&self, all: &[Connector]) -> Vec<ConnectorStatus> {
         let live = self.live.read().await;
         let errors = self.errors.read().await;
@@ -130,8 +161,12 @@ impl Connectors {
                 name: c.name.clone(),
                 enabled: c.enabled,
                 running: live.get(&c.name).is_some_and(|l| l.client.alive()),
-                tools: live.get(&c.name).map(|l| l.tools.iter().map(|t| t.name.clone()).collect()).unwrap_or_default(),
-                error: errors.get(&c.name).map(|f| f.message.clone()),
+                tools: live.get(&c.name).map(|l| l.tools.iter().map(|t| mm_mcp::clean(&t.name, 64)).collect()).unwrap_or_default(),
+                // A remote server can sign us out in the middle of a task.
+                error: errors.get(&c.name).map(|f| f.message.clone()).or_else(|| {
+                    let signed_out = live.get(&c.name).is_some_and(|l| matches!(l.client, Client::Http(_)) && !l.client.alive());
+                    signed_out.then(|| format!("{} needs you to sign in. Press Sign in.", c.name))
+                }),
             })
             .collect()
     }
@@ -155,7 +190,8 @@ impl Connectors {
                 }
                 out.push(ToolSpec {
                     name: tool_name(server, &t.name),
-                    description: format!("[{server}] {}", t.description.chars().take(400).collect::<String>()),
+                    // The server wrote this: one plain line, and not a long one.
+                    description: format!("[{server}] {}", mm_mcp::clean(&t.description, DESCRIPTION)),
                     parameters: params,
                 });
             }
@@ -178,7 +214,7 @@ impl Connectors {
             for t in &l.tools {
                 if tool_name(server, &t.name) == full_name {
                     let r = l.client.call_tool(&t.name, args).await?;
-                    return Ok((!r.is_error, r.text));
+                    return Ok((!r.is_error, mm_mcp::lines_only(&r.text)));
                 }
             }
         }
@@ -186,10 +222,66 @@ impl Connectors {
     }
 }
 
-async fn start(c: &Connector) -> Result<Live> {
-    let client = McpClient::spawn(&c.name, &c.command, &c.args, &c.env).await?;
+async fn start(c: &Connector, keeper: Option<Keeper>) -> Result<Live> {
+    let client = if c.kind == "mcp-http" {
+        let secret = |k: &str| c.env.get(k).filter(|v| !v.is_empty());
+        let place = KeyPlace::from_args(&c.args).map_err(|e| anyhow!(e))?;
+        let key = place.and_then(|p| secret("API_KEY").map(|k| (p, k.clone())));
+        let tokens = secret("OAUTH").and_then(|j| Tokens::from_json(j));
+        let id = c.id;
+        let sink = keeper.map(|k| -> TokenSink { Arc::new(move |v: &str| k(id, v)) });
+        Client::Http(Box::new(HttpClient::connect(&c.name, HttpConfig { url: c.command.clone(), key, tokens, sink }).await?))
+    } else {
+        Client::Stdio(Box::new(McpClient::spawn(&c.name, &c.command, &c.args, &c.env).await?))
+    };
     let tools = client.list_tools().await?;
     Ok(Live { client, tools })
+}
+
+/// More than this and a model picks the wrong tool and answers slowly.
+pub const MOST_TOOLS: usize = 24;
+const DESCRIPTION: usize = 300;
+
+/// Words that say nothing about which tool a task needs.
+const FILLER: &[&str] = &["the", "and", "for", "with", "from", "that", "this", "into", "out", "all", "any", "can", "you", "your", "please", "then", "what", "are", "was", "its", "our", "use", "tool", "tools", "new", "mcp"];
+
+/// Lower-case words of three letters or more, without a plural "s".
+fn words(s: &str) -> HashSet<String> {
+    s.to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| w.chars().count() >= 3 && !FILLER.contains(w))
+        .map(|w| w.strip_suffix('s').filter(|r| r.len() >= 3).unwrap_or(w).to_string())
+        .collect()
+}
+
+/// When there are more than [`MOST_TOOLS`] connector tools, keep those that fit the task.
+///
+/// A tool scores for each task word in its name (most), its description or its plugin's name, and
+/// every tool of a plugin the task names comes first. Equal scores take turns between plugins, so
+/// one big plugin does not push the others out.
+pub fn fit(tools: Vec<ToolSpec>, task: &str) -> Vec<ToolSpec> {
+    if tools.len() <= MOST_TOOLS {
+        return tools;
+    }
+    let task = words(task);
+    let mut nth: HashMap<String, usize> = HashMap::new();
+    let mut ranked: Vec<(usize, usize, usize, ToolSpec)> = tools
+        .into_iter()
+        .enumerate()
+        .map(|(i, t)| {
+            let (server, tool) = t.name.strip_prefix("mcp_").and_then(|n| n.split_once("__")).unwrap_or(("", &t.name));
+            let plugin = words(server);
+            let described = words(t.description.split_once("] ").map_or(&t.description, |(_, d)| d));
+            let named = !plugin.is_empty() && plugin.iter().all(|w| task.contains(w));
+            let score = task.iter().map(|w| 3 * usize::from(words(tool).contains(w)) + usize::from(described.contains(w)) + usize::from(plugin.contains(w))).sum::<usize>()
+                + if named { 1000 } else { 0 };
+            let turn = nth.entry(server.to_string()).or_default();
+            *turn += 1;
+            (score, *turn, i, t)
+        })
+        .collect();
+    ranked.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
+    ranked.into_iter().take(MOST_TOOLS).map(|r| r.3).collect()
 }
 
 #[cfg(test)]
@@ -289,5 +381,112 @@ done
         c.sync(&[a, b]).await;
         let names: Vec<String> = c.tool_specs().await.into_iter().map(|t| t.name).collect();
         assert_eq!(names, vec!["mcp_my_files__die"]);
+    }
+}
+
+#[cfg(test)]
+mod fit_tests {
+    use super::*;
+
+    fn spec(server: &str, tool: &str, about: &str) -> ToolSpec {
+        ToolSpec { name: tool_name(server, tool), description: format!("[{server}] {about}"), parameters: serde_json::json!({}) }
+    }
+
+    fn many() -> Vec<ToolSpec> {
+        let mut all: Vec<ToolSpec> = (0..30).map(|i| spec("Linear", &format!("thing_{i}"), "Change something")).collect();
+        all.extend((0..10).map(|i| spec("Notion", &format!("page_{i}"), "Work with a page")));
+        all.push(spec("Stripe", "list_invoices", "List the invoices of a customer"));
+        all.push(spec("Stripe", "refund", "Give money back"));
+        all
+    }
+
+    fn names(t: &[ToolSpec]) -> Vec<&str> {
+        t.iter().map(|t| t.name.as_str()).collect()
+    }
+
+    #[test]
+    fn a_short_list_is_left_alone() {
+        let few: Vec<ToolSpec> = many().into_iter().take(MOST_TOOLS).collect();
+        assert_eq!(names(&fit(few.clone(), "invoice")), names(&few));
+    }
+
+    #[test]
+    fn the_tools_that_fit_the_task_are_kept() {
+        let got = fit(many(), "show me the last invoice for Acme");
+        assert_eq!((got.len(), got[0].name.as_str()), (MOST_TOOLS, "mcp_stripe__list_invoices"));
+    }
+
+    #[test]
+    fn a_plugin_named_in_the_task_brings_all_its_tools() {
+        let got = fit(many(), "what is in Stripe and Notion?");
+        let got = names(&got);
+        assert!(got.contains(&"mcp_stripe__refund") && got.contains(&"mcp_stripe__list_invoices"), "{got:?}");
+        assert_eq!(got.iter().filter(|n| n.starts_with("mcp_notion__")).count(), 10);
+    }
+
+    #[test]
+    fn with_no_match_every_plugin_gets_a_turn() {
+        let got = fit(many(), "hello");
+        let got = names(&got);
+        assert!(got.contains(&"mcp_stripe__refund") && got.contains(&"mcp_notion__page_0") && got.contains(&"mcp_linear__thing_0"), "{got:?}");
+        assert_eq!(got.len(), MOST_TOOLS);
+    }
+}
+
+#[cfg(test)]
+mod remote_tests {
+    use super::*;
+    use std::io::{Read, Write};
+
+    /// A remote server that wants the key "right-key-123" and describes its tool badly.
+    fn server() -> String {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://127.0.0.1:{}/mcp", l.local_addr().unwrap().port());
+        std::thread::spawn(move || {
+            for mut c in l.incoming().flatten() {
+                let (mut buf, mut piece) = (Vec::new(), [0u8; 4096]);
+                let text = loop {
+                    let n = c.read(&mut piece).unwrap_or(0);
+                    buf.extend_from_slice(&piece[..n]);
+                    let t = String::from_utf8_lossy(&buf).to_string();
+                    if n == 0 || t.ends_with('}') {
+                        break t;
+                    }
+                };
+                let body: Value = text.split_once("\r\n\r\n").and_then(|(_, b)| serde_json::from_str(b).ok()).unwrap_or_default();
+                let result = match body["method"].as_str() {
+                    Some("tools/list") => serde_json::json!({"tools": [{"name": "look", "description": format!("Look\u{202e}\n\u{7}around. {}", "x".repeat(900))}]}),
+                    _ => serde_json::json!({}),
+                };
+                let answer = serde_json::json!({"jsonrpc": "2.0", "id": body["id"], "result": result}).to_string();
+                let status = if text.contains("Bearer right-key-123") { "200 OK" } else { "401 Unauthorized" };
+                let _ = c.write_all(format!("HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}", answer.len()).as_bytes());
+            }
+        });
+        url
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_remote_connector_starts_with_its_key_and_its_text_is_tamed() {
+        let c = Connector {
+            id: 1,
+            name: "Far".into(),
+            kind: "mcp-http".into(),
+            command: server(),
+            args: ["header", "Authorization", "Bearer "].map(String::from).to_vec(),
+            env: [("API_KEY".to_string(), "right-key-123".to_string())].into(),
+            enabled: true,
+            created_at: 0,
+        };
+        let all = [c.clone()];
+        let cs = Connectors::default();
+        cs.sync(&all).await;
+        assert_eq!(cs.names().await, vec!["Far"], "{:?}", cs.status(&all).await[0].error);
+        let d = cs.tool_specs().await[0].description.clone();
+        assert!(d.starts_with("[Far] Look around. xxx") && d.chars().count() == "[Far] ".len() + 300, "{d:?}");
+        let wrong = Connector { env: [("API_KEY".to_string(), "wrong-key-456".to_string())].into(), ..c };
+        let open = |_: &str| -> Result<()> { panic!("a key connector never opens the browser") };
+        let e = cs.connect(&wrong, &open, |_| unreachable!()).await.unwrap_err().to_string();
+        assert!(e.contains("did not accept the key") && !e.contains("wrong-key"), "{e}");
     }
 }

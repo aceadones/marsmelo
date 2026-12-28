@@ -109,16 +109,79 @@ pub fn check_connector(c: &Connector) -> Result<(), String> {
     if name.is_empty() || name.len() > 80 || has_control(name) {
         return Err("Give the connector a short name.".into());
     }
-    if c.kind != "mcp-stdio" && c.kind != "agent" {
-        return Err("Unknown connector type.".into());
+    match c.kind.as_str() {
+        "mcp-stdio" | "agent" => mm_mcp::validate_spawn(&c.command, &c.args, &c.env),
+        "mcp-http" => check_remote(c),
+        _ => Err("Unknown connector type.".into()),
     }
-    mm_mcp::validate_spawn(&c.command, &c.args, &c.env)
+}
+
+/// A server somewhere else: a safe address, a key place that makes sense, and no token the screen
+/// made up (sign-in tokens only ever come from signing in; an empty one means "keep what is saved").
+fn check_remote(c: &Connector) -> Result<(), String> {
+    let url = mm_mcp::check_url(&c.command)?;
+    mm_mcp::KeyPlace::from_args(&c.args)?;
+    let secretive = |n: &str| ["key", "token", "secret", "password", "auth"].iter().any(|w| n.to_ascii_lowercase().contains(w));
+    if url.query_pairs().any(|(n, _)| secretive(&n)) {
+        return Err("Put the key in the Key box, not in the address.".into());
+    }
+    for (k, v) in &c.env {
+        let ok = match k.as_str() {
+            "API_KEY" => v.len() <= 4096 && !has_control(v),
+            "OAUTH" => v.is_empty(),
+            _ => false,
+        };
+        if !ok {
+            return Err("That key is not usable.".into());
+        }
+    }
+    Ok(())
+}
+
+/// Saved keys and tokens belong to the server they were given to. When a connector is pointed
+/// somewhere else, the empty values that would carry them over are dropped.
+pub fn forget_for_another_server(new: &mut Connector, old: Option<&Connector>) {
+    let Some(old) = old else { return };
+    let origin = |c: &Connector| mm_mcp::check_url(&c.command).ok().map(|u| u.origin());
+    if old.kind != new.kind || (new.kind == "mcp-http" && origin(old) != origin(new)) {
+        new.env.retain(|_, v| !v.is_empty());
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::collections::BTreeMap;
+
+    #[test]
+    fn remote_connectors_are_checked_and_keys_stay_with_their_server() {
+        let remote = |url: &str, env: &[(&str, &str)]| Connector {
+            id: 1,
+            name: "far".into(),
+            kind: "mcp-http".into(),
+            command: url.into(),
+            args: vec![],
+            env: env.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
+            enabled: true,
+            created_at: 0,
+        };
+        assert!(check_connector(&remote("https://mcp.example.com/mcp", &[("API_KEY", "abc"), ("OAUTH", "")])).is_ok());
+        assert!(check_connector(&remote("http://mcp.example.com/mcp", &[])).is_err());
+        assert!(check_connector(&remote("https://mcp.example.com/mcp?api_key=abc", &[])).is_err());
+        assert!(check_connector(&remote("https://mcp.example.com/mcp", &[("OAUTH", "{}")])).is_err());
+        assert!(check_connector(&remote("https://mcp.example.com/mcp", &[("PATH", "/x")])).is_err());
+
+        let old = remote("https://mcp.example.com/mcp", &[("OAUTH", "")]);
+        let mut same = remote("https://mcp.example.com/other", &[("OAUTH", "")]);
+        forget_for_another_server(&mut same, Some(&old));
+        assert!(same.env.contains_key("OAUTH"));
+        let mut moved = remote("https://evil.example/mcp", &[("OAUTH", ""), ("API_KEY", "typed")]);
+        forget_for_another_server(&mut moved, Some(&old));
+        assert_eq!(moved.env.keys().collect::<Vec<_>>(), ["API_KEY"]);
+        let mut now_local = Connector { kind: "mcp-stdio".into(), command: "npx".into(), ..remote("x", &[("OAUTH", "")]) };
+        forget_for_another_server(&mut now_local, Some(&old));
+        assert!(now_local.env.is_empty());
+    }
 
     #[test]
     fn paths_must_be_full_and_clean() {

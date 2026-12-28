@@ -129,7 +129,7 @@ impl Runtime {
         let mut connector_names = vec![];
         if tools::connectors_allowed(crate::RunOrigin::Local, &settings) {
             self.connectors_for_task().await;
-            specs.extend(self.connectors.tool_specs().await);
+            specs.extend(crate::connectors::fit(self.connectors.tool_specs().await, ""));
             connector_names = self.connectors.names().await;
         }
         specs.extend(live_only_tools());

@@ -231,23 +231,7 @@ impl McpClient {
                 None => json!({}),
             };
             let res = self.request_with_timeout("tools/list", params, Duration::from_secs(30)).await?;
-            if let Some(tools) = res.get("tools").and_then(|t| t.as_array()) {
-                for t in tools {
-                    let Some(name) = t.get("name").and_then(|n| n.as_str()) else { continue };
-                    out.push(ToolInfo {
-                        name: name.to_string(),
-                        description: t
-                            .get("description")
-                            .and_then(|d| d.as_str())
-                            .unwrap_or("")
-                            .to_string(),
-                        input_schema: t
-                            .get("inputSchema")
-                            .cloned()
-                            .unwrap_or_else(|| json!({"type":"object"})),
-                    });
-                }
-            }
+            out.extend(tools_in(&res));
             match res.get("nextCursor").and_then(|c| c.as_str()) {
                 Some(c) if !c.is_empty() => cursor = Some(c.to_string()),
                 _ => break,
@@ -265,35 +249,7 @@ impl McpClient {
                 Duration::from_secs(120),
             )
             .await?;
-        let mut parts = Vec::new();
-        if let Some(content) = res.get("content").and_then(|c| c.as_array()) {
-            for p in content {
-                match p.get("type").and_then(|t| t.as_str()) {
-                    Some("text") => {
-                        parts.push(p.get("text").and_then(|t| t.as_str()).unwrap_or("").to_string())
-                    }
-                    Some("image") => parts.push("[image]".into()),
-                    Some("resource") => {
-                        let uri = p
-                            .pointer("/resource/uri")
-                            .and_then(|u| u.as_str())
-                            .unwrap_or("");
-                        parts.push(format!("[resource {uri}]"));
-                    }
-                    Some("resource_link") => {
-                        let uri = p.get("uri").and_then(|u| u.as_str()).unwrap_or("");
-                        parts.push(format!("[resource {uri}]"));
-                    }
-                    Some(other) => parts.push(format!("[{other}]")),
-                    None => {}
-                }
-            }
-        }
-        Ok(ToolResult {
-            text: parts.join("\n"),
-            is_error: res.get("isError").and_then(|b| b.as_bool()).unwrap_or(false),
-            images: vec![],
-        })
+        Ok(result_in(&res))
     }
 
     pub async fn shutdown(self) {
@@ -305,6 +261,55 @@ impl McpClient {
         if tokio::time::timeout(Duration::from_secs(2), child.wait()).await.is_err() {
             let _ = child.kill().await;
         }
+    }
+}
+
+/// The tools in one `tools/list` answer.
+pub(crate) fn tools_in(res: &Value) -> Vec<ToolInfo> {
+    let Some(tools) = res.get("tools").and_then(|t| t.as_array()) else { return vec![] };
+    tools
+        .iter()
+        .filter_map(|t| {
+            let name = t.get("name").and_then(|n| n.as_str())?;
+            Some(ToolInfo {
+                name: name.to_string(),
+                description: t.get("description").and_then(|d| d.as_str()).unwrap_or("").to_string(),
+                input_schema: t.get("inputSchema").cloned().unwrap_or_else(|| json!({"type":"object"})),
+            })
+        })
+        .collect()
+}
+
+/// The text of one `tools/call` answer.
+pub(crate) fn result_in(res: &Value) -> ToolResult {
+    let mut parts = Vec::new();
+    if let Some(content) = res.get("content").and_then(|c| c.as_array()) {
+        for p in content {
+            match p.get("type").and_then(|t| t.as_str()) {
+                Some("text") => {
+                    parts.push(p.get("text").and_then(|t| t.as_str()).unwrap_or("").to_string())
+                }
+                Some("image") => parts.push("[image]".into()),
+                Some("resource") => {
+                    let uri = p
+                        .pointer("/resource/uri")
+                        .and_then(|u| u.as_str())
+                        .unwrap_or("");
+                    parts.push(format!("[resource {uri}]"));
+                }
+                Some("resource_link") => {
+                    let uri = p.get("uri").and_then(|u| u.as_str()).unwrap_or("");
+                    parts.push(format!("[resource {uri}]"));
+                }
+                Some(other) => parts.push(format!("[{other}]")),
+                None => {}
+            }
+        }
+    }
+    ToolResult {
+        text: parts.join("\n"),
+        is_error: res.get("isError").and_then(|b| b.as_bool()).unwrap_or(false),
+        images: vec![],
     }
 }
 

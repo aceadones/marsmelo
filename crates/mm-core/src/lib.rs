@@ -523,7 +523,7 @@ impl Runtime {
             let _ = store.interrupt_stale_schedules(2 * 3600);
         }
         skills::seed_examples(&skills::skills_dir(data_dir));
-        Ok(Arc::new(Runtime {
+        Ok(Runtime::wired(Arc::new(Runtime {
             store,
             _data_lock: Some(data_lock),
             data_dir: data_dir.to_path_buf(),
@@ -542,11 +542,11 @@ impl Runtime {
             early: Default::default(),
             watches: Default::default(),
             half: Mutex::default(),
-        }))
+        })))
     }
 
     pub fn open_in_memory() -> Result<Arc<Runtime>> {
-        Ok(Arc::new(Runtime {
+        Ok(Runtime::wired(Arc::new(Runtime {
             store: Store::open_in_memory()?,
             _data_lock: None,
             data_dir: std::env::temp_dir().join("marsmelo-test"),
@@ -565,7 +565,18 @@ impl Runtime {
             early: Default::default(),
             watches: Default::default(),
             half: Mutex::default(),
-        }))
+        })))
+    }
+
+    /// Refreshed sign-in tokens go back where the old ones were.
+    fn wired(rt: Arc<Runtime>) -> Arc<Runtime> {
+        let weak = Arc::downgrade(&rt);
+        rt.connectors.keep_tokens_with(move |id, tokens| {
+            if let Some(rt) = weak.upgrade() {
+                let _ = rt.store.set_connector_secret(id, "OAUTH", tokens);
+            }
+        });
+        rt
     }
 
     /// A live feed of every event emitted by any run, whoever started it.
@@ -705,7 +716,11 @@ impl Runtime {
     }
 
     async fn sync_connectors_now(&self) {
-        let all = self.store.list_connectors().unwrap_or_default();
+        let mut all = self.store.list_connectors().unwrap_or_default();
+        // "Local only" means nothing leaves this computer: plugins that live on a server wait.
+        if self.settings().local_only {
+            all.retain(|c| c.kind != "mcp-http" || mm_mcp::check_url(&c.command).is_ok_and(|u| u.scheme() == "http"));
+        }
         self.connectors.sync(&all).await;
     }
 
@@ -908,7 +923,7 @@ impl Runtime {
             vec![]
         } else {
             self.connectors_for_task().await;
-            tool_specs.extend(self.connectors.tool_specs().await);
+            tool_specs.extend(connectors::fit(self.connectors.tool_specs().await, task));
             self.connectors.names().await
         };
         // A small model on this Mac gets the core tools only: long tool lists make it pick the wrong one.

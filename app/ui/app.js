@@ -53,8 +53,8 @@ const provName=p=>({claude:'Claude',codex:'Codex',openrouter:'OpenRouter'}[p]||c
 
 /* ---------- state ---------- */
 const S={drafts:{},st:null,settings:{},chats:[],page:'home',chatId:null,msgs:[],R:null,pending:false,collapsed:false,tok:0};
-const PAGES=[['home','Chats','chat'],['timeline','Timeline','list'],['routines','Routines','clock'],['memory','Memory','layers'],['connectors','Connectors','plug'],['bots','Bots','cloud','Soon'],['usage','Usage','chart'],['settings','Settings','sliders']];
-const TITLES={timeline:'Timeline',routines:'Routines',memory:'Memory',connectors:'Connectors',bots:'Bots',usage:'Usage',settings:'Settings'};
+const PAGES=[['home','Chats','chat'],['timeline','Timeline','list'],['routines','Routines','clock'],['memory','Memory','layers'],['connectors','Plugins','plug'],['bots','Bots','cloud','Soon'],['usage','Usage','chart'],['settings','Settings','sliders']];
+const TITLES={timeline:'Timeline',routines:'Routines',memory:'Memory',connectors:'Plugins',bots:'Bots',usage:'Usage',settings:'Settings'};
 const view=$('#view');
 
 /* ---------- toast / modal ---------- */
@@ -461,29 +461,93 @@ function inlineEdit(el,init,save){
   i.addEventListener('blur',()=>fin(true));
 }
 
-/* ---------- connectors ---------- */
+/* ---------- plugins (the page id stays "connectors") ---------- */
+const PL_CATS=['Work','Code','Search and web','Design','Files','Data','Money','Home and media'];
+/* What is typed and picked, and what is happening, survive leaving the page. */
+const PL={q:'',cat:'',busy:{},err:{}};
+const plEntry=id=>((S.conn&&S.conn.catalogue.servers)||[]).find(e=>e.id===id);
+const plSaved=e=>S.conn.stored.find(c=>c.name===e.name||(e.kind==='remote'&&c.command===e.url));
+const plStat=id=>(S.conn.status||[]).find(s=>s.id===id)||{};
+const plTile=n=>`<span class="pl-tile">${esc(String(n).trim().charAt(0).toUpperCase())}</span>`;
+/* An error in plain words: a program's own log is kept for the tooltip. */
+const plPlain=(name,m)=>{m=String(m||'');return /server stderr|initialize failed/.test(m)?name+' started but did not answer. Check that it is set up, then try again.':m.length>160?m.slice(0,157)+'…':m;};
+const plErr=(name,m)=>`<div class="pl-err" title="${esc(m)}">${esc(plPlain(name,m))}</div>`;
+const plWaiting=(label='Connecting…')=>`<div class="pl-wait"><button class="btn sm" disabled>${esc(label)}</button><button class="btn sm ghost" data-act="pl-cancel">Cancel</button></div>`;
+
 async function pConnectors(){
   const r=await inv('connectors');if(r===ERR)return '';
   S.conn=r;
-  const stat=id=>(r.status||[]).find(s=>s.id===id)||{};
-  const cats={};r.presets.forEach(p=>(cats[p.category||'Other']=cats[p.category||'Other']||[]).push(p));
-  return `<div class="page"><h1>Connectors</h1><p class="sub">Give Marsmelo extra tools — files, GitHub, search — through MCP servers that run on your Mac.</p>
-  <h2>Installed</h2><div class="card">${r.stored.length?r.stored.map(c=>{const s=stat(c.id);const dot=!c.enabled?'':s.error?'bad':s.running?'ok':'warn';return `<div class="item"><span class="dot ${dot}" style="margin-top:7px"></span><div class="body"><div class="tt">${esc(c.name)}</div><div class="ss mono">${esc([c.command,...(c.args||[])].join(' '))}</div>${s.error?`<div class="ss" style="color:var(--bad);margin-top:3px">${esc(s.error)}</div>`:''}${(s.tools||[]).length?`<div class="chips">${s.tools.slice(0,10).map(t=>`<span class="chip">${esc(t)}</span>`).join('')}${s.tools.length>10?`<span class="chip">+${s.tools.length-10}</span>`:''}</div>`:''}</div>
-    <label class="switch"><input type="checkbox" data-chg="conn-toggle" data-id="${c.id}" ${c.enabled?'checked':''}><i></i></label><button class="icon-btn" data-act="conn-restart" data-id="${c.id}" title="Restart">${ic('spark')}</button><button class="icon-btn" data-act="conn-del" data-id="${c.id}" title="Remove">${ic('trash')}</button></div>`;}).join(''):`<div class="empty">${ic('plug')}<b>Nothing connected</b>Pick one below to get started.</div>`}</div>
-  <h2>Add</h2>${Object.entries(cats).map(([k,l])=>`<div class="cat" style="margin:14px 2px 8px">${esc(k)}</div><div class="grid" style="grid-template-columns:repeat(auto-fill,minmax(220px,1fr))">${l.map(p=>`<div class="card preset" data-act="preset" data-id="${esc(p.id)}"><b>${esc(p.name)}</b><span>${esc(p.description)}</span></div>`).join('')}</div>`).join('')}
-  <h2>Custom</h2><div class="card pad"><div class="grid g2"><div class="field"><label>Name</label><input class="input" id="cc-name" placeholder="My server"></div><div class="field"><label>Command</label><input class="input mono" id="cc-cmd" placeholder="npx"></div></div>
-  <div class="field"><label>Arguments (space-separated)</label><input class="input mono" id="cc-args" placeholder="-y my-mcp-server --flag"></div>
-  <div class="field"><label>Environment (one KEY=VALUE per line)</label><textarea class="textarea mono" id="cc-env" style="min-height:64px" placeholder="API_KEY=…"></textarea></div>
-  <button class="btn primary" data-act="custom-save">${ic('plus')}Add connector</button></div></div>`;
+  return `<div class="page"><h1>Plugins</h1><p class="sub">Connect the apps and services you use, so MarsMelo can work with them directly.</p>
+  <input class="input" id="pl-q" type="search" placeholder="Search plugins" aria-label="Search plugins" autocomplete="off" spellcheck="false" value="${esc(PL.q)}">
+  <div class="pl-cats" id="pl-cats">${plCats()}</div>
+  <div id="pl-on">${plOn()}</div>
+  <div id="pl-list">${plList()}</div>
+  <h2>Add your own</h2><div class="card pad"><div class="grid g2"><div class="field"><label>Name</label><input class="input" id="cc-name" placeholder="My server"></div><div class="field"><label>Address or command</label><input class="input mono" id="cc-cmd" placeholder="https://example.com/mcp or npx"></div></div>
+  <div class="field" id="cc-web" hidden><label>Key (only if it needs one)</label><input class="input mono" type="password" id="cc-key" autocomplete="off"><div class="hint">Leave empty to sign in with your browser, if the server asks.</div></div>
+  <div id="cc-local"><div class="field"><label>Arguments (space-separated)</label><input class="input mono" id="cc-args" placeholder="-y my-mcp-server --flag"></div>
+  <div class="field"><label>Environment (one KEY=VALUE per line)</label><textarea class="textarea mono" id="cc-env" style="min-height:64px" placeholder="API_KEY=…"></textarea></div></div>
+  <button class="btn primary" data-act="custom-save" ${PL.busy.own?'disabled':''}>${ic('plus')}${PL.busy.own?'Connecting…':'Add plugin'}</button>${PL.busy.own?' <button class="btn ghost" data-act="pl-cancel">Cancel</button>':''}</div></div>`;
 }
-function openPreset(id){
-  const p=S.conn.presets.find(p=>p.id===id);if(!p)return;
-  const needPath=(p.args||[]).some(a=>a.includes('{path}'));
-  modal(`<div class="modal-h">${esc(p.name)}</div><div class="modal-b"><p style="margin-bottom:14px">${esc(p.description)}</p>
-    ${needPath?`<div class="field"><label>Folder path</label><input class="input mono" id="pr-path" placeholder="/Users/you/Documents" autocomplete="off"></div>`:''}
-    ${(p.env_keys||[]).map(k=>`<div class="field"><label>${esc(k)}</label><input class="input mono" type="password" data-env="${esc(k)}" autocomplete="off"></div>`).join('')}
-    ${!needPath&&!(p.env_keys||[]).length?'<div class="hint" style="color:var(--text-3)">Nothing else needed.</div>':''}</div>
-    <div class="modal-f"><button class="btn ghost" data-act="close-modal">Cancel</button><button class="btn primary" data-act="preset-save" data-id="${esc(p.id)}">Add ${esc(p.name)}</button></div>`);
+const plCats=()=>['',...PL_CATS].map(c=>`<button class="chip btnlike ${PL.cat===c?'on':''}" data-act="pl-cat" data-pl="${esc(c)}" aria-pressed="${PL.cat===c}">${esc(c||'All')}</button>`).join('');
+function plOn(){
+  if(!S.conn.stored.length)return '';
+  return `<h2>Connected</h2><div class="card">${S.conn.stored.map(c=>{
+    const s=plStat(c.id),busy=PL.busy['c'+c.id],tools=s.tools||[];
+    const error=PL.err['c'+c.id]||(c.enabled&&s.error)||'';
+    const dot=!c.enabled?'':error?'bad':s.running?'ok':'warn';
+    const state=!c.enabled?'Off':busy?'Connecting…':error?'Not connected':s.running?tools.length+(tools.length===1?' tool':' tools'):'Starting…';
+    const where=c.kind==='mcp-http'?c.command.replace(/^https?:\/\//,'').split(/[/?]/)[0]:[c.command,...(c.args||[])].join(' ');
+    const again=busy?plWaiting():error?`<button class="btn sm" data-act="conn-restart" data-id="${c.id}">${/sign in/i.test(error)?'Sign in':'Try again'}</button>`:'';
+    return `<div class="item pl-row"><span class="dot ${dot}"></span><div class="body"><div class="tt">${esc(c.name)}</div><div class="ss" title="${esc(tools.join(', '))}">${esc(state)} · <span class="mono">${esc(where)}</span></div>${error?plErr(c.name,error):''}</div>
+    ${again}<label class="switch" title="${c.enabled?'Turn off':'Turn on'}"><input type="checkbox" data-chg="conn-toggle" data-id="${c.id}" ${c.enabled?'checked':''}><i></i></label><button class="btn sm ghost" data-act="conn-del" data-id="${c.id}">Remove</button></div>`;}).join('')}</div>`;
+}
+function plList(){
+  const q=PL.q.trim().toLowerCase();
+  const found=S.conn.catalogue.servers.filter(e=>(!PL.cat||e.category===PL.cat)&&(!q||[e.name,e.description,e.category].join(' ').toLowerCase().includes(q)));
+  if(!found.length)return `<div class="empty">${ic('search')}<b>No plugin matches</b>You can add any MCP server below.</div>`;
+  return PL_CATS.filter(k=>found.some(e=>e.category===k)).map(k=>`<h2>${esc(k)}</h2><div class="pl-grid">${found.filter(e=>e.category===k).map(plCard).join('')}</div>`).join('');
+}
+function plCard(e){
+  const c=plSaved(e),s=c?plStat(c.id):{},busy=PL.busy[e.id]||(c&&PL.busy['c'+c.id]);
+  const error=!c&&PL.err[e.id]||'';
+  const action=busy?plWaiting():c?`<button class="btn sm" disabled>${!c.enabled?'Off':s.running?'Connected':'Added'}</button>`
+    :`<button class="btn sm" data-act="pl-connect" data-pl="${esc(e.id)}">${error?'Try again':'Connect'}</button>`;
+  return `<div class="card pl-card"><div class="pl-head">${plTile(e.name)}<b>${esc(e.name)}</b></div><p>${esc(e.description)}</p>${e.note&&!c?`<p class="pl-note">${esc(e.note)}</p>`:''}${error?plErr(e.name,error):''}<div class="pl-foot">${action}</div></div>`;
+}
+/* Repaint the two lists only, so the search box and the form keep what is typed in them. */
+async function plRefresh(fetch=true){
+  if(fetch){const r=await inv('connectors');if(r===ERR)return;S.conn=r;}
+  if(S.page!=='connectors'||!$('#pl-list'))return;
+  $('#pl-cats').innerHTML=plCats();$('#pl-on').innerHTML=plOn();$('#pl-list').innerHTML=plList();
+}
+/* One connect, from a card, a row or the form: waiting, then done or the reason it was not. */
+async function plRun(key,call,done){
+  if(PL.busy[key])return false;
+  PL.busy[key]=true;delete PL.err[key];await plRefresh(false);
+  let ok=false;
+  try{await call();ok=true;if(done)toast(done);}
+  catch(e){const m=errText(e);if(!/cancelled/i.test(m)){PL.err[key]=m;if(key==='own')toast(plPlain('It',m),'err');}}
+  delete PL.busy[key];await plRefresh();
+  return ok;
+}
+const plSend=connector=>()=>_inv('save_connector',{connector});
+const plNew=(name,kind,command,args,env)=>plSend({id:0,name,kind,command,args,env,enabled:true,created_at:0});
+/* A plugin that needs a key or a folder asks for just that; the others connect at once. */
+function plConnect(id){
+  const e=plEntry(id);if(!e)return;
+  const folder=(e.args||[]).some(a=>a.includes('{path}'));
+  const keys=e.kind==='local'?(e.env_keys||[]):e.auth.type==='key'?['API_KEY']:[];
+  if(!folder&&!keys.length){plSave(e,'',{});return;}
+  modal(`<div class="modal-h">Connect ${esc(e.name)}</div><div class="modal-b">
+    ${folder?`<div class="field"><label>Folder path</label><input class="input mono" id="pr-path" placeholder="/Users/you/Documents" autocomplete="off"></div>`:''}
+    ${keys.map(k=>`<div class="field"><label>${esc(e.auth.label||(e.kind==='local'?k:'Key'))}</label><input class="input mono" type="password" data-env="${esc(k)}" autocomplete="off"></div>`).join('')}
+    ${e.auth.page?`<button class="btn sm ghost" data-act="pl-key" data-pl="${esc(e.id)}">Get a key</button>`:''}</div>
+    <div class="modal-f"><button class="btn ghost" data-act="close-modal">Cancel</button><button class="btn primary" data-act="pl-save" data-pl="${esc(e.id)}">Connect</button></div>`);
+}
+function plSave(e,folder,env){
+  const a=e.auth;
+  const args=e.kind==='local'?(e.args||[]).map(x=>x.replace('{path}',()=>folder)):a.type!=='key'?[]:a.query?['query',a.query]:['header',a.header,a.prefix||''];
+  return plRun(e.id,plNew(e.name,e.kind==='local'?'mcp-stdio':'mcp-http',e.kind==='local'?e.command:e.url,args,env),e.name+' connected');
 }
 
 /* ---------- usage ---------- */
@@ -601,13 +665,13 @@ async function pSettings(){
     ${row('Relay','The address your phone opens. Leave it as it is unless you use an https tunnel address.',`<input class="input mono" data-s="relay_url" value="${esc(s.relay_url)}" style="width:230px" spellcheck="false" autocomplete="off">`)}
     ${row('Run the relay in Marsmelo','Turn off to use a relay you host yourself.',sw('relay_embedded',s.relay_embedded))}
     ${s.relay_embedded?row('Let phones on my Wi-Fi connect','Off: the relay stays on this Mac only. On: everyone on your Wi-Fi can reach it over plain http (not https) and could change the phone page while it loads to steal your pairing. Turn on only on a network you trust, like home. An https tunnel is safer.',sw('relay_lan',!!s.relay_lan)):''}
-    ${row('Let remote tasks use connectors','Off by default. On lets text from your phone or Telegram reach your connected services. Coding agents stay off for remote tasks either way.',sw('remote_can_use_connectors',!!s.remote_can_use_connectors))}
+    ${row('Let remote tasks use plugins','Off by default. On lets text from your phone or Telegram reach your connected services. Coding agents stay off for remote tasks either way.',sw('remote_can_use_connectors',!!s.remote_can_use_connectors))}
     <div class="row col" style="align-items:center;text-align:center"><div class="qr" id="rm-qr" hidden></div><div class="hint" style="color:var(--text-3);font-size:12.5px">Reveal the pairing code, then scan with your phone’s camera.</div>
       <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:center"><button class="btn sm" data-act="rm-reveal">Reveal pairing code</button><button class="btn sm" data-act="rm-copy">Copy link</button><button class="btn sm danger" data-act="rm-reset">New pairing (disconnects phones)</button></div></div>
     <div class="row"><div class="lbl"><small>Away from home Wi-Fi? Use a Cloudflare Tunnel (<span class="mono">cloudflared tunnel --url http://127.0.0.1:8787</span>) or Tailscale, then paste its https address as the relay.</small></div></div>`:''}
   </div>
   <h2>Telegram</h2><div class="card rows" id="tg">${tgHtml(S.tg)}</div>
-  <div class="card rows" id="tg-conn">${row('Let remote tasks use connectors','Off by default. On lets text from your phone or Telegram reach your connected services. Coding agents stay off for remote tasks either way.',sw('remote_can_use_connectors',!!s.remote_can_use_connectors))}</div>
+  <div class="card rows" id="tg-conn">${row('Let remote tasks use plugins','Off by default. On lets text from your phone or Telegram reach your connected services. Coding agents stay off for remote tasks either way.',sw('remote_can_use_connectors',!!s.remote_can_use_connectors))}</div>
   <h2>Agents</h2><div class="card rows">${agents}${row('Let delegated agents edit files','Off means they can only read and report back.',sw('delegate_writes',s.delegate_writes))}</div>
   <h2>Permissions</h2><div class="card rows" id="perms">
     ${perm(p.accessibility,'Accessibility','Lets Marsmelo click and type for you.','accessibility')}
@@ -788,22 +852,29 @@ document.addEventListener('click',async e=>{
       const r=await inv('add_schedule',{name,spec,task});if(r!==ERR){toast('Routine added');renderMain();}break;}
     case 'sch-run':{const r=await inv('run_schedule_now',{id});if(r!==ERR){await loadChats();navigate('home',r);}break;}
     case 'sch-del':{const r=await inv('delete_schedule',{id});if(r!==ERR)renderMain();break;}
-    case 'preset':openPreset(el.dataset.id);break;
-    case 'preset-save':{
-      const p=S.conn.presets.find(p=>p.id===el.dataset.id);const pe=$('#pr-path');
-      if(pe&&!pe.value.trim()){toast('Enter a folder path','err');break;}
-      const env={};$$('[data-env]').forEach(i=>{if(i.value)env[i.dataset.env]=i.value;});
-      const missing=(p.env_keys||[]).filter(k=>!env[k]);if(missing.length){toast('Missing '+missing.join(', '),'err');break;}
+    case 'pl-cat':PL.cat=el.dataset.pl;plRefresh(false);break;
+    case 'pl-connect':plConnect(el.dataset.pl);break;
+    case 'pl-key':inv('open_plugin_page',{id:el.dataset.pl});break;
+    case 'pl-cancel':inv('cancel_sign_in');break;
+    case 'pl-save':{
+      const p=plEntry(el.dataset.pl);if(!p)break;const pe=$('#pr-path');
+      const env={};$$('#modal-root [data-env]').forEach(i=>{if(i.value.trim())env[i.dataset.env]=i.value.trim();});
+      if($$('#modal-root [data-env]').some(i=>!i.value.trim())){toast('Paste the key first','err');break;}
       const folder=pe?pe.value.trim():'';
       /* The folder is handed to a program as an argument: a full path only (so it can never read as an option). */
       if(pe&&!/^(\/|~\/)/.test(folder)){toast('Use the full folder path, starting with / or ~/','err');break;}
-      const conn={id:0,name:p.name,kind:'mcp-stdio',command:p.command,args:(p.args||[]).map(x=>x.replace('{path}',()=>folder)),env,enabled:true,created_at:0};
-      const r=await inv('save_connector',{connector:conn});if(r!==ERR){closeModal();toast(p.name+' added');renderMain();}break;}
+      closeModal();plSave(p,folder,env);break;}
     case 'custom-save':{
-      const name=$('#cc-name').value.trim(),command=$('#cc-cmd').value.trim();if(!name||!command){toast('Name and command are required','err');break;}
-      const args=$('#cc-args').value.trim().split(/\s+/).filter(Boolean),env={};
-      $('#cc-env').value.split('\n').forEach(l=>{const i=l.indexOf('=');if(i>0)env[l.slice(0,i).trim()]=l.slice(i+1).trim();});
-      const r=await inv('save_connector',{connector:{id:0,name,kind:'mcp-stdio',command,args,env,enabled:true,created_at:0}});if(r!==ERR){toast('Connector added');renderMain();}break;}
+      const name=$('#cc-name').value.trim(),command=$('#cc-cmd').value.trim();if(!name||!command){toast('Give it a name and an address or command','err');break;}
+      let args=[],env={},kind='mcp-stdio';
+      if(/^https?:\/\//i.test(command)){kind='mcp-http';const k=$('#cc-key').value.trim();if(k){env={API_KEY:k};args=['header','Authorization','Bearer '];}}
+      else{args=$('#cc-args').value.trim().split(/\s+/).filter(Boolean);
+        $('#cc-env').value.split('\n').forEach(l=>{const i=l.indexOf('=');if(i>0)env[l.slice(0,i).trim()]=l.slice(i+1).trim();});}
+      const btn=el;btn.disabled=true;btn.textContent='Connecting…';
+      btn.insertAdjacentHTML('afterend',' <button class="btn ghost" data-act="pl-cancel">Cancel</button>');
+      const ok=await plRun('own',plNew(name,kind,command,args,env),name+' connected');
+      if(S.page==='connectors'){if(ok)renderMain();else{btn.disabled=false;btn.textContent='Add plugin';btn.nextElementSibling&&btn.nextElementSibling.remove();}}
+      break;}
     case 'rm-reveal':{const r=await inv('remote_status',{reveal:true});if(r!==ERR)paintPhone(r);break;}
     case 'rm-copy':{const l=S.rm&&S.rm.pairing_link;if(!l){toast('No link yet','err');break;}
       try{await navigator.clipboard.writeText(l);toast('Link copied');}catch(_){const t=document.createElement('textarea');t.value=l;document.body.appendChild(t);t.select();document.execCommand('copy');t.remove();toast('Link copied');}break;}
@@ -811,8 +882,8 @@ document.addEventListener('click',async e=>{
       if(el.dataset.arm!=='1'){el.dataset.arm='1';setTimeout(()=>{el.dataset.arm='';},2600);toast('Click again to disconnect all phones and make a new code');break;}
       const r=await inv('remote_reset_pairing');if(r!==ERR){toast('New pairing ready');renderMain();}break;}
     case 'reveal-data':{await inv('reveal_data_dir');break;}
-    case 'conn-restart':{const r=await inv('restart_connector',{id});if(r!==ERR){toast('Restarted');renderMain();}break;}
-    case 'conn-del':{const r=await inv('delete_connector',{id});if(r!==ERR)renderMain();break;}
+    case 'conn-restart':plRun('c'+id,()=>_inv('restart_connector',{id}),'Connected');break;
+    case 'conn-del':{const r=await inv('delete_connector',{id});if(r!==ERR){delete PL.err['c'+id];plRefresh();}break;}
     case 'usage-refresh':renderMain();break;
     case 'ob-open':MMOnboarding.open();break;
   }
@@ -822,7 +893,7 @@ document.addEventListener('change',async e=>{
   if(LATE.has(el.dataset.s))setSetting(el.dataset.s,el.value.trim());
   if(el.dataset.chg==='tg-toggle'){const r=await inv('set_telegram_enabled',{enabled:el.checked});if(r!==ERR)paintTg(r);}
   if(el.dataset.chg==='sch-toggle'){const r=await inv('toggle_schedule',{id:Number(el.dataset.id),enabled:el.checked});if(r!==ERR)renderMain();else el.checked=!el.checked;}
-  if(el.dataset.chg==='conn-toggle'){const c=S.conn.stored.find(c=>c.id===Number(el.dataset.id));const r=await inv('save_connector',{connector:{...c,enabled:el.checked}});if(r!==ERR)renderMain();}
+  if(el.dataset.chg==='conn-toggle'){const c=S.conn.stored.find(c=>c.id===Number(el.dataset.id));await plRun('c'+c.id,plSend({...c,enabled:el.checked}));}
   if(el.dataset.s&&el.type==='checkbox'){
     const k=el.dataset.s;
     if(k==='remote_enabled'||k==='relay_embedded'||k==='relay_lan'){S.settings[k]=el.checked;queueSave();await flushSave();renderMain();return;}
@@ -834,6 +905,8 @@ const LATE=new Set(['base_url','stt_base_url','relay_url']);
 document.addEventListener('input',e=>{
   const el=e.target;
   if(el.id==='sc-spec')previewSpec();
+  if(el.id==='pl-q'){PL.q=el.value;plRefresh(false);}
+  if(el.id==='cc-cmd'){const web=/^https?:/i.test(el.value.trim());$('#cc-web').hidden=!web;$('#cc-local').hidden=web;}
   if(el.dataset&&el.dataset.s&&el.type!=='checkbox'&&!LATE.has(el.dataset.s)){
     const v=el.dataset.num?Number(el.value):el.value;
     if(el.dataset.s==='confirm_seconds'){const o=$('#cs-v');if(o)o.textContent=v+'s';}

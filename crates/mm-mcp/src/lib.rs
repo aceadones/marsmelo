@@ -1,12 +1,19 @@
-//! Minimal hand-written Model Context Protocol (newline-delimited JSON-RPC 2.0 over stdio).
-//! Client: run a user-configured MCP server as a child process. Server: expose Marsmelo's tools.
+//! Minimal hand-written Model Context Protocol (JSON-RPC 2.0).
+//! Client: run a user-configured MCP server as a child process (stdio), or talk to one somewhere
+//! else over HTTP, signing in when it asks. Server: expose Marsmelo's tools.
 
+mod catalogue;
 mod client;
+mod http;
+mod oauth;
 mod presets;
 mod server;
 mod spawn_check;
 
+pub use catalogue::{AuthSpec, Catalogue, Entry, catalogue};
 pub use client::McpClient;
+pub use http::{HttpClient, HttpConfig, KeyPlace, TokenSink, check_url};
+pub use oauth::{NeedsSignIn, Opener, Tokens, cancel_sign_in, sign_in};
 pub use presets::{Preset, presets};
 pub use spawn_check::validate_spawn;
 pub use server::{ToolHandler, serve, serve_stdio};
@@ -14,6 +21,67 @@ pub use server::{ToolHandler, serve, serve_stdio};
 use serde::{Deserialize, Serialize};
 
 pub const PROTOCOL_VERSION: &str = "2025-06-18";
+
+/// A connected server, whichever way we talk to it.
+pub enum Client {
+    Stdio(Box<McpClient>),
+    Http(Box<HttpClient>),
+}
+
+impl Client {
+    pub fn alive(&self) -> bool {
+        match self {
+            Client::Stdio(c) => c.alive(),
+            Client::Http(c) => c.alive(),
+        }
+    }
+
+    pub async fn list_tools(&self) -> anyhow::Result<Vec<ToolInfo>> {
+        match self {
+            Client::Stdio(c) => c.list_tools().await,
+            Client::Http(c) => c.list_tools().await,
+        }
+    }
+
+    pub async fn call_tool(&self, tool: &str, args: serde_json::Value) -> anyhow::Result<ToolResult> {
+        match self {
+            Client::Stdio(c) => c.call_tool(tool, args).await,
+            Client::Http(c) => c.call_tool(tool, args).await,
+        }
+    }
+
+    pub async fn shutdown(self) {
+        match self {
+            Client::Stdio(c) => (*c).shutdown().await,
+            Client::Http(c) => (*c).shutdown().await,
+        }
+    }
+}
+
+/// Text from a server, made safe to keep: one line, no control or hidden direction characters,
+/// no longer than `max`.
+pub fn clean(s: &str, max: usize) -> String {
+    let one: String = s.chars().map(|c| if c.is_whitespace() { ' ' } else { c }).filter(|c| !hidden(*c)).collect();
+    one.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(max).collect()
+}
+
+/// Like [`clean`] for a tool's result: line breaks and tabs stay.
+pub fn lines_only(s: &str) -> String {
+    s.chars().filter(|c| matches!(c, '\n' | '\t') || !hidden(*c)).collect()
+}
+
+/// Control characters and the invisible ones that reorder or hide text.
+fn hidden(c: char) -> bool {
+    c.is_control() || matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}' | '\u{e0000}'..='\u{e007f}')
+}
+
+/// Unguessable text for PKCE and `state`.
+pub(crate) fn random_b64(bytes: usize) -> anyhow::Result<String> {
+    use base64::Engine;
+    let mut b = vec![0u8; bytes];
+    getrandom::fill(&mut b).map_err(|_| anyhow::anyhow!("no random numbers from the system"))?;
+    Ok(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(b))
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ToolInfo {
